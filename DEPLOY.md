@@ -353,7 +353,7 @@ hebben, en wat je dus ergens veilig bewaard wilt hebben:
 `./scripts/deploy.sh` doet dit zelf, maar los draaien kan ook:
 
 ```bash
-npm test     # alle tests groen (vereist een lokale DB)
+scripts/test-local.sh   # alle tests groen, in een wegwerp-PostgreSQL (podman)
 npm audit    # geen bekende kwetsbaarheden
 ```
 

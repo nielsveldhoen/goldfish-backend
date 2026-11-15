@@ -9,7 +9,7 @@
 #
 # Wat het doet, in deze volgorde:
 #   1. preflight  — sleutel, tooling, verbinding, schone werkdirectory
-#   2. tests      — npm test + npm audit (lokaal)
+#   2. tests      — npm test in een wegwerp-DB (podman) + npm audit
 #   3. rsync      — code naar /home/goldfish/backend (ZONDER src/.env)
 #   4. migraties  — ontbrekende migraties als postgres, na een DB-dump
 #   5. deps       — npm ci --omit=dev als user goldfish
@@ -82,7 +82,7 @@ perms="$(stat -c '%a' "$SSH_KEY")"
 [[ "$perms" == "600" || "$perms" == "400" ]] || die "SSH-sleutel heeft mode $perms; ssh weigert dat.
     Herstel met: chmod 600 $SSH_KEY"
 
-for tool in rsync ssh npm curl; do
+for tool in rsync ssh npm curl podman; do
   command -v "$tool" >/dev/null || die "'$tool' ontbreekt op deze machine."
 done
 
@@ -112,7 +112,8 @@ step "2/7  Tests en audit"
 if (( SKIP_TESTS )); then
   warn "Overgeslagen (--skip-tests)."
 else
-  npm test || die "Tests falen — niet deployen. (Vereist een lokale DB; zie DEPLOY.md.)"
+  # Altijd tegen een wegwerp-DB in podman, nooit tegen de DATABASE_URL uit src/.env.
+  scripts/test-local.sh || die "Tests falen — niet deployen."
   ok "Tests groen"
   npm audit --omit=dev || warn "npm audit meldt iets. Beoordeel het vóór je doorgaat (zie DEPLOY.md)."
 fi
