@@ -329,3 +329,93 @@ off-box backup opzetten, `TRUST_PROXY=1` in de productie-.env verifiëren,
 `limit_conn` per IP op het nginx-API-blok (anonieme WS-sockets), Oracle-restanten
 en de rescue-dumps op de laptop opruimen, en het bestaande 2.7-sluitstuk
 (query-token-pad uit `src/ws.js` zodra `min_client_build` het toelaat).
+
+---
+
+## Fase 5 — Ronde 2026-11-15 (analyse veiligheid + architectuur)
+
+Aanleiding: een volledige review van backend, deploy-opzet en live headers. Geen IDOR of
+injectie gevonden; de bevindingen zaten rond de backend. Alles hieronder is in de repo
+gebouwd en getest (backend 448 tests groen, ook op een verse PG18 zonder `.env`); de
+serverkant staat in `scripts/server-hardening.sh` en moet Niels zelf draaien.
+
+**✅ 5.1 — WebSockets dicht bij intrekking.** `logout-all`, een wachtwoordreset en een
+verwijderaanvraag sloten bestaande sockets niet: een gestolen token bleef broadcasts
+ontvangen tot het verliep (7 dagen). Nu `closeUserSockets()` direct na het zetten van
+`tokens_valid_after`, plus een hercontrole in de heartbeat (elke 30 s, één query voor alle
+verbonden gebruikers) voor intrekkingen door een ander proces — `dev.sh` draait standaard
+een tweede backend op de productie-DB.
+
+**✅ 5.2 — Mails per adres afgeremd.** `forgot-password` en `resend-verification` hadden
+alleen de IP-limiter; met roterende IP's kon één slachtoffer onbeperkt mails krijgen (en
+dat kost Resend-tegoed). Nu max. 3 per uur per adres (`utils/mailThrottle.js`); daarboven
+hetzelfde antwoord zonder mail, dus geen enumeratie.
+
+**✅ 5.3 — Niet-string e-mail → 400** in plaats van een 500 (`email.toLowerCase` op een array).
+
+**✅ 5.4 — Verificatielink in twee stappen.** De GET verbruikte het token; mailscanners die
+links vooraf openen maakten de link zo ongeldig. Nu toont de GET een knop en bevestigt pas de
+POST.
+
+**✅ 5.5 — Melding na wachtwoordreset.** De eigenaar krijgt "je wachtwoord is gewijzigd" —
+belangrijk omdat wie de mailbox heeft, ook kan resetten.
+
+**✅ 5.6 — AI: één gebruiker kan de rest niet meer laten wachten.** De wachtrij draait 2 jobs
+tegelijk voor de hele server; nu max. 2 actieve jobs per gebruiker (`429 ai_jobs_busy`,
+geteld onder een advisory lock) en max. 4 gelijktijdige AI-calls per gebruiker (`429 ai_busy`).
+
+**✅ 5.7 — Dagcap is nu hard(er).** De cap telde alleen `ai_usage`, en die rij komt ná de call:
+parallelle calls zagen allemaal "nog ruimte". Nu reserveert elke call vooraf een geschatte
+prijs (invoerlengte + 4.000 uitvoertokens) die de cap meetelt tot de echte rij er staat. De
+overschrijding is daarmee hooguit één call. *Rest:* mislukt het wegschrijven van `ai_usage`,
+dan telt die call niet mee (gelogd).
+
+**✅ 5.8 — Opslagquota.** Geen limiet op decks/kaarten = één script kan de schijf vullen. Nu
+2.000 decks per gebruiker en 100.000 kaarten per deck-eigenaar (`utils/quota.js`, via env
+`QUOTA_*` aan te passen) → `403 quota_exceeded`.
+
+**✅ 5.9 — API-limiter per gebruiker.** De 600/15 min gold per IP; een klas achter één
+school-NAT deelde één budget. Nu per gebruiker (geldig JWT; alleen de HMAC, geen DB), met
+een grof vangnet van 5.000 per IP. Bijvangst: de per-user-limiters gaven bij een ontbrekende
+user `ipKeyGenerator(req, res)` — verkeerde signatuur — mee; nu `ipKeyGenerator(req.ip)`.
+
+**✅ 5.10 — Dependencies.** `npm audit fix`: body-parser (DoS via gecomprimeerde body),
+proxy-addr, ip-address, qs. `npm audit --omit=dev` = 0. Over: `minimatch` via `nodemon`
+(alleen dev, niet op de server).
+
+**✅ 5.11 — Security-headers en CSP op goldfishstudy.app.** De site en de webapp stuurden
+géén enkele security-header (alleen de API had ze, via helmet). Nu
+`nginx/goldfish-security-headers.conf` (HSTS, nosniff, frame-options, referrer-policy,
+permissions-policy) en een CSP: site met de hashes van zijn twee inline scripts, app met een
+header-CSP plus een `<meta>`-CSP met de hashes van de inline scripts van díe build
+(`scripts/web-csp.py`, door `deploy-web.sh` bij elke deploy). De app wordt gebouwd met
+`--csp --no-web-resources-cdn`: geen eval en CanvasKit van onze eigen server. Getest in de
+lokale nginx (`test-site-local.sh`) én in headless Chromium: site en app laden zonder één
+CSP-schending. *Niet getest:* de ingelogde schermen (er is lokaal geen account op productie);
+`connect-src` dekt de API en de WebSocket.
+Dit is ook de mitigatie voor het JWT in de browser (op web staat
+`flutter_secure_storage` feitelijk in localStorage): een XSS op dezelfde origin kan het
+token lezen; de CSP maakt die XSS veel moeilijker.
+
+**✅ 5.12 — Off-box backup naar fedora (pull).** Er was geen enkele off-box kopie.
+`scripts/backup-pull.sh` haalt elke ochtend een dump via een sleutel met forced command
+(`restrict,command="runuser -u postgres -- pg_dump -Fc goldfish"`) — de server kent fedora
+niet, dus een overgenomen server kan de backups niet wissen. Retentie 30 dagen + 12
+maandkopieën; zondags een echte terugzet-test in een wegwerpcontainer; `dev.sh` waarschuwt
+als de nieuwste dump ouder is dan 2 dagen. Installatie: DEPLOY.md, "Off-box backup".
+
+**◐ 5.13 — Server (door Niels te draaien: `scripts/server-hardening.sh`).** nginx
+`server_tokens off`, `limit_conn` 100 per IP op de API (open WebSockets), oude RSA-sleutel
+van de laptop uit `authorized_keys`, sshd: root alleen met sleutel. Bewust **geen**
+sudo-user: elke deploystap heeft root nodig (`runuser`, `sudo -u postgres`, nginx reload);
+een sudo-user met NOPASSWD is in de praktijk root met een extra stap. Key-only root met één
+sleutel is hier de winst.
+
+**✅ 5.14 — CI.** `.github/workflows/test.yml` in backend (PG18-service, schema via
+`scripts/db-from-scratch.sh`, `npm test`, `npm audit`) en frontend (`flutter analyze`,
+`flutter test`). Tests krijgen nooit meer de echte Resend-sleutel (`npm test` zet een
+nep-sleutel): de dev-`.env` bevat een echte, en tests die een ongemockte mail raakten,
+probeerden echt te verzenden.
+
+**Bewust niet veranderd:** `dev.sh` blijft standaard op de productie-DB (besluit Niels
+2026-11-15, zolang de app niet breed is uitgerold).

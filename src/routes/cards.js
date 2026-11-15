@@ -13,6 +13,8 @@ import {
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 
+import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
+
 const router = express.Router();
 
 // Gedeelde veldvalidatie voor create/update; geeft een 400-melding of null.
@@ -143,6 +145,11 @@ router.post("/", authMiddleware, async (req, res) => {
       return res.status(403).json({ error: "Not allowed" });
     }
 
+    const owner = await ownerCardCount(pool, deck_id);
+    if (owner && owner.n >= QUOTA.CARDS_PER_USER) {
+      return quotaError(res, "cards", QUOTA.CARDS_PER_USER);
+    }
+
     const result = await pool.query(
       `INSERT INTO cards (deck_id, question, answer, created_at)
        VALUES ($1, $2, $3, COALESCE($4, NOW()))
@@ -204,6 +211,12 @@ router.post("/bulk", authMiddleware, async (req, res) => {
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(403).json({ error: "Not allowed" });
+    }
+
+    const owner = await ownerCardCount(client, deck_id);
+    if (owner && owner.n + cards.length > QUOTA.CARDS_PER_USER) {
+      await client.query("ROLLBACK");
+      return quotaError(res, "cards", QUOTA.CARDS_PER_USER);
     }
 
     // Hard contract: de response-array heeft dezelfde volgorde als de

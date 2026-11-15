@@ -1,0 +1,12 @@
+[Unit]
+Description=Goldfish: dagelijkse off-box backup
+
+[Timer]
+# Na de server-backup van 03:30 (UTC op de server); Persistent haalt een
+# gemiste run in na een reboot of slaapstand.
+OnCalendar=*-*-* 05:15
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

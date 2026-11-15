@@ -11,6 +11,8 @@ import { LIMITS } from "../utils/validate.js";
 import { isCommonPassword, COMMON_PASSWORD_ERROR } from "../utils/commonPasswords.js";
 import { ACCOUNT_DELETION_GRACE_DAYS } from "../config/retention.js";
 import { getEntitlements } from "../utils/entitlements.js";
+import { closeUserSockets } from "../ws.js";
+import { allowMail } from "../utils/mailThrottle.js";
 
 const router = express.Router();
 
@@ -270,10 +272,13 @@ router.post("/login", authLimiter, async (req, res) => {
 // RESEND VERIFICATION EMAIL
 // ========================
 router.post("/resend-verification", authLimiter, async (req, res) => {
-  const { email } = req.body;
+  const { email } = req.body ?? {};
 
   if (!email) {
     return res.status(400).json({ error: "Missing email" });
+  }
+  if (typeof email !== "string" || email.length > LIMITS.EMAIL_MAX) {
+    return res.status(400).json({ error: "Invalid email" });
   }
 
   try {
@@ -286,6 +291,13 @@ router.post("/resend-verification", authLimiter, async (req, res) => {
 
     // Geef altijd dezelfde response terug om user enumeration te voorkomen
     if (!user || user.email_verified) {
+      return res.json({ message: "If your email exists and is unverified, a new verification email has been sent." });
+    }
+
+    // Per-adres-rem (zie utils/mailThrottle.js): zelfde antwoord, geen mail,
+    // en het bestaande token blijft geldig.
+    if (!allowMail("verify", user.email)) {
+      securityEvent("mail_throttled", { ip: clientIp(req), user_id: user.id, kind: "verify" });
       return res.json({ message: "If your email exists and is unverified, a new verification email has been sent." });
     }
 
@@ -328,10 +340,13 @@ router.post("/resend-verification", authLimiter, async (req, res) => {
 // ook de responstijd niets verraadt. De reset zelf is een browser-flow:
 // GET/POST /auth/reset-password, buiten /v2 (src/routes/passwordReset.js).
 router.post("/forgot-password", authLimiter, async (req, res) => {
-  const { email } = req.body;
+  const { email } = req.body ?? {};
 
   if (!email) {
     return res.status(400).json({ error: "Missing email" });
+  }
+  if (typeof email !== "string" || email.length > LIMITS.EMAIL_MAX) {
+    return res.status(400).json({ error: "Invalid email" });
   }
 
   const generic = {
@@ -346,6 +361,12 @@ router.post("/forgot-password", authLimiter, async (req, res) => {
 
     const user = rows[0];
     if (!user) {
+      return res.json(generic);
+    }
+
+    // Per-adres-rem: zelfde antwoord, geen mail, de vorige link blijft geldig.
+    if (!allowMail("reset", user.email)) {
+      securityEvent("mail_throttled", { ip: clientIp(req), user_id: user.id, kind: "reset" });
       return res.json(generic);
     }
 
@@ -388,6 +409,7 @@ router.post("/logout-all", authMiddleware, async (req, res) => {
       `UPDATE users SET tokens_valid_after = NOW() WHERE id = $1`,
       [req.user.id]
     );
+    closeUserSockets(req.user.id);
     res.json({ message: "All sessions revoked" });
   } catch (err) {
     console.error(err);
@@ -466,6 +488,8 @@ router.delete("/me", authMiddleware, authLimiter, async (req, res) => {
        RETURNING deletion_requested_at`,
       [req.user.id]
     );
+
+    closeUserSockets(req.user.id);
 
     securityEvent("account_deletion_requested", {
       ip: clientIp(req),

@@ -11,11 +11,15 @@
 #   /var/www/goldfish-site/app/    ← build/web-prod/ (de app, op /app/)
 #
 # Wat het doet:
-#   1. build (optioneel) — flutter build web --release --base-href /app/ → build/web-prod
+#   1. build (optioneel) — flutter build web --release --base-href /app/ --csp
+#                          --no-web-resources-cdn → build/web-prod
+#      CSP               — hashes van de inline scripts als <meta> in de app-index;
+#                          site-hashes vergelijken met nginx/goldfish-site-csp.conf
 #   2. terugrolkopie     — /var/www/goldfish-site → /var/www/goldfish-site.bak-prev
 #   3. rsync             — site/ → webroot, build → webroot/app/ (beide met --delete)
 #   4. chown             — goldfish:goldfish (nginx leest het gewoon)
-#   5. verify            — site en app antwoorden; md5 van de live main.dart.js vs lokaal
+#   5. nginx-snippets    — nginx/goldfish-*.conf → /etc/nginx/snippets, nginx -t, reload
+#   6. verify            — site en app antwoorden met CSP; md5 van main.dart.js vs lokaal
 #
 # De productiebuild staat bewust in build/web-prod, niet in build/web: daar zet
 # scripts/dev.sh zijn build neer, die naar de laptop wijst en op / hoort.
@@ -82,8 +86,11 @@ key_perms="$(stat -c '%a' "$SSH_KEY")"
 BUILD_DIR="$FLUTTER_DIR/build/web-prod"
 
 if (( DO_BUILD )); then
-  step "1/5  Flutter-webbuild (~8 minuten)"
-  build_args="build web --release --base-href /$APP_PATH/"
+  step "1/6  Flutter-webbuild (~8 minuten)"
+  # --csp: geen eval in main.dart.js; --no-web-resources-cdn: CanvasKit van
+  # onze eigen server i.p.v. www.gstatic.com. Beide nodig voor de CSP in
+  # nginx/goldfish-app-csp.conf.
+  build_args="build web --release --base-href /$APP_PATH/ --csp --no-web-resources-cdn"
   if [[ "$FLUTTER_DIR" == /mnt/c/* ]] && command -v cmd.exe >/dev/null; then
     # In WSL móet de Windows-flutter bouwen: de Linux-flutter struikelt over de
     # Windows-paden in .dart_tool/package_config.json. Relatief uitvoerpad,
@@ -94,7 +101,7 @@ if (( DO_BUILD )); then
   fi
   ok "Build klaar"
 else
-  step "1/5  Build overslaan (geen --build)"
+  step "1/6  Build overslaan (geen --build)"
 fi
 
 [[ -f "$BUILD_DIR/main.dart.js" ]] || die "Geen build gevonden in $BUILD_DIR — draai eerst met --build."
@@ -119,6 +126,19 @@ if [[ -n "$dev_url" ]]; then
 fi
 grep -q "$API_URL" "$BUILD_DIR/main.dart.js" \
   || warn "De productie-API-URL ($API_URL) staat niet in de build. Controleer dit vóór je doorgaat."
+
+# CanvasKit van onze eigen server: de CSP laat www.gstatic.com niet toe.
+grep -q '"useLocalCanvasKit":true' "$BUILD_DIR/flutter_bootstrap.js" \
+  || die "Deze build haalt CanvasKit van de CDN (gstatic); de CSP blokkeert dat.
+    Bouw opnieuw: $0 --build  (bouwt met --csp --no-web-resources-cdn)"
+
+# CSP: app-index krijgt een meta met de hashes van zijn inline scripts; de
+# inline scripts van de site moeten in de nginx-site-CSP staan.
+NGINX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nginx" && pwd)"
+python3 "$(dirname "${BASH_SOURCE[0]}")/web-csp.py" inject "$BUILD_DIR/index.html" \
+  || die "CSP-meta in de app-index zetten mislukt."
+python3 "$(dirname "${BASH_SOURCE[0]}")/web-csp.py" check-site "$SITE_DIR" "$NGINX_DIR/goldfish-site-csp.conf" \
+  || die "Site-CSP klopt niet met de inline scripts (zie hierboven)."
 
 local_md5="$(md5sum "$BUILD_DIR/main.dart.js" | cut -d' ' -f1)"
 info "lokale main.dart.js md5: $local_md5"
@@ -145,28 +165,47 @@ if (( DRY_RUN )); then
 fi
 
 # ── 2. TERUGROLKOPIE ──────────────────────────────────────────────────────────
-step "2/5  Terugrolkopie maken"
+step "2/6  Terugrolkopie maken"
 # rsync draait met --delete; zonder deze kopie is de vorige stand onherstelbaar weg.
 remote "mkdir -p $WEB_ROOT/$APP_PATH && rm -rf $WEB_ROOT.bak-prev && cp -a $WEB_ROOT $WEB_ROOT.bak-prev"
 ok "Vorige stand staat in $WEB_ROOT.bak-prev"
 
 # ── 3. RSYNC ──────────────────────────────────────────────────────────────────
-step "3/5  Site en app overzetten"
+step "3/6  Site en app overzetten"
 site_rsync --info=stats1
 ok "Site staat op de server"
 app_rsync --info=stats1
 ok "App staat op de server"
 
 # ── 4. EIGENAAR ───────────────────────────────────────────────────────────────
-step "4/5  Eigenaar herstellen"
+step "4/6  Eigenaar herstellen"
 remote "chown -R $WEB_OWNER $WEB_ROOT"
 ok "chown $WEB_OWNER $WEB_ROOT"
 
-# ── 5. VERIFICATIE ────────────────────────────────────────────────────────────
-step "5/5  Verificatie"
+# ── 5. NGINX-SNIPPETS ─────────────────────────────────────────────────────────
+# goldfish-site.conf sluit de header- en CSP-snippets in; ze gaan dus samen.
+# Eerst een kopie van wat er stond; faalt nginx -t, dan die kopie terug en
+# geen reload — de draaiende nginx blijft op de oude config.
+step "5/6  nginx-snippets bijwerken"
+remote "mkdir -p /root/nginx-snippets.bak && cp -a /etc/nginx/snippets/goldfish-*.conf /root/nginx-snippets.bak/ 2>/dev/null || true"
+rsync -a -e "ssh -i $SSH_KEY" "$NGINX_DIR"/goldfish-site.conf "$NGINX_DIR"/goldfish-security-headers.conf \
+  "$NGINX_DIR"/goldfish-site-csp.conf "$NGINX_DIR"/goldfish-app-csp.conf "$SSH_TARGET:/etc/nginx/snippets/"
+if remote "nginx -t" 2>&1 | tail -2; then
+  remote "systemctl reload nginx"
+  ok "nginx herladen met de nieuwe snippets"
+else
+  remote "cp -a /root/nginx-snippets.bak/goldfish-*.conf /etc/nginx/snippets/ && nginx -t"
+  die "nginx -t faalde; oude snippets teruggezet, nginx niet herladen."
+fi
+
+# ── 6. VERIFICATIE ────────────────────────────────────────────────────────────
+step "6/6  Verificatie"
 for path in / "/$APP_PATH/"; do
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$WEB_URL$path" || echo "geen antwoord")"
-  [[ "$code" == "200" ]] && ok "$WEB_URL$path → 200" || warn "$WEB_URL$path → $code"
+  headers="$(curl -s -D - -o /dev/null --max-time 10 "$WEB_URL$path" || true)"
+  code="$(head -1 <<<"$headers" | awk '{print $2}')"
+  [[ "$code" == "200" ]] && ok "$WEB_URL$path → 200" || warn "$WEB_URL$path → ${code:-geen antwoord}"
+  grep -qi '^content-security-policy:' <<<"$headers" \
+    && ok "$WEB_URL$path stuurt een CSP" || warn "$WEB_URL$path stuurt GEEN CSP — staan de snippets goed?"
 done
 
 live_md5="$(curl -s --max-time 30 "$WEB_URL/$APP_PATH/main.dart.js" | md5sum | cut -d' ' -f1)"

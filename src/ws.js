@@ -111,6 +111,8 @@ export function createWsServer(server) {
       // exp in seconden; nodig om de verbinding te sluiten zodra het token
       // tijdens de sessie verloopt.
       socket.tokenExpiresAt = decoded.exp ? decoded.exp * 1000 : null;
+      // Bewaard voor de periodieke revocatie-check in de heartbeat.
+      socket.decodedToken = decoded;
     } catch (err) {
       securityEvent("ws_auth_failed", {
         ip: socket.clientIp,
@@ -120,9 +122,10 @@ export function createWsServer(server) {
       return;
     }
 
-    // Revocatie-check, zelfde regels als het REST-middleware. Alleen bij de
-    // handshake: wordt het token daarná ingetrokken, dan krijgt de client op
-    // zijn eerstvolgende REST-call een 401 en verbreekt hij zelf de WS.
+    // Revocatie-check, zelfde regels als het REST-middleware. Wordt het token
+    // daarná ingetrokken, dan sluit closeUserSockets() de verbinding meteen
+    // (intrekking in dit proces) en vangt de heartbeat de rest op (intrekking
+    // door een ander proces op dezelfde database, zie recheckRevocations).
     try {
       const { rows } = await pool.query(
         `SELECT tokens_valid_after FROM users WHERE id = $1`,
@@ -200,6 +203,9 @@ export function createWsServer(server) {
   }
 
   const heartbeat = setInterval(() => {
+    recheckRevocations().catch((err) =>
+      console.error("[ws] revocatie-hercontrole mislukt:", err)
+    );
     for (const socket of wss.clients) {
       // Nog niet geauthenticeerd: die socket wordt door de auth-timeout
       // bewaakt, niet door de heartbeat (anders termineert de heartbeat hem
@@ -224,6 +230,48 @@ export function createWsServer(server) {
   wss.on("close", () => clearInterval(heartbeat));
 
   return wss;
+}
+
+// Sluit alle sockets van een gebruiker met 4001 (de client logt dan uit).
+// Aanroepen direct nadat tokens_valid_after is gezet (logout-all,
+// wachtwoordreset, verwijderaanvraag): anders blijft een gestolen token op een
+// open socket broadcasts ontvangen tot het verloopt.
+export function closeUserSockets(userId, reason = "Token revoked") {
+  const sockets = connections.get(userId);
+  if (!sockets) return 0;
+  let closed = 0;
+  for (const socket of [...sockets]) {
+    sockets.delete(socket);
+    socket.close(CLOSE_UNAUTHORIZED, reason);
+    closed++;
+  }
+  connections.delete(userId);
+  return closed;
+}
+
+// Vangnet per heartbeat: één query voor alle verbonden gebruikers. Vangt een
+// intrekking die niet in dit proces gebeurde (een tweede backend op dezelfde
+// database) en een verwijderd account.
+async function recheckRevocations() {
+  const userIds = [...connections.keys()];
+  if (userIds.length === 0) return;
+  const { rows } = await pool.query(
+    `SELECT id, tokens_valid_after FROM users WHERE id = ANY($1::uuid[])`,
+    [userIds]
+  );
+  const watermark = new Map(rows.map((r) => [r.id, r.tokens_valid_after]));
+  for (const userId of userIds) {
+    const sockets = connections.get(userId);
+    if (!sockets) continue;
+    for (const socket of [...sockets]) {
+      const gone = !watermark.has(userId);
+      if (gone || isRevoked(socket.decodedToken ?? {}, watermark.get(userId))) {
+        sockets.delete(socket);
+        socket.close(CLOSE_UNAUTHORIZED, "Token revoked");
+      }
+    }
+    if (sockets.size === 0) connections.delete(userId);
+  }
 }
 
 // server_time moet uit dezelfde klokbron komen als de REST-sync (Postgres

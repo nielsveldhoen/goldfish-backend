@@ -1,0 +1,11 @@
+# Off-box backup van de productie-DB naar fedora (scripts/backup-pull.sh).
+# Installeren als user niels: zie DEPLOY.md, "Off-box backup".
+[Unit]
+Description=Goldfish: productie-dump ophalen naar fedora
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/goldfish/backend/scripts/backup-pull.sh
+# Zondag ook een echte terugzet-test (zie goldfish-backup-verify.timer).

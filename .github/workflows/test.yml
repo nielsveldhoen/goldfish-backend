@@ -1,0 +1,41 @@
+# Backend-tests op elke push en PR: verse PostgreSQL 18, schema opgebouwd met
+# scripts/db-from-scratch.sh (baseline + migraties, zoals productie), en de
+# volledige suite op de nep-AI-driver. Geen secrets nodig: JWT_SECRET is hier
+# een wegwerpwaarde en mails gaan nergens heen (zie het npm-test-script).
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: goldfish
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: goldfish
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U goldfish"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://goldfish:ci@localhost:5432/goldfish
+      JWT_SECRET: ci-only-not-a-real-secret
+      AI_PROVIDER: fake
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Schema opbouwen
+        run: scripts/db-from-scratch.sh
+      - run: npm test
+      - name: npm audit (productie-dependencies)
+        run: npm audit --omit=dev --audit-level=moderate

@@ -16,6 +16,7 @@
 import { pool } from "../db.js";
 import { aiProviderName, aiEnabled, aiIsLocal, modelFor } from "../config/ai.js";
 import { shadowCostUsd } from "../config/aiPricing.js";
+import { reserveAiCall, estimateCallUsd } from "./aiUsage.js";
 
 // Lazy: een driver wordt pas geladen als hij gekozen is (de Anthropic-SDK
 // hoeft niet mee te laden voor wie lokaal via de CLI werkt, en omgekeerd).
@@ -86,6 +87,20 @@ export async function complete({ purpose, system, input, schema, userId, jobId =
   const provider = aiProviderName();
   const requestedModel = chosenModel || modelFor(purpose);
 
+  // Reservering vóór de call (gelijktijdigheid + cap, zie aiUsage.js);
+  // vrijgeven pas nadat ai_usage is geschreven.
+  const release = userId
+    ? await reserveAiCall(userId, purpose,
+        estimateCallUsd(requestedModel, (system?.length ?? 0) + (input?.length ?? 0)))
+    : () => {};
+  try {
+    return await callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId });
+  } finally {
+    release();
+  }
+}
+
+async function callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId }) {
   let result;
   try {
     result = await d.complete({ model: requestedModel, system, input, schema, purpose });

@@ -9,10 +9,8 @@ import { authLimiter as verifyLimiter } from "../middleware/limiters.js";
 // client-versiegate: een browser stuurt geen X-Client-Build mee. Gemount in
 // app.js op /auth/verify-email.
 //
-// GET  ?token=...  → HTML-bevestigingspagina (of foutpagina bij ongeldig/verlopen token)
-//
-// Single-use: het token wordt bij het opvragen direct verwijderd, zodat een
-// tweede klik op dezelfde link altijd als "ongeldig of verlopen" toont.
+// GET  ?token=...  → pagina met een bevestigknop (token blijft staan)
+// POST token=...   → bevestigt; het token wordt daarbij verwijderd (single-use)
 
 const router = express.Router();
 
@@ -34,10 +32,32 @@ const page = (title, body) => `<!DOCTYPE html>
             width: 100%; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
     h1 { font-size: 20px; margin: 0 0 16px; }
     p { font-size: 14px; line-height: 1.5; }
+    button { margin-top: 12px; width: 100%; padding: 12px; border: 0;
+             border-radius: 8px; background: #e8863a; color: #fff;
+             font-size: 16px; cursor: pointer; }
   </style>
 </head>
 <body><div class="card">${body}</div></body>
 </html>`;
+
+const escapeHtml = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+const confirmPage = (token) =>
+  page(
+    "E-mail bevestigen",
+    `<h1>🐟 E-mailadres bevestigen</h1>
+     <p>Klik op de knop om je e-mailadres te bevestigen.</p>
+     <form method="POST" action="">
+       <input type="hidden" name="token" value="${escapeHtml(token)}">
+       <button type="submit">E-mailadres bevestigen</button>
+     </form>`
+  );
 
 const successPage = () =>
   page(
@@ -54,16 +74,44 @@ const invalidPage = () =>
      verificatiemail aan — die is 24 uur geldig.</p>`
   );
 
+// GET toont alleen een bevestigknop en verbruikt het token NIET: mailscanners
+// (Outlook Safe Links, virusscanners van bedrijven) openen links in mails
+// vooraf. Verbruikte de GET het token, dan was de link al "ongeldig" voordat
+// de gebruiker erop klikte. Pas de POST (een menselijke klik) bevestigt.
 router.get("/", verifyLimiter, async (req, res) => {
   const { token } = req.query;
 
-  if (!token || typeof token !== "string") {
+  if (!token || typeof token !== "string" || token.length > 256) {
     return res.status(400).send(invalidPage());
   }
 
   try {
-    // Single-use: verwijder het token direct bij het opvragen, zodat een
-    // tweede poging met hetzelfde token altijd faalt.
+    const { rows } = await pool.query(
+      `SELECT expires_at FROM email_verification_tokens WHERE token = $1`,
+      [hashToken(token)]
+    );
+    if (!rows[0] || new Date(rows[0].expires_at) < new Date()) {
+      return res.status(400).send(invalidPage());
+    }
+    res.send(confirmPage(token));
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .send(page("Fout", "<h1>Er ging iets mis</h1><p>Probeer het later opnieuw.</p>"));
+  }
+});
+
+router.post("/", verifyLimiter, async (req, res) => {
+  const token = req.body?.token;
+
+  if (!token || typeof token !== "string" || token.length > 256) {
+    return res.status(400).send(invalidPage());
+  }
+
+  try {
+    // Single-use: verwijder het token direct, zodat een tweede poging met
+    // hetzelfde token altijd faalt.
     const result = await pool.query(
       `DELETE FROM email_verification_tokens WHERE token = $1 RETURNING *`,
       [hashToken(token)]

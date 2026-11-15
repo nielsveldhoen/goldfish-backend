@@ -5,6 +5,8 @@ import { pool } from "../db.js";
 import { authLimiter as resetLimiter } from "../middleware/limiters.js";
 import { LIMITS } from "../utils/validate.js";
 import { isCommonPassword, COMMON_PASSWORD_ERROR } from "../utils/commonPasswords.js";
+import { closeUserSockets } from "../ws.js";
+import { mailer } from "../utils/sendVerificationEmail.js";
 
 // Browser-flow voor de wachtwoord-reset. De link uit de mail
 // (APP_URL/auth/reset-password?token=...) opent in een browser, dus deze
@@ -161,17 +163,20 @@ router.post("/", resetLimiter, async (req, res) => {
 
     const hash = await argon2.hash(password);
 
+    let email = null;
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(
+      const updated = await client.query(
         `UPDATE users
          SET password_hash = $1,
              email_verified = true,
              tokens_valid_after = NOW()
-         WHERE id = $2`,
+         WHERE id = $2
+         RETURNING email`,
         [hash, record.user_id]
       );
+      email = updated.rows[0]?.email ?? null;
       await client.query(
         `DELETE FROM password_reset_tokens WHERE user_id = $1`,
         [record.user_id]
@@ -182,6 +187,17 @@ router.post("/", resetLimiter, async (req, res) => {
       throw err;
     } finally {
       client.release();
+    }
+
+    closeUserSockets(record.user_id);
+
+    // Melding aan de eigenaar: was dit niet jij, dan weet je het nu (iemand
+    // met toegang tot je mailbox kan een reset doen). Fire-and-forget: de
+    // reset is al doorgevoerd.
+    if (email) {
+      mailer.sendPasswordChangedEmail(email).catch((err) =>
+        console.error("password changed email failed:", err)
+      );
     }
 
     return wantsJson

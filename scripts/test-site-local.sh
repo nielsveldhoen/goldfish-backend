@@ -40,7 +40,7 @@ esac
 
 if (( DO_BUILD )); then
   step "Productiebuild (--base-href /app/ → build/web-prod)"
-  ( cd "$FLUTTER_DIR" && flutter build web --release --base-href /app/ --output "$BUILD_DIR" )
+  ( cd "$FLUTTER_DIR" && flutter build web --release --base-href /app/ --csp --no-web-resources-cdn --output "$BUILD_DIR" )
 fi
 [[ -f "$BUILD_DIR/main.dart.js" ]] || die "Geen build in $BUILD_DIR — draai met --build."
 
@@ -48,6 +48,13 @@ step "Webroot opbouwen in $WORK"
 mkdir -p "$WORK/root/app"
 rsync -a --delete --exclude /app/ --exclude README.md --exclude "*.docx" --exclude "Screenshot_*" --exclude .git --exclude .gitignore "$SITE_DIR/" "$WORK/root/"
 rsync -a --delete "$BUILD_DIR/" "$WORK/root/app/"
+# CSP zoals deploy-web.sh hem neerzet: meta in de app-index, site-hashes gecheckt.
+python3 "$REPO_DIR/scripts/web-csp.py" inject "$WORK/root/app/index.html"
+python3 "$REPO_DIR/scripts/web-csp.py" check-site "$SITE_DIR" "$REPO_DIR/nginx/goldfish-site-csp.conf" \
+  || die "Site-CSP klopt niet met de inline scripts."
+# Snippets in een eigen map: zo hoeft podman de repo-map niet te relabelen.
+mkdir -p "$WORK/snippets"
+cp "$REPO_DIR"/nginx/goldfish-*.conf "$WORK/snippets/"
 cat > "$WORK/server.conf" <<'EOF'
 server {
     listen 80;
@@ -64,7 +71,7 @@ step "nginx starten op :$PORT"
 podman rm -f "$NAME" >/dev/null 2>&1 || true
 podman run -d --name "$NAME" -p "127.0.0.1:$PORT:80" \
   -v "$WORK/root:/var/www/goldfish-site:ro,Z" \
-  -v "$REPO_DIR/nginx/goldfish-site.conf:/etc/nginx/snippets/goldfish-site.conf:ro,Z" \
+  -v "$WORK/snippets:/etc/nginx/snippets:ro,Z" \
   -v "$WORK/server.conf:/etc/nginx/conf.d/default.conf:ro,Z" \
   "$IMAGE" >/dev/null
 podman exec "$NAME" nginx -t 2>&1 | tail -1
@@ -110,6 +117,29 @@ expect /app/decks/123             200 '<base href="/app/">'
 expect /app/main.dart.js          200
 expect /app/flutter_bootstrap.js  200
 expect /app/manifest.json         200 '"id": "/"'
+
+# Security-headers: de site krijgt de site-CSP, alles onder /app/ de app-CSP,
+# óók in de locations met een eigen add_header (Cache-Control) — daar erft
+# nginx niets door, dus daar gaat het het eerst mis.
+expect_header() {
+  local path="$1" want="$2"
+  if curl -s -D - -o /dev/null "$BASE$path" | grep -qi -- "$want"; then
+    ok "$path stuurt '$want'"
+  else
+    bad "$path mist header '$want'"
+  fi
+}
+for p in / /spaced-repetition.html /bestaat-niet; do
+  expect_header "$p" "content-security-policy: default-src 'self'; script-src 'self' 'sha256-"
+  expect_header "$p" 'x-content-type-options: nosniff'
+  expect_header "$p" 'strict-transport-security'
+done
+for p in /app/ /app/index.html /app/main.dart.js /app/decks/123 /app/flutter_bootstrap.js; do
+  expect_header "$p" "content-security-policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"
+  expect_header "$p" 'x-frame-options: SAMEORIGIN'
+done
+grep -q 'http-equiv="Content-Security-Policy" data-goldfish-csp' "$WORK/root/app/index.html" \
+  && ok "app-index heeft de CSP-meta" || bad "app-index mist de CSP-meta"
 expect /decks                     301 /app/decks
 expect /decks/abc                 301 /app/decks/abc
 expect /login/register            301 /app/login/register

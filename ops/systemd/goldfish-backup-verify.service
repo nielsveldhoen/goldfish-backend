@@ -1,0 +1,9 @@
+# Wekelijks: dump ophalen én terugzetten in een wegwerpcontainer.
+[Unit]
+Description=Goldfish: off-box backup met terugzet-test
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/goldfish/backend/scripts/backup-pull.sh --verify

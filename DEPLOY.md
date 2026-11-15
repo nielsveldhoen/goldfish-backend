@@ -265,7 +265,17 @@ en wijzigt niets op de server. De rest van dit document beschrijft deze twee scr
 stap voor stap doen, hoe je terugrolt, en welke valkuilen eerder zijn misgegaan.
 
 **De webdeploy** zet twee dingen neer: de statische landingspagina's uit `site/` op `/`, en de
-Flutter-app op `/app/`. De app wordt gebouwd naar `build/web-prod/`, los van de `build/web/` die
+Flutter-app op `/app/`. Daarnaast zet hij de nginx-snippets (`nginx/goldfish-site.conf`,
+`goldfish-security-headers.conf`, `goldfish-site-csp.conf`, `goldfish-app-csp.conf`) naar
+`/etc/nginx/snippets/`, met `nginx -t` vooraf en de vorige versie terug als dat faalt.
+
+**CSP.** De app wordt gebouwd met `--csp --no-web-resources-cdn` (geen eval, CanvasKit van onze
+eigen server). `scripts/web-csp.py inject` zet een `<meta>`-CSP met de hashes van de inline
+scripts in de app-index; `web-csp.py check-site` stopt de deploy als een inline script in
+`site/*.html` een hash heeft die niet in `nginx/goldfish-site-csp.conf` staat — de melding
+noemt de nieuwe hash. Een build van vóór deze wijziging (CanvasKit van gstatic) wordt
+geweigerd: bouw opnieuw met `--build`. Lokaal alles narekenen, headers inbegrepen:
+`scripts/test-site-local.sh --build`. De app wordt gebouwd naar `build/web-prod/`, los van de `build/web/` die
 `dev.sh` gebruikt, zodat een dev-build nooit per ongeluk naar productie gaat.
 
 ---
@@ -286,7 +296,7 @@ Flutter-app op `/app/`. De app wordt gebouwd naar `build/web-prod/`, los van de 
 | Web | `/var/www/goldfish-site` (site/ op `/`) met de Flutter-build in `app/` (op `/app/`), owner `goldfish:goldfish`. nginx: `nginx/goldfish` + snippet `nginx/goldfish-site.conf` |
 | TLS | Let's Encrypt via `certbot --nginx`, auto-renew via `certbot.timer` |
 | DNS | Cloudflare, **DNS-only / grijze wolk** — proxien breekt certbot én de WebSocket |
-| Backups | dagelijks 03:30 → `/var/backups/goldfish` (14 dagen). **Off-box backup ontbreekt nog** |
+| Backups | dagelijks 03:30 → `/var/backups/goldfish` (14 dagen); off-box: dagelijks gepulld naar fedora (`~/goldfish-backups/auto`, zie [Off-box backup](#off-box-backup-naar-fedora)) |
 
 Er is bewust **geen** git-pull-deploy op deze server: de deploy is een `rsync` vanaf je laptop.
 De server heeft geen deploy-key en hoeft niet bij GitHub te kunnen.
@@ -302,7 +312,8 @@ SSH-sleutel die de server kent:
 | Sleutel | Machine | Opmerking |
 |---|---|---|
 | `~/.ssh/fedora-hetzner` | Fedora | ed25519, 09-08-2026, `SHA256:eCYqALGjjPtBoMDqcqtjaaeSycSY5u37fZId4xjrtBk` |
-| `~/.ssh/ssh-key-2026-05-31-goldfish.key` | oude laptop | RSA-2048, sinds 31-05-2026 |
+| `~/.ssh/ssh-key-2026-05-31-goldfish.key` | oude laptop | RSA-2048, sinds 31-05-2026 — **ingetrokken** door `server-hardening.sh` (2026-11); maak op die laptop een nieuwe ed25519-sleutel (hieronder) |
+| `~/.ssh/goldfish-backup` | Fedora | ed25519, alleen `pg_dump` (forced command) — voor de off-box backup, niet voor deploys |
 
 Beide staan in `/root/.ssh/authorized_keys` en beide worden door de deployscripts **automatisch
 gevonden**; heet jouw sleutel anders, geef hem dan mee met `GOLDFISH_SSH_KEY`. Kopieer een
@@ -565,8 +576,44 @@ Wijzig je de `.env` op de server, dan is een `pm2 restart goldfish-backend --upd
 - Handmatig: `ssh -i $KEY $SRV "sudo -u postgres /usr/local/bin/goldfish-backup.sh"`
 - Terugzetten: `gunzip -c <dump>.sql.gz | sudo -u postgres psql -d <db>`. Test een restore
   altijd eerst in een aparte database, nooit rechtstreeks over `goldfish` heen.
-- ⚠️ **Open punt: er is nog géén off-box kopie** — precies de les van de Oracle-storing. Kies
-  een bestemming (Hetzner Storage Box, pull naar de laptop, andere cloud).
+- Off-box: zie hieronder.
+
+### Off-box backup naar fedora
+
+Fedora **haalt** elke ochtend een dump op (`scripts/backup-pull.sh`); de server kent geen
+sleutel tot fedora. Wie de server overneemt kan de backups dus niet lezen, wissen of
+versleutelen. De sleutel `~/.ssh/goldfish-backup` staat op de server met een forced command:
+
+```
+restrict,command="runuser -u postgres -- pg_dump -Fc goldfish" ssh-ed25519 AAAA… goldfish-backup@fedora
+```
+
+Wat de client ook vraagt, de server draait alleen die `pg_dump` (geen shell, geen pty, geen
+forwarding). `scripts/server-hardening.sh` maakt de sleutel aan en zet hem op de server.
+
+- Bestemming: `~/goldfish-backups/auto/daily/` (30 dagen) en `…/monthly/` (eerste dump van elke
+  maand, 12 maanden). Mappen 0700, dumps 0600.
+- Elke dump wordt gecontroleerd (custom-format-header, minimale grootte, `pg_restore --list`);
+  een kapotte dump wordt niet bewaard en de run faalt.
+- Zondags draait `--verify`: de nieuwste dump terugzetten in een wegwerpcontainer
+  (`postgres:18-alpine`) en de rijen tellen.
+- `./scripts/dev.sh` waarschuwt als de nieuwste dump ouder is dan 2 dagen.
+
+Installeren (eenmalig, als niels op fedora — ná `scripts/server-hardening.sh`):
+
+```bash
+chmod 700 ~/goldfish-backups && chmod 600 ~/goldfish-backups/*.dump
+mkdir -p ~/.config/systemd/user
+cp ~/projects/goldfish/backend/ops/systemd/goldfish-backup*.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now goldfish-backup.timer goldfish-backup-verify.timer
+systemctl --user start goldfish-backup-verify.service   # meteen een eerste dump + terugzet-test
+journalctl --user -u goldfish-backup-verify -n 20 --no-pager
+```
+
+Lingering staat voor niels al aan (`loginctl show-user niels -p Linger`), dus de timers draaien
+ook zonder ingelogde sessie. Terugzetten op productie gaat zoals hierboven onder "Terugzetten op
+productie", met een dump uit `~/goldfish-backups/auto/`.
 
 ---
 
@@ -583,5 +630,7 @@ De maatregelen en hun status staan in [SECURITY_PLAN.md](SECURITY_PLAN.md). Kort
   ```
 - De app logt requests als methode + pad, **zonder** query string (daar zit het WS-token in);
   nginx logt om dezelfde reden met het `noquery`-formaat.
-- Openstaand op deze box: sudo-user i.p.v. root-login, `limit_conn` per IP op het nginx-API-blok,
-  en de rest van fase 3 uit SECURITY_PLAN.md.
+- Serverhardening (eenmalig, idempotent): `./scripts/server-hardening.sh` — nginx
+  `server_tokens off` en `limit_conn` op de API, oude RSA-sleutel weg, sshd alleen met sleutel,
+  plus de backup-sleutel. Zie SECURITY_PLAN.md fase 5.
+- Tests sturen nooit mail: `npm test` overschrijft `RESEND_API_KEY` met een nep-waarde.

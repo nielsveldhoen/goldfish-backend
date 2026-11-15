@@ -13,6 +13,8 @@ import {
   orphanDecks,
 } from "../utils/deckAccess.js";
 
+import { QUOTA, quotaError, deckCount } from "../utils/quota.js";
+
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -115,6 +117,10 @@ router.post("/", authMiddleware, async (req, res) => {
   }
 
   try {
+    if ((await deckCount(pool, req.user.id)) >= QUOTA.DECKS_PER_USER) {
+      return quotaError(res, "decks", QUOTA.DECKS_PER_USER);
+    }
+
     const result = await pool.query(
       `INSERT INTO decks (user_id, title, description, is_public, tags, inactive, core_only, language)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

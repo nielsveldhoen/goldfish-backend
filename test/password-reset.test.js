@@ -7,7 +7,7 @@
 //   formulier → nieuwe hash, email_verified=true, alle JWT's ingetrokken
 //   (tokens_valid_after), token single-use.
 // - POST /v2/auth/logout-all: bestaand token is daarna overal 401.
-import { test, describe, after } from "node:test";
+import { mock, test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "crypto";
 import argon2 from "argon2";
@@ -16,6 +16,9 @@ import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import { mailer } from "../src/utils/sendVerificationEmail.js";
 import { createUser, cleanupUser, tokenFor, closePool } from "./helpers.js";
+
+// Geen echte "wachtwoord gewijzigd"-mails vanuit tests.
+mock.method(mailer, "sendPasswordChangedEmail", async () => {});
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 

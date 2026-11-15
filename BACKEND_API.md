@@ -1,5 +1,8 @@
 # Goldfish Backend API
 
+> **Bron:** `backend/BACKEND_API.md`. De kopie in `frontend/BACKEND_API.md` wordt hieruit overschreven
+> met `backend/scripts/sync-api-doc.sh` — wijzig die kopie niet los; `deploy.sh` waarschuwt als ze uiteenlopen.
+
 ## Overzicht
 
 - **Base URL:** productie `https://<domein>` (TLS via reverse proxy), lokaal `http://localhost:3000`
@@ -132,9 +135,14 @@ Login met email of username.
 ---
 
 ### GET `/auth/verify-email` (zónder `/v2`-prefix)
-Browser-flow voor de verificatielink uit de mail — de client hoeft hier niets mee. `GET ?token=...` bevestigt het e-mailadres (`email_verified = true`) en toont een HTML-bevestigingspagina; bij een ontbrekend, ongeldig of verlopen token een HTML-foutpagina met status `400`. Deze route staat **buiten** het `/v2`-prefix en buiten de client-versiegate, omdat een browser geen `X-Client-Build` meestuurt.
+Browser-flow voor de verificatielink uit de mail — de client hoeft hier niets mee. Twee stappen:
 
-Token is 24 uur geldig en single-use: na een geslaagde verificatie (of één klik) is hij verbruikt en toont dezelfde link de foutpagina.
+- `GET ?token=...` toont een HTML-pagina met een knop **E-mailadres bevestigen** en verbruikt het token **niet**. Mailscanners (Outlook Safe Links, bedrijfsvirusscanners) openen links in mails vooraf; zou de GET al bevestigen, dan was de link voor de gebruiker al "ongeldig".
+- `POST` (formulier, `token=...`) bevestigt (`email_verified = true`), verbruikt het token en toont de bevestigingspagina.
+
+Bij een ontbrekend, ongeldig of verlopen token: HTML-foutpagina met status `400`. Deze route staat **buiten** het `/v2`-prefix en buiten de client-versiegate, omdat een browser geen `X-Client-Build` meestuurt.
+
+Token is 24 uur geldig en single-use: na de bevestiging (POST) toont dezelfde link de foutpagina.
 
 **Query params:**
 - `token` — de verificatietoken uit de mail
@@ -153,6 +161,8 @@ Stuur een nieuwe verificatiemail. Geeft altijd dezelfde response terug, ook als 
 }
 ```
 
+**Rate limit:** daarnaast hooguit **3 mails per uur per e-mailadres** (ongeacht IP). Daarboven blijft het antwoord exact hetzelfde, maar gaat er geen mail; de vorige link blijft geldig.
+
 **Response `200`:**
 ```json
 {
@@ -161,7 +171,7 @@ Stuur een nieuwe verificatiemail. Geeft altijd dezelfde response terug, ook als 
 ```
 
 **Foutcodes:**
-- `400` — ontbrekend e-mailadres
+- `400` — ontbrekend of ongeldig e-mailadres (geen string, of langer dan 254 tekens)
 
 ---
 
@@ -177,6 +187,8 @@ Vraag een wachtwoord-reset-link aan. Geeft altijd dezelfde response terug, ook a
 }
 ```
 
+**Rate limit:** daarnaast hooguit **3 mails per uur per e-mailadres** (ongeacht IP). Daarboven blijft het antwoord exact hetzelfde, maar gaat er geen mail; de vorige link blijft geldig.
+
 **Response `200`:**
 ```json
 {
@@ -185,7 +197,7 @@ Vraag een wachtwoord-reset-link aan. Geeft altijd dezelfde response terug, ook a
 ```
 
 **Foutcodes:**
-- `400` — ontbrekend e-mailadres
+- `400` — ontbrekend of ongeldig e-mailadres (geen string, of langer dan 254 tekens)
 
 ---
 
@@ -195,12 +207,13 @@ Browser-flow voor de reset-link uit de mail — de client hoeft hier niets mee, 
 Een geslaagde reset:
 - zet het nieuwe wachtwoord (8–128 tekens, en niet op de wachtwoord-blocklist — zie `POST /auth/register`),
 - zet `email_verified = true` (de reset bewijst bezit van de mailbox),
-- **trekt alle bestaande JWT's van de gebruiker in** — elk apparaat krijgt op zijn eerstvolgende call een `401` en moet opnieuw inloggen.
+- **trekt alle bestaande JWT's van de gebruiker in** — elk apparaat krijgt op zijn eerstvolgende call een `401` en moet opnieuw inloggen; open WebSockets gaan direct dicht met `4001`,
+- stuurt de eigenaar een mail "Je wachtwoord is gewijzigd".
 
 ---
 
 ### POST `/auth/logout-all` 🔒
-Trekt **alle** JWT's van de ingelogde gebruiker per direct in (ook het token waarmee deze call gedaan is). Elk apparaat — inclusief dit — krijgt daarna `401` op API-calls en `4001` bij een nieuwe WS-handshake, en moet opnieuw inloggen. Gebruik dit bij een kwijtgeraakt/gestolen apparaat.
+Trekt **alle** JWT's van de ingelogde gebruiker per direct in (ook het token waarmee deze call gedaan is). Elk apparaat — inclusief dit — krijgt daarna `401` op API-calls; open WebSockets worden direct gesloten met `4001` (en een nieuwe handshake geeft ook `4001`). Daarna moet opnieuw ingelogd worden. Gebruik dit bij een kwijtgeraakt/gestolen apparaat.
 
 **Response `200`:**
 ```json
@@ -209,7 +222,7 @@ Trekt **alle** JWT's van de ingelogde gebruiker per direct in (ook het token waa
 }
 ```
 
-> **Revocatie-mechanisme:** de server bewaart per gebruiker een watermerk (`tokens_valid_after`). Tokens die vóór dat moment zijn uitgegeven worden geweigerd door alle 🔒-endpoints en door de WS-handshake. Een gewone logout in de app blijft client-side (token weggooien); `logout-all` en de wachtwoord-reset zetten het watermerk.
+> **Revocatie-mechanisme:** de server bewaart per gebruiker een watermerk (`tokens_valid_after`). Tokens die vóór dat moment zijn uitgegeven worden geweigerd door alle 🔒-endpoints en door de WS-handshake, en open sockets met zo'n token gaan dicht (direct, of uiterlijk bij de volgende server-heartbeat van ~30 s als de intrekking door een ander serverproces gebeurde). Een gewone logout in de app blijft client-side (token weggooien); `logout-all` en de wachtwoord-reset zetten het watermerk.
 
 ---
 
@@ -369,6 +382,8 @@ Nieuw deck aanmaken.
 > voor de client: op een `500` blijft een schrijfwachtrij het opnieuw proberen,
 > op een `400` laat hij de rij vallen en gaat door.
 
+**Quota:** hooguit 2.000 levende decks per gebruiker → daarboven `403` `{ "error": "Quota exceeded (max 2000 decks)", "code": "quota_exceeded", "quota": "decks", "max": 2000 }`.
+
 ---
 
 ### PUT `/decks/:id`
@@ -513,6 +528,7 @@ Nieuwe kaart aanmaken.
 **Foutcodes:**
 - `400` — ontbrekende velden, vraag/antwoord boven de maximale lengte, of een nulbyte in vraag of antwoord
 - `403` — geen schrijfrecht op dit deck: geen eigenaar en geen `can_edit` (ook bij een malformed deck_id)
+- `403` `quota_exceeded` (`quota: "cards"`, `max`) — de **eigenaar** van het deck heeft al 100.000 levende kaarten (over al zijn decks; telt ook als een bewerker met `can_edit` toevoegt)
 
 ---
 
@@ -539,6 +555,7 @@ Per kaart is `created_at` optioneel, met exact dezelfde semantiek als bij `POST 
 **Foutcodes:**
 - `400` — ontbrekende velden, lege cards-array, meer dan 500 kaarten, of een vraag/antwoord boven de maximale lengte of met een nulbyte erin (max 10000 tekens; de hele batch wordt dan geweigerd)
 - `403` — geen schrijfrecht op dit deck: geen eigenaar en geen `can_edit` (ook bij een malformed deck_id)
+- `403` `quota_exceeded` (`quota: "cards"`, `max`) — de **eigenaar** van het deck heeft al 100.000 levende kaarten (over al zijn decks; telt ook als een bewerker met `can_edit` toevoegt)
 
 ---
 
@@ -1779,7 +1796,7 @@ Start een job → `202` `{ "job": { … } }`.
 - `rebuild` — optioneel, alleen bij `knowledge`: `true` maakt de kennistekst helemaal opnieuw uit alle kaarten in plaats van alleen bij te werken (bijv. naar een nieuw formaat). Tot het voorstel is geaccepteerd telt de tekst als verouderd.
 - `language` — optioneel: de taal van de app (`nl`, `en`, `de`, `fr`, `es`). Alleen een terugval voor nieuwe kaarten bij `generate`, voor een deck zonder `language` (deckinstelling).
 
-**Fouten:** `400` bij een ongeldige body, `400` `too_many_cards` (met `max`), `400` `dependency_other_deck`, `400` `model_not_allowed`, `403` zonder schrijfrecht, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_daily_cap_reached`, `503` `ai_unavailable`.
+**Fouten:** `400` bij een ongeldige body, `400` `too_many_cards` (met `max`), `400` `dependency_other_deck`, `400` `model_not_allowed`, `403` zonder schrijfrecht, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_jobs_busy` (met `max`: er staan al 2 jobs van deze gebruiker in de wachtrij of lopen nog), `429` `ai_daily_cap_reached`, `503` `ai_unavailable`.
 
 ### POST `/ai/check-answer` 💰
 AI legt een getypt antwoord uit een gewone reviewsessie naast de kaart. Het oordeel is een voorstel: de gebruiker kiest zelf goed of fout. Entitlement `ai_answer_check`; telt mee in de dagcap van `ai_insight`. Er wordt niets opgeslagen behalve de verbruiksregel (tokens en kosten, geen inhoud).
@@ -2165,12 +2182,16 @@ Alle vensters zijn 15 minuten; overschrijding geeft `429`.
 
 | Bereik | Limiet | Geteld per |
 |--------|--------|------------|
-| Hele `/v2`-API (vangnet) | 600 verzoeken | IP |
+| Hele `/v2`-API (vangnet) | 600 verzoeken | **gebruiker** (geldig JWT), anders IP |
+| Hele `/v2`-API (grof vangnet) | 5.000 verzoeken | IP |
+| Mail versturen via `forgot-password` / `resend-verification` | 3 per **uur** (zelfde antwoord, geen mail) | **e-mailadres** |
 | `/auth/*` (register, login, resend, forgot) | 20 | IP |
 | `/auth/reset-password`, `/auth/verify-email` (browser-flows) | 20 | IP |
 | `POST /groups/join` | 20 | IP |
 | `GET /decks/public` | 120 | IP |
 | `POST /contacts`, `POST /decks/:id/share`, `POST /groups/:id/invites` | 30 | **gebruiker** |
 | `POST /ai/jobs`, `POST /insight/sessions`, `POST /insight/questions/:id/answer`, `POST /insight/questions/:id/chat` | 120 | **gebruiker** |
+
+**AI-calls in het algemeen:** hooguit 4 tegelijk lopende AI-calls per gebruiker (`429` `ai_busy`), en de dagcap telt lopende calls al mee met een geschatte prijs — parallelle verzoeken kunnen er dus niet samen overheen.
 
 De globale limiet van 600/15 min ligt ruim boven normaal client-gedrag (een actieve sessie doet er tientallen); een client die hem raakt, doet iets ongebruikelijks. De per-gebruiker-limiet op de uitnodigingsroutes remt zowel spam als het e-mail-orakel van `POST /contacts` af.

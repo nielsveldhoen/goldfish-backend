@@ -102,6 +102,12 @@ info "verbinding met $SSH_TARGET: ok"
 ok "Preflight klaar"
 
 # ── 2. TESTS ──────────────────────────────────────────────────────────────────
+# Eén bron voor de API-documentatie (BACKEND_API.md); de frontend-kopie moet gelijk zijn.
+fe_doc="$REPO_DIR/../frontend/BACKEND_API.md"
+if [[ -f "$fe_doc" ]] && ! cmp -s "$REPO_DIR/BACKEND_API.md" "$fe_doc"; then
+  warn "frontend/BACKEND_API.md wijkt af van de bron. Draai scripts/sync-api-doc.sh en commit in de frontend."
+fi
+
 step "2/7  Tests en audit"
 if (( SKIP_TESTS )); then
   warn "Overgeslagen (--skip-tests)."

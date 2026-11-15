@@ -40,6 +40,25 @@ export const mailer = {
     });
   },
 
+  // Na een geslaagde wachtwoordreset: de eigenaar hoort het altijd, ook als
+  // een ander (met toegang tot de mailbox) de reset deed.
+  async sendPasswordChangedEmail(email) {
+    const resend = new Resend(process.env.RESEND_API_KEY);
+
+    await resend.emails.send({
+      from: process.env.FROM_EMAIL,
+      to: email,
+      subject: "Je Goldfish-wachtwoord is gewijzigd",
+      html: `
+        <p>Het wachtwoord van je Goldfish-account is zojuist gewijzigd, en je
+        bent op alle apparaten uitgelogd.</p>
+        <p>Was jij dit, dan hoef je niets te doen. Was jij dit niet, vraag dan
+        meteen via "Wachtwoord vergeten" in de app een nieuw wachtwoord aan en
+        wijzig ook het wachtwoord van je e-mailaccount.</p>
+      `,
+    });
+  },
+
   // Gestuurd wanneer iemand zich registreert met een e-mailadres dat al een
   // account heeft. De API-response is dan identiek aan een geslaagde
   // registratie (anti-enumeration); deze mail vertelt de échte eigenaar wat

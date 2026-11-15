@@ -91,6 +91,17 @@ step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$OFF"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '%s !! %s%s\n' "$YELLOW" "$*" "$OFF"; }
 die()  { printf '%s !! %s%s\n' "$RED" "$*" "$OFF" >&2; exit 1; }
+
+# Off-box backup (scripts/backup-pull.sh, systemd-timer): waarschuw luid als de
+# nieuwste dump ouder is dan 2 dagen — een backup die stil faalt merk je anders
+# pas als je hem nodig hebt.
+check_offbox_backup() {
+  local dir="${GOLDFISH_BACKUP_DIR:-$HOME/goldfish-backups/auto}/daily" newest
+  [[ -d "$dir" ]] || { warn "Geen off-box backup gevonden ($dir) — zie DEPLOY.md, 'Off-box backup'."; return; }
+  newest="$(find "$dir" -name 'goldfish-prod-*.dump' -mtime -2 -print -quit 2>/dev/null)"
+  [[ -n "$newest" ]] || warn "Nieuwste off-box backup is ouder dan 2 dagen! Kijk: journalctl --user -u goldfish-backup"
+}
+check_offbox_backup
 ok()   { printf '%s ✓  %s%s\n' "$GREEN" "$*" "$OFF"; }
 
 port_busy() { ss -tln 2>/dev/null | grep -q ":$1[[:space:]]"; }

@@ -5,6 +5,7 @@ import { pool } from "../db.js";
 import { ENTITLEMENTS, dailyCapUsd } from "../config/products.js";
 import { PURPOSES, aiIsLocal } from "../config/ai.js";
 import { AiError } from "./aiProvider.js";
+import { pricingFor } from "../config/aiPricing.js";
 
 // "Leren met AI": inzicht en de antwoordcontrole in een reviewsessie delen
 // één dagcap (die van ai_insight). De antwoordcontrole heeft wel een eigen
@@ -40,9 +41,74 @@ export async function usedTodayUsd(userId, entitlement) {
   return rows[0].used;
 }
 
+// ── Lopende calls ──────────────────────────────────────────────────────────
+// De cap telt ai_usage, en die rij komt pas ná de call. Zonder meer kunnen
+// parallelle calls dus allemaal "nog onder de cap" zien en er samen ver
+// overheen gaan. Daarom reserveert elke call vooraf een geschatte prijs; de
+// cap telt die reserveringen mee tot de echte rij er staat. In-memory: AI
+// draait in dit ene proces (zie ai/jobs.js).
+const MAX_INFLIGHT_PER_USER = 4;
+// Geschatte uitvoer per call. Ruim boven een typische inzicht- of
+// bewerkcall; een lange kennistekst kan meer zijn, dan corrigeert de echte
+// rij het achteraf.
+const ESTIMATED_OUTPUT_TOKENS = 4000;
+
+const inflight = new Map(); // userId → { count, usd: Map<entitlement, number> }
+
+export function estimateCallUsd(model, chars) {
+  const p = model ? pricingFor(model) : null;
+  if (!p) return 0;
+  const inputTokens = Math.ceil(chars / 3);
+  return (inputTokens * p.input + ESTIMATED_OUTPUT_TOKENS * p.output) / 1_000_000;
+}
+
+function reservedUsd(userId, entitlement) {
+  return inflight.get(userId)?.usd.get(entitlement) ?? 0;
+}
+
+// Reserveert een plek en een bedrag vóór een AI-call; geeft een release-
+// functie terug die na de call (en na het wegschrijven van ai_usage) moet
+// draaien. Gooit AiError 429 bij te veel gelijktijdige calls of een bereikte
+// cap. De reservering gaat er synchroon in vóór de DB-lookup, zodat twee
+// gelijktijdige calls elkaar altijd zien.
+export async function reserveAiCall(userId, purpose, estimateUsd) {
+  const entitlement = entitlementForPurpose(purpose);
+  const entry = inflight.get(userId) ?? { count: 0, usd: new Map() };
+  if (entry.count >= MAX_INFLIGHT_PER_USER) {
+    throw new AiError("ai_busy", "Too many AI requests in progress", { status: 429 });
+  }
+  entry.count++;
+  entry.usd.set(entitlement, (entry.usd.get(entitlement) ?? 0) + estimateUsd);
+  inflight.set(userId, entry);
+
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    entry.count--;
+    entry.usd.set(entitlement, Math.max(0, (entry.usd.get(entitlement) ?? 0) - estimateUsd));
+    if (entry.count <= 0) inflight.delete(userId);
+  };
+
+  try {
+    const cap = capFor(entitlement);
+    if (cap !== null) {
+      const used = await usedTodayUsd(userId, entitlement);
+      const others = reservedUsd(userId, entitlement) - estimateUsd;
+      if (used + Math.max(0, others) >= cap) {
+        throw new AiError("ai_daily_cap_reached", "Daily AI limit reached", { status: 429 });
+      }
+    }
+  } catch (err) {
+    release();
+    throw err;
+  }
+  return release;
+}
+
 export async function capStatus(userId, entitlement) {
   const cap = capFor(entitlement);
-  const used = await usedTodayUsd(userId, entitlement);
+  const used = (await usedTodayUsd(userId, entitlement)) + reservedUsd(userId, entitlement);
   return { entitlement, cap_usd: cap, used_usd: used, reached: cap !== null && used >= cap };
 }
 

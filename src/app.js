@@ -24,7 +24,7 @@ import aiInstructionRoutes from "./routes/aiInstructions.js";
 import answerCheckRoutes from "./routes/answerCheck.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
-import { apiLimiter } from "./middleware/limiters.js";
+import { apiLimiter, apiIpLimiter } from "./middleware/limiters.js";
 import { securityEvent, clientIp } from "./utils/securityLog.js";
 
 // AI-configuratie bij opstart afdwingen: een onbekende driver, of het eigen
@@ -146,7 +146,7 @@ app.use("/auth/verify-email", verifyEmailRoutes);
 // apiLimiter is het vangnet per IP over de hele API (SECURITY_PLAN 2.3); de
 // strengere limiters per route (auth, join, publieke zoek, uitnodigen) staan
 // daar los naast.
-app.use("/v2", apiLimiter, requireClientVersion, api);
+app.use("/v2", apiIpLimiter, apiLimiter, requireClientVersion, api);
 
 // Sluitstuk: geen enkele fout mag als stack trace of DB-detail bij de client
 // belanden (SECURITY_PLAN 1.4). Express 5 vangt ook rejections uit async

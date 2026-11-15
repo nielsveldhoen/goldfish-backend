@@ -6,6 +6,7 @@
 // logt (4.1). Een limiter die stilletjes vuurt, vertelt je niets over wie er
 // aan het rammen is.
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import jwt from "jsonwebtoken";
 import { securityEvent, clientIp } from "../utils/securityLog.js";
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -25,7 +26,26 @@ function limitHandler(name, message) {
   };
 }
 
-function make(name, { max, message, perUser = false }) {
+// Sleutel voor het vangnet over de API: de user-id uit een geldig JWT, anders
+// het IP. Deze limiter draait vóór authMiddleware (die per route zit), dus hij
+// verifieert het token zelf — alleen de handtekening (één HMAC), geen
+// revocatie-lookup: voor een tempo-rem is dat genoeg, en een vervalst token
+// valt gewoon terug op het IP. Zo deelt een klas achter één school-NAT niet
+// samen één budget.
+function userOrIpKey(req, res) {
+  const header = req.headers.authorization;
+  if (header?.startsWith("Bearer ")) {
+    try {
+      const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET, { algorithms: ["HS256"] });
+      if (decoded?.userId) return `u:${decoded.userId}`;
+    } catch {
+      // ongeldig of verlopen: IP-sleutel
+    }
+  }
+  return ipKeyGenerator(req.ip ?? "", 56);
+}
+
+function make(name, { max, message, perUser = false, keyGenerator = null }) {
   return rateLimit({
     windowMs: WINDOW_MS,
     max,
@@ -34,8 +54,9 @@ function make(name, { max, message, perUser = false }) {
     handler: limitHandler(name, message),
     // Per-user-limiters moeten ná authMiddleware gemount worden; zonder
     // req.user valt de sleutel terug op het IP.
-    ...(perUser
-      ? { keyGenerator: (req, res) => req.user?.id ?? ipKeyGenerator(req, res) }
+    ...(keyGenerator ? { keyGenerator } : {}),
+    ...(perUser && !keyGenerator
+      ? { keyGenerator: (req, res) => req.user?.id ?? ipKeyGenerator(req.ip ?? "", 56) }
       : {}),
   });
 }
@@ -43,8 +64,19 @@ function make(name, { max, message, perUser = false }) {
 // Vangnet over de hele /v2-API. Ruim boven normaal sync-gedrag (een actieve
 // client doet tientallen requests per kwartier, geen honderden), laag genoeg om
 // scripted scraping af te remmen.
+//
+// Per gebruiker (geldig JWT) of anders per IP: zie userOrIpKey.
 export const apiLimiter = make("api", {
   max: 600,
+  message: "Too many requests, try again later",
+  keyGenerator: userOrIpKey,
+});
+
+// Grof vangnet per IP over de hele API, náást apiLimiter: remt wie vanaf één
+// adres met veel accounts tegelijk werkt. Ruim genoeg voor een klaslokaal
+// (30 leerlingen × normaal sync-gedrag) achter één NAT.
+export const apiIpLimiter = make("api_ip", {
+  max: 5000,
   message: "Too many requests, try again later",
 });
 

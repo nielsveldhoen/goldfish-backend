@@ -37,6 +37,9 @@ const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Gelijktijdig actieve jobs (queued + running) per gebruiker.
+const MAX_ACTIVE_JOBS_PER_USER = 2;
+
 const KINDS = ["edit", "generate", "split", "merge", "dependencies", "knowledge"];
 // Soorten die op een selectie kaarten werken.
 const NEEDS_CARDS = new Set(["edit", "split", "merge", "dependencies"]);
@@ -224,13 +227,44 @@ router.post(
         );
       }
 
-      const { rows } = await pool.query(
-        `INSERT INTO ai_jobs (user_id, deck_id, kind, prompt, card_ids, source_deck_id, model, language)
-         VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8) RETURNING id`,
-        // language: de taal van de app, alleen als terugval (zie language.js).
-        [req.user.id, deck_id, kind, prompt ?? "", ids, null, model ?? null, normalizeLanguage(language)]
-      );
-      const job = await fetchJob(rows[0].id);
+      // Hooguit MAX_ACTIVE_JOBS_PER_USER jobs tegelijk per gebruiker: de
+      // wachtrij is gedeeld (JOB_CONCURRENCY voor de hele server), dus zonder
+      // deze grens kan één account iedereen laten wachten. Telling en insert
+      // onder een advisory lock per gebruiker, zodat parallelle requests niet
+      // allebei "nog ruimte" zien.
+      const client = await pool.connect();
+      let jobId;
+      try {
+        await client.query("BEGIN");
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('ai_jobs:' || $1))`, [req.user.id]);
+        const active = await client.query(
+          `SELECT COUNT(*)::int AS n FROM ai_jobs
+           WHERE user_id = $1 AND status IN ('queued', 'running')`,
+          [req.user.id]
+        );
+        if (active.rows[0].n >= MAX_ACTIVE_JOBS_PER_USER) {
+          await client.query("ROLLBACK");
+          return res.status(429).json({
+            error: "Too many AI jobs in progress",
+            code: "ai_jobs_busy",
+            max: MAX_ACTIVE_JOBS_PER_USER,
+          });
+        }
+        const { rows } = await client.query(
+          `INSERT INTO ai_jobs (user_id, deck_id, kind, prompt, card_ids, source_deck_id, model, language)
+           VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8) RETURNING id`,
+          // language: de taal van de app, alleen als terugval (zie language.js).
+          [req.user.id, deck_id, kind, prompt ?? "", ids, null, model ?? null, normalizeLanguage(language)]
+        );
+        await client.query("COMMIT");
+        jobId = rows[0].id;
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+      const job = await fetchJob(jobId);
       enqueueJob(job.id);
       res.status(202).json({ job });
     } catch (err) {
