@@ -13,6 +13,8 @@ export const ENTITLEMENTS = Object.freeze({
   AI_ANSWER_CHECK: "ai_answer_check",       // AI-gestuurde antwoordcontrole
   EXAM_PLANNING: "exam_planning",           // examens inplannen + examentraining
   GROUP_MANAGEMENT: "group_management",     // groepen aanmaken/beheren + catalogus
+  AI_AUTHORING: "ai_authoring",             // AI: kaarten maken/aanpassen, splitsen, kennistekst
+  AI_INSIGHT: "ai_insight",                 // AI: inzichtsessies + inzichtscore
 });
 
 // Tier-opzet (EXAM_PLAN.md, besluit 2026-07-19): `pro` ontgrendelt alle
@@ -23,8 +25,35 @@ export const ENTITLEMENTS = Object.freeze({
 export const PRODUCTS = Object.freeze({
   pro: { entitlements: [ENTITLEMENTS.EXAM_PLANNING, ENTITLEMENTS.GROUP_MANAGEMENT] },
   // pro_plus: { entitlements: [...pro, ENTITLEMENTS.SPEECH_RECOGNITION] },
-  // pro_max:  { entitlements: [...pro_plus, ENTITLEMENTS.AI_ANSWER_CHECK] },
+  // pro_max: superset van pro met de AI-functies uit AI_PLAN.md, inclusief
+  // de AI-antwoordcontrole in reviewsessies. Spraak komt erbij zodra het
+  // gebouwd is.
+  pro_max: {
+    entitlements: [
+      ENTITLEMENTS.EXAM_PLANNING,
+      ENTITLEMENTS.GROUP_MANAGEMENT,
+      ENTITLEMENTS.AI_AUTHORING,
+      ENTITLEMENTS.AI_INSIGHT,
+      ENTITLEMENTS.AI_ANSWER_CHECK,
+    ],
+  },
 });
+
+// Dagcap per entitlement voor features met externe kosten (AI_PLAN.md §2,
+// PRO_FEATURES_PLAN "Gebruiksmeting"): het bedrag aan schaduwkosten (USD,
+// uit ai_usage) dat een gebruiker per dag (UTC) mag verbruiken. Daarboven
+// antwoordt de server 429 met code "ai_daily_cap_reached". Overschrijfbaar
+// per omgeving met AI_DAILY_CAP_USD_<ENTITLEMENT> (bijv. …_AI_AUTHORING=2.5).
+const DEFAULT_DAILY_CAPS_USD = {
+  [ENTITLEMENTS.AI_AUTHORING]: 5,
+  [ENTITLEMENTS.AI_INSIGHT]: 2,
+};
+
+export function dailyCapUsd(entitlement) {
+  const raw = Number(process.env[`AI_DAILY_CAP_USD_${entitlement.toUpperCase()}`]);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return DEFAULT_DAILY_CAPS_USD[entitlement] ?? null;
+}
 
 // Entitlements die een lijst product_keys samen ontgrendelen. Onbekende keys
 // (product uit de catalogus gehaald, of typefout in een handmatige DML-insert)

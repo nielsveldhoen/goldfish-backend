@@ -8,8 +8,8 @@ procesmanager; de webfrontend is een statische Flutter-build op dezelfde server.
 
 | Doel | Commando | Database | Raakt productie? |
 |---|---|---|---|
-| **1. Lokaal draaien** — ontwikkelen, testen, op je telefoon bekijken | `./scripts/dev.sh` | lege lokale DB (podman + `000_baseline.sql`) | nee |
-| **2. Lokaal draaien met echte data** — een bug reproduceren die alleen in jouw account optreedt | `./scripts/dev.sh --db remote` | **productie**, via SSH-tunnel | **ja, schrijvend** |
+| **1. Lokaal draaien** — ontwikkelen, testen, op je telefoon bekijken | `./scripts/dev.sh --db local` | lege lokale DB (podman + `000_baseline.sql`) | nee |
+| **2. Lokaal draaien met echte data** — een bug reproduceren die alleen in jouw account optreedt | `./scripts/dev.sh` (standaard; = `--db remote`) | **productie**, via SSH-tunnel | **ja, schrijvend** |
 | **2b. Lokaal draaien op een kopie van productie** — testen met je eigen decks zonder risico (nieuwe scheduler, sync-wijzigingen) | `./scripts/dev.sh --db copy` | pg_dump van productie, teruggezet in de lokale container | nee (dump is alleen lezen) |
 | **3. Echt deployen** — de wereld ziet het | `./scripts/deploy.sh` + `./scripts/deploy-web.sh` | productie | **ja** |
 
@@ -163,53 +163,52 @@ stapel is dezelfde, alleen de database verschilt.
 **Waarom niet gewoon het IP-adres?** De webapp draait op een kale `python3 -m http.server`.
 Chrome upgradet een getypte hostname naar `https` en struikelt dan over die http-server, en op
 een kale-IP-http-pagina is `crypto.subtle` er niet — dan gooit `flutter_secure_storage` vóór
-`runApp` en krijg je een wit scherm. `tailscale serve` lost allebei op: een echt
-Let's Encrypt-certificaat op een MagicDNS-naam, alleen binnen je tailnet.
+`runApp` en krijg je een wit scherm. Caddy op Fedora lost allebei op: een echt
+Let's Encrypt-certificaat (wildcard `*.home.veldhoen.me`), alleen bereikbaar binnen je tailnet.
 
-### Eenmalig: de twee serve-mappings
+### Eenmalig: de adressen
 
-```bash
-sudo tailscale serve --bg --https=443   http://127.0.0.1:8090   # de webapp
-sudo tailscale serve --bg --https=10000 http://127.0.0.1:3000   # de API
-tailscale serve status                                          # controleren
-```
-
-`--bg` overleeft een reboot, dus dit doe je één keer per machine. Op Fedora staat het al:
+Caddy staat in `~/projects/thuis` (Caddyfile + `setup.sh`, met sudo). Daar staan al:
 
 ```
-https://fedora.tail556dec.ts.net        → 127.0.0.1:8090
-https://fedora.tail556dec.ts.net:10000  → 127.0.0.1:3000
+https://goldfish.home.veldhoen.me      → 127.0.0.1:8090   # de webapp
+https://goldfish-api.home.veldhoen.me  → 127.0.0.1:3000   # de API
 ```
 
-De API-poort is `10000` omdat `dev.sh` daarop detecteert (`GOLDFISH_TS_API_PORT`). Kies je een
-andere, geef die dan bij élke `dev.sh`-aanroep mee — anders vindt het script de mapping niet.
+`dev.sh` kijkt of `https://goldfish-api.home.veldhoen.me/version` antwoordt; zo ja, dan bouwt
+het de app met die API-URL. Andere adressen geef je mee met `GOLDFISH_TS_WEB_URL` en
+`GOLDFISH_TS_API_URL`.
 
 Zet de tailnet-origin ook in `CORS_ORIGINS` in `src/.env`; localhost is altijd toegestaan, een
 tailnet-hostnaam niet. Op Fedora staat er:
 
 ```
-CORS_ORIGINS=https://fedora.tail556dec.ts.net,http://fedora.tail556dec.ts.net:8090,http://100.81.186.114:8090
+CORS_ORIGINS=https://goldfish.home.veldhoen.me
 ```
 
 ### Elke testrun
 
 ```bash
 cd ~/projects/goldfish/backend
-./scripts/dev.sh                 # lege lokale database
-./scripts/dev.sh --db remote     # of: de echte data — dan zijn het echte wijzigingen
+./scripts/dev.sh                 # standaard: de PRODUCTIE-database — echte wijzigingen
+./scripts/dev.sh --db local      # of: een lege lokale database
 ```
 
 **Kijk naar deze regel in stap 3/4 en niets anders:**
 
 ```
-    API_BASE_URL in de build: https://fedora.tail556dec.ts.net:10000     ← goed
+    API_BASE_URL in de build: https://goldfish-api.home.veldhoen.me      ← goed
     API_BASE_URL in de build: http://localhost:3000                      ← alleen deze machine
 ```
 
-Staat er `localhost`, dan vond het script geen serve-mapping op `:10000` en is de build
-onbruikbaar op je tablet. Herstel de mapping en draai `dev.sh` opnieuw **zonder** `--no-build`.
+Staat er `localhost`, dan antwoordde de API niet via Caddy en is de build onbruikbaar op je
+tablet. Kijk `systemctl status caddy` na en draai `dev.sh` opnieuw **zonder** `--no-build`.
 
-Daarna open je op het device: **`https://fedora.tail556dec.ts.net`** — en **hard refreshen**.
+Daarna open je op het device: **`https://goldfish.home.veldhoen.me`** — en **hard refreshen**.
+Je komt meteen in de app: die staat net als op productie op **`/app/`**, maar de
+landingspagina (`../site/`) hoort niet bij de testomgeving. `/` en elk ander pad buiten
+`/app/` sturen door naar de app (oude app-paden zoals `/decks/…` naar hun plek onder `/app/`);
+`serve_web.py --geen-site` doet dat. De site zelf lokaal bekijken: `scripts/test-site-local.sh`.
 De browser houdt `main.dart.js` vast en serveert anders stilletjes de vorige build. Op een
 tablet is het tabblad sluiten en opnieuw openen het betrouwbaarst.
 
@@ -221,9 +220,9 @@ dus altijd voor de tailnet-URL, ook als je zelf op je laptop kijkt.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/                          # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://fedora.tail556dec.ts.net/               # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://fedora.tail556dec.ts.net:10000/version  # 200
-grep -c 'fedora.tail556dec.ts.net:10000' ~/projects/goldfish/frontend/build/web/main.dart.js
+curl -s -o /dev/null -w '%{http_code}\n' https://goldfish.home.veldhoen.me/             # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://goldfish-api.home.veldhoen.me/version  # 200
+grep -c 'goldfish-api.home.veldhoen.me' ~/projects/goldfish/frontend/build/web/main.dart.js
 ```
 
 Die laatste is de beslissende: staat het getal op `0`, dan zit de verkeerde API-URL in de build,
@@ -250,7 +249,7 @@ tail -f /tmp/goldfish-dev/backend.log
   `deploy-web.sh` raakt die map niet: het bouwt en deployt `build/web-prod/` (met
   `--base-href /app/`), en weigert een build met een dev-URL of een verkeerde `<base href>`.
 - **Tailscale down of uitgelogd op het device.** `tailscale status` op beide kanten; de
-  serve-mappings zijn tailnet-only en dus onbereikbaar vanaf een normaal netwerk.
+  `*.home.veldhoen.me`-adressen zijn tailnet-only en dus onbereikbaar vanaf een normaal netwerk.
 
 ---
 
@@ -441,7 +440,7 @@ Het script zoekt de Flutter-repo op `~/projects/goldfish/frontend` en anders op
 Windows-flutter via `cmd.exe`, want de Linux-flutter breekt op de Windows-paden). Een ander pad
 geef je mee met `GOLDFISH_FLUTTER_DIR`, de site met `GOLDFISH_SITE_DIR`.
 
-Het weigert een build met een dev-URL (`localhost`, `*.ts.net`) of zonder `<base href="/app/">`.
+Het weigert een build met een dev-URL (`localhost`, `*.ts.net`, `*.home.veldhoen.me`) of zonder `<base href="/app/">`.
 `site/README.md` gaat niet mee, en de site-rsync laat `app/` met rust.
 
 ### Eerst lokaal testen

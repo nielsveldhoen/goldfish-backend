@@ -46,7 +46,7 @@ fi
 
 step "Webroot opbouwen in $WORK"
 mkdir -p "$WORK/root/app"
-rsync -a --delete --exclude /app/ --exclude README.md --exclude .git --exclude .gitignore "$SITE_DIR/" "$WORK/root/"
+rsync -a --delete --exclude /app/ --exclude README.md --exclude "*.docx" --exclude "Screenshot_*" --exclude .git --exclude .gitignore "$SITE_DIR/" "$WORK/root/"
 rsync -a --delete "$BUILD_DIR/" "$WORK/root/app/"
 cat > "$WORK/server.conf" <<'EOF'
 server {
@@ -90,8 +90,12 @@ expect() {
 
 expect /                          200 'spaced-repetition.html'
 expect /spaced-repetition.html    200 '<h1'
-expect /vs-anki.html              200 '<h1'
-expect /vs-anki                   200 '<h1'
+expect /tentamen-leren.html       200 '<h1'
+expect /flashcards-maken.html     200 '<h1'
+expect /veelgestelde-vragen.html  200 'FAQPage'
+expect /veelgestelde-vragen       200 '<h1'
+expect /vs-anki.html              301 '/#anki'
+expect /vs-anki                   301 '/#anki'
 expect /style.css                 200
 expect /robots.txt                200 'Sitemap'
 expect /sitemap.xml               200 '<urlset'

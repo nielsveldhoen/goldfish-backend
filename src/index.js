@@ -3,6 +3,7 @@ import http from "http";
 import app from "./app.js";
 import { createWsServer } from "./ws.js";
 import { startTombstonePurgeScheduler } from "./jobs/scheduler.js";
+import { failInterruptedJobs } from "./ai/jobs.js";
 
 const server = http.createServer(app);
 createWsServer(server);
@@ -16,6 +17,13 @@ if (process.env.DISABLE_BACKGROUND_JOBS === "1") {
   console.log("achtergrondjobs uitgeschakeld (DISABLE_BACKGROUND_JOBS=1)");
 } else {
   startTombstonePurgeScheduler();
+}
+
+// AI-jobs draaien in dit proces: wat bij een herstart nog liep is afgebroken.
+// Niet bij DISABLE_BACKGROUND_JOBS: dan deelt deze instance de database met
+// een andere backend, en diens lopende jobs zijn niet van ons.
+if (process.env.DISABLE_BACKGROUND_JOBS !== "1") {
+  failInterruptedJobs().catch((err) => console.error("[ai-jobs] opruimen mislukt:", err));
 }
 
 const PORT = process.env.PORT || 3000;

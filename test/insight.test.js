@@ -1,0 +1,570 @@
+// Inzichtsessies (AI_PLAN.md §6): live gegenereerde vragen over een combinatie
+// decks, AI-beoordeling van het vrije antwoord, en de inzichtscore.
+import { test, describe, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import request from "supertest";
+import app from "../src/app.js";
+import { pool } from "../src/db.js";
+import {
+  insightPlan, insightScore, parseConnections, connectionPlan, decksInConnection,
+} from "../src/routes/insight.js";
+import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
+import {
+  tokenFor, createUser, createDeck, createCardWith, grantProduct, cleanupUser, closePool,
+} from "./helpers.js";
+
+let user, token, free, freeToken, stranger;
+let deckA, deckB, bare;
+
+const auth = (t) => ({ Authorization: `Bearer ${t}` });
+const start = (t, body) => request(app).post("/v2/insight/sessions").set(auth(t)).send(body);
+const combined = (t, ids) =>
+  request(app).get(`/v2/insight/combined?deck_ids=${ids.join(",")}`).set(auth(t));
+const makeCombination = (t, body) =>
+  request(app).post("/v2/insight/combination").set(auth(t)).send(body);
+const editCombination = (t, body) =>
+  request(app).put("/v2/insight/combination").set(auth(t)).send(body);
+const answer = (t, id, text) =>
+  request(app).post(`/v2/insight/questions/${id}/answer`).set(auth(t)).send({ answer: text });
+
+async function withKnowledge(ownerId, title, content) {
+  const deck = await createDeck(ownerId, title);
+  await createCardWith(deck.id, "q", "a");
+  await pool.query(
+    `INSERT INTO deck_knowledge (deck_id, content, based_on_cards_at)
+     VALUES ($1, $2, (SELECT MAX(updated_at) FROM cards WHERE deck_id = $1))`,
+    [deck.id, content]
+  );
+  return deck;
+}
+
+before(async () => {
+  user = await createUser();
+  token = tokenFor(user.id);
+  await grantProduct(user.id);
+  free = await createUser();
+  freeToken = tokenFor(free.id);
+  stranger = await createUser();
+
+  deckA = await withKnowledge(user.id, "Woorden", "kennis A");
+  deckB = await withKnowledge(user.id, "Grammatica", "kennis B");
+  bare = await createDeck(user.id, "Zonder tekst");
+});
+
+beforeEach(() => resetFake());
+
+after(async () => {
+  for (const u of [user, free, stranger]) await cleanupUser(u.id);
+  await closePool();
+});
+
+describe("inzichtscore (formule)", () => {
+  test("geen getal onder het minimum; recent weegt zwaarder", () => {
+    assert.equal(insightScore([100, 100]), null);
+    assert.equal(insightScore([50, 50, 50]), 50);
+    assert.ok(insightScore([0, 0, 100]) > insightScore([100, 0, 0]));
+  });
+});
+
+describe("POST /insight/sessions", () => {
+  test("entitlement ai_insight vereist", async () => {
+    const res = await start(freeToken, { deck_ids: [deckA.id] });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.entitlement, "ai_insight");
+  });
+
+  test("validatie, onbekend deck, en ontbrekende kennistekst", async () => {
+    assert.equal((await start(token, { deck_ids: [] })).status, 400);
+    assert.equal((await start(token, { deck_ids: [deckA.id], count: 99 })).status, 400);
+    const foreign = await createDeck(stranger.id);
+    assert.equal((await start(token, { deck_ids: [foreign.id] })).status, 404);
+
+    const res = await start(token, { deck_ids: [deckA.id, bare.id] });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, "knowledge_missing");
+    assert.deepEqual(res.body.deck_ids, [bare.id]);
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("genereert vragen over de combinatie; de rubric blijft op de server", async () => {
+    const handler = ({ task, data }) => (task !== "insight_generate" ? undefined : {
+      questions: [
+        { question: "Verbind A en B", model_answer: "zo", criteria: ["noemt A", "noemt B"], deck_refs: ["d1", "d2"] },
+        { question: "Alleen B", model_answer: "zus", criteria: ["noemt B"], deck_refs: ["d2", "d9"] },
+        { question: "", model_answer: "leeg telt niet", criteria: [], deck_refs: [] },
+      ].slice(0, data.count + 1),
+    });
+    setFakeHandler(handler);
+
+    // Zonder combinatietekst geen sessie over meerdere decks.
+    const none = await start(token, { deck_ids: [deckA.id, deckB.id], count: 2 });
+    assert.equal(none.status, 409);
+    assert.equal(none.body.code, "combination_missing");
+    assert.equal(fakeCalls.length, 0);
+
+    // Een combinatie zonder verbindingen: dan om de beurt per deck.
+    const noLinks = await editCombination(token, {
+      deck_ids: [deckA.id, deckB.id], content: "## Rollen\n- x\n## Verbindingen\n-\n## Leemtes\n- alles",
+    });
+    assert.equal(noLinks.status, 200);
+    assert.deepEqual(noLinks.body.connections, []);
+
+    const res = await start(token, { deck_ids: [deckA.id, deckB.id], count: 2 });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.questions.length, 2);
+    assert.deepEqual(res.body.stale_deck_ids, []);
+    const [q1, q2] = res.body.questions;
+    assert.equal(q1.model_answer, undefined);
+    assert.equal(q1.criteria, undefined);
+    // Het plan geeft elk deck één van de twee vragen; dat deck staat vooraan.
+    const plan = fakeCalls[0].data.plan;
+    assert.deepEqual(plan.map((p) => p.question), [1, 2]);
+    assert.deepEqual(plan.map((p) => p.focus).sort(), ["d1", "d2"]);
+    const byRef = { d1: deckA.id, d2: deckB.id };
+    assert.deepEqual(q1.deck_ids, [...new Set([byRef[plan[0].focus], deckA.id, deckB.id])]);
+    // Onbekende verwijzing valt weg.
+    assert.deepEqual(q2.deck_ids, [...new Set([byRef[plan[1].focus], deckB.id])]);
+
+    // De vragen komen uit de kennisteksten aan elkaar, elk onder zijn titel.
+    const [call] = fakeCalls;
+    assert.equal(fakeCalls.length, 1);
+    assert.equal(call.task, "insight_generate");
+    assert.equal(call.data.knowledge, "# Woorden\n\nkennis A\n\n# Grammatica\n\nkennis B");
+    assert.deepEqual(call.data.decks, [
+      { ref: "d1", title: "Woorden" }, { ref: "d2", title: "Grammatica" },
+    ]);
+    assert.deepEqual(call.data.previous_questions, []);
+
+    // Een tweede sessie over dezelfde combinatie (andere volgorde) gebruikt
+    // dezelfde tekst en krijgt de eerdere vragen mee.
+    await start(token, { deck_ids: [deckB.id, deckA.id], count: 1 });
+    assert.equal(fakeCalls.length, 2);
+    assert.deepEqual(fakeCalls[1].data.previous_questions.sort(), ["Alleen B", "Verbind A en B"]);
+
+    // Hervatten: de sessie is terug te lezen, nog steeds zonder rubric.
+    const again = await request(app).get(`/v2/insight/sessions/${res.body.session.id}`).set(auth(token));
+    assert.equal(again.body.questions.length, 2);
+    assert.equal(again.body.questions[0].model_answer, undefined);
+  });
+
+  test("Spaanse lesstof maakt de vragen niet Spaans: decktaal, anders app-taal", async () => {
+    const spanish = await withKnowledge(user.id, "Spaans",
+      "el perro es de la casa y el gato no es de la casa que tiene un jardín con los árboles");
+
+    await start(token, { deck_ids: [spanish.id], count: 1, language: "nl" });
+    assert.match(fakeCalls.at(-1).input, /in het Nederlands/);
+
+    await pool.query(`UPDATE decks SET language = 'en' WHERE id = $1`, [spanish.id]);
+    await start(token, { deck_ids: [spanish.id], count: 1, language: "nl" });
+    assert.match(fakeCalls.at(-1).input, /in English/);
+  });
+
+  test("een verouderde kennistekst geeft een waarschuwing, geen blokkade", async () => {
+    await createCardWith(deckA.id, "nieuw", "kaart");
+    const res = await start(token, { deck_ids: [deckA.id], count: 1 });
+    assert.equal(res.status, 201);
+    assert.deepEqual(res.body.stale_deck_ids, [deckA.id]);
+  });
+});
+
+describe("verdeling over de decks", () => {
+  test("om en om; elk deck evenveel, hooguit één verschil", () => {
+    assert.deepEqual(insightPlan(5, 2, 0), ["d1", "d2", "d1", "d2", "d1"]);
+    assert.deepEqual(insightPlan(5, 2, 1), ["d2", "d1", "d2", "d1", "d2"]);
+    assert.deepEqual(insightPlan(4, 3, 2), ["d3", "d1", "d2", "d3"]);
+    for (let k = 0; k < 50; k++) {
+      const counts = {};
+      for (const ref of insightPlan(7, 3)) counts[ref] = (counts[ref] ?? 0) + 1;
+      const v = Object.values(counts);
+      assert.equal(v.length, 3);
+      assert.ok(Math.max(...v) - Math.min(...v) <= 1);
+    }
+  });
+
+  test("één deck: geen plan", async () => {
+    await start(token, { deck_ids: [deckA.id], count: 2 });
+    assert.equal(fakeCalls.at(-1).data.plan, undefined);
+  });
+});
+
+describe("samengevoegde kennistekst", () => {
+  test("de kennisteksten aan elkaar, volledig; verouderd met nieuwe kaarten", async () => {
+    const one = await withKnowledge(user.id, "Werkwoorden", "kennis W");
+    const two = await withKnowledge(user.id, "Woorden", "kennis V");
+    const ids = [one.id, two.id];
+
+    const res = await combined(token, ids);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.content, "# Werkwoorden\n\nkennis W\n\n# Woorden\n\nkennis V");
+    assert.equal(res.body.stale, false);
+    assert.equal(fakeCalls.length, 0); // geen AI
+
+    // Volgt de deckteksten vanzelf.
+    await pool.query(`UPDATE deck_knowledge SET content = 'kennis W2' WHERE deck_id = $1`, [one.id]);
+    assert.match((await combined(token, ids)).body.content, /kennis W2/);
+    await createCardWith(two.id, "nieuw", "kaart");
+    assert.equal((await combined(token, ids)).body.stale, true);
+  });
+
+  test("validatie, toegang en ontbrekende kennistekst", async () => {
+    assert.equal((await combined(token, [deckA.id])).status, 400);
+    const missing = await combined(token, [deckA.id, bare.id]);
+    assert.equal(missing.status, 409);
+    assert.equal(missing.body.code, "knowledge_missing");
+    const strangerToken = tokenFor(stranger.id);
+    assert.equal((await combined(strangerToken, [deckA.id, deckB.id])).status, 404);
+  });
+});
+
+describe("combinatietekst", () => {
+  test("verbindingen lezen uit de tekst", () => {
+    const text = [
+      "## Rollen", "- Woorden: woordenschat",
+      "## Verbindingen",
+      "- Woorden + Werkwoorden: werkwoord vervoegen. Bijv.: ja čitam",
+      "* Woorden + Werkwoorden: zin herkennen",
+      "  - ingesprongen telt ook",
+      "- —",
+      "geen opsommingsteken: telt niet",
+      "## Leemtes", "- geen naamvallen",
+    ].join("\n");
+    assert.deepEqual(parseConnections(text), [
+      "Woorden + Werkwoorden: werkwoord vervoegen. Bijv.: ja čitam",
+      "Woorden + Werkwoorden: zin herkennen",
+      "ingesprongen telt ook",
+    ]);
+    assert.deepEqual(parseConnections("## Verbindingen\n-"), []);
+    assert.deepEqual(parseConnections(""), []);
+    assert.deepEqual(
+      decksInConnection("woorden + Werkwoorden: x", [{ id: 1, title: "Woorden" }, { id: 2, title: "Werkwoorden" }, { id: 3, title: "Data" }]),
+      [1, 2]);
+  });
+
+  test("plan: steeds de minst gevraagde verbinding, ook over sessies heen", () => {
+    const seq = [0.5, 0.1, 0.9, 0.3, 0.7, 0.2, 0.8];
+    let i = 0;
+    const rnd = () => seq[i++ % seq.length];
+    // a al 2x, b 1x, c nooit gevraagd → eerst c, dan b, dan a/b/c gelijk op.
+    const plan = connectionPlan(5, ["a", "b", "c"], new Map([["a", 2], ["b", 1]]), rnd);
+    assert.equal(plan[0], "c");
+    const counts = { a: 2, b: 1, c: 0 };
+    for (const c of plan) counts[c]++;
+    assert.ok(Math.max(...Object.values(counts)) - Math.min(...Object.values(counts)) <= 1);
+    // Meer vragen dan verbindingen: elke verbinding komt aan de beurt.
+    assert.deepEqual(new Set(connectionPlan(4, ["x", "y"])), new Set(["x", "y"]));
+  });
+
+  test("maken met ideeën, per gebruiker opgeslagen; bijwerken krijgt de vorige versie mee", async () => {
+    const verbs = await withKnowledge(user.id, "Werkwoorden", "vervoegingen");
+    const words = await withKnowledge(user.id, "Woorden", "woordenlijst");
+    const ids = [words.id, verbs.id];
+
+    assert.equal((await makeCombination(freeToken, { deck_ids: ids })).status, 403);
+    assert.equal((await makeCombination(token, { deck_ids: [words.id] })).status, 400);
+    assert.equal((await makeCombination(token, { deck_ids: [words.id, bare.id] })).status, 409);
+    assert.equal((await makeCombination(token, { deck_ids: ids, ideas: "x".repeat(4001) })).status, 400);
+    assert.equal(fakeCalls.length, 0);
+
+    const ideas = "Ik kan geen cyrillisch typen, wel lezen.";
+    const res = await makeCombination(token, { deck_ids: ids, ideas });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.ideas, ideas);
+    assert.equal(res.body.edited_by_user, false);
+    assert.equal(res.body.stale, false);
+    assert.equal(res.body.connections.length, 2);
+    assert.deepEqual(res.body.deck_ids, [...ids].sort());
+
+    const [call] = fakeCalls;
+    assert.equal(call.task, "insight_combine");
+    assert.equal(call.purpose, "insight_combine");
+    assert.deepEqual(call.data.decks.map((d) => d.knowledge), ["woordenlijst", "vervoegingen"]);
+    assert.equal(call.data.current, undefined);
+    assert.match(call.instruction, /geen cyrillisch typen/);
+
+    // Andere volgorde = dezelfde combinatie; zonder ideeën blijven de oude.
+    const again = await makeCombination(token, { deck_ids: [verbs.id, words.id] });
+    assert.equal(again.body.ideas, ideas);
+    assert.equal(fakeCalls[1].data.current, res.body.content);
+    assert.match(fakeCalls[1].instruction, /geen cyrillisch typen/);
+
+    // Leesbaar via /combined, naast de kennisteksten.
+    const read = await combined(token, ids);
+    assert.equal(read.body.combination.content, again.body.content);
+    assert.match(read.body.content, /woordenlijst/);
+
+    // Een gewijzigde kennistekst maakt de combinatie verouderd.
+    await pool.query(`UPDATE deck_knowledge SET content = 'meer woorden' WHERE deck_id = $1`, [words.id]);
+    assert.equal((await combined(token, ids)).body.combination.stale, true);
+
+    // Met de hand bewerken: gratis, geldt weer als bij.
+    const edited = await editCombination(token, {
+      deck_ids: ids, content: "## Verbindingen\n- Woorden + Werkwoorden: eigen regel",
+    });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.edited_by_user, true);
+    assert.equal(edited.body.stale, false);
+    assert.deepEqual(edited.body.connections, ["Woorden + Werkwoorden: eigen regel"]);
+    const ideasOnly = await editCombination(token, { deck_ids: ids, ideas: "" });
+    assert.equal(ideasOnly.body.ideas, "");
+    assert.equal(ideasOnly.body.content, edited.body.content);
+    assert.equal((await editCombination(token, { deck_ids: ids })).status, 400);
+    assert.equal((await editCombination(token, { deck_ids: ids, content: "" })).status, 400);
+    assert.equal(fakeCalls.length, 2);
+
+    // Een ander ziet hem niet: geen toegang tot de decks.
+    assert.equal((await editCombination(tokenFor(stranger.id), { deck_ids: ids, ideas: "x" })).status, 404);
+  });
+
+  test("sessie: elke vraag test een verbinding; ideeën gaan mee naar het beoordelen", async () => {
+    const verbs = await withKnowledge(user.id, "Glagoli", "vervoegingen");
+    const words = await withKnowledge(user.id, "Reči", "woorden");
+    const data = await withKnowledge(user.id, "Datums", "jaartallen");
+    const ids = [words.id, verbs.id, data.id];
+    const content = [
+      "## Verbindingen",
+      "- Reči + Glagoli: woord in een vervoegde zin. Bijv.: x",
+      "- Glagoli + Datums: iets anders",
+      "## Leemtes", "- geen naamvallen",
+    ].join("\n");
+    await editCombination(token, { deck_ids: ids, content, ideas: "Alleen Servisch → Nederlands voor woorden zonder vervoeging." });
+
+    setFakeHandler(({ task, data: d }) => (task !== "insight_generate" ? undefined : {
+      questions: d.plan.map((p, i) => ({
+        question: `Vraag ${i + 1}`, model_answer: "m", criteria: ["c"], deck_refs: [],
+      })),
+    }));
+    const res = await start(token, { deck_ids: ids, count: 3 });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.combination_stale, false);
+    const call = fakeCalls.at(-1);
+    assert.equal(call.data.combination, content);
+    assert.match(call.instruction, /Servisch → Nederlands/);
+    const plan = call.data.plan.map((p) => p.connection);
+    assert.equal(plan.length, 3);
+    assert.ok(plan.every(Boolean));
+    assert.ok(call.data.plan.every((p) => p.focus === undefined));
+    // Twee verbindingen, drie vragen: beide komen aan bod.
+    assert.equal(new Set(plan).size, 2);
+
+    // De decks die de verbinding noemt; het model gaf er geen.
+    const expected = {
+      "Reči + Glagoli: woord in een vervoegde zin. Bijv.: x": [words.id, verbs.id].sort(),
+      "Glagoli + Datums: iets anders": [verbs.id, data.id].sort(),
+    };
+    res.body.questions.forEach((q, i) => {
+      assert.deepEqual([...q.deck_ids].sort(), expected[plan[i]]);
+      assert.equal(q.connection, undefined); // pas na het antwoord
+    });
+
+    // De volgende sessie begint bij de minst gevraagde verbinding.
+    const counts = {};
+    for (const c of plan) counts[c] = (counts[c] ?? 0) + 1;
+    const least = Object.keys(expected).find((c) => counts[c] === 1);
+    await start(token, { deck_ids: [data.id, words.id, verbs.id], count: 1 });
+    assert.equal(fakeCalls.at(-1).data.plan[0].connection, least);
+
+    // Na het antwoord: de verbinding, en de ideeën bij het beoordelen.
+    const answered = await answer(token, res.body.questions[0].id, "een lang genoeg antwoord hier");
+    assert.equal(answered.body.connection, plan[0]);
+    assert.match(fakeCalls.at(-1).instruction, /Servisch → Nederlands/);
+  });
+});
+
+describe("POST /insight/questions/:id/answer", () => {
+  test("AI beoordeelt; score, feedback en modelantwoord komen terug; één keer", async () => {
+    const session = await start(token, { deck_ids: [deckB.id], count: 1 });
+    const q = session.body.questions[0];
+
+    setFakeHandler(({ task }) => (task === "insight_grade" ? { score: 140, feedback: "Goed, maar …" } : undefined));
+    const res = await answer(token, q.id, "mijn antwoord");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.score, 100); // afgekapt op 0–100
+    assert.equal(res.body.feedback, "Goed, maar …");
+    assert.equal(res.body.model_answer, "Modelantwoord 1");
+    assert.deepEqual(res.body.criteria, ["noemt het kernbegrip"]);
+
+    const grade = fakeCalls.find((c) => c.task === "insight_grade");
+    assert.equal(grade.data.answer, "mijn antwoord");
+    assert.equal(grade.data.model_answer, "Modelantwoord 1");
+
+    const twice = await answer(token, q.id, "nog eens");
+    assert.equal(twice.status, 409);
+    assert.equal(twice.body.code, "already_answered");
+  });
+
+  test("een gekozen model maakt de vragen én beoordeelt de antwoorden", async () => {
+    const bad = await start(token, { deck_ids: [deckB.id], count: 1, model: "iets-anders" });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.code, "model_not_allowed");
+
+    const session = await start(token, { deck_ids: [deckB.id], count: 1, model: "claude-fable-5-2" });
+    assert.equal(session.status, 201);
+    assert.equal(fakeCalls.at(-1).model, "claude-fable-5-2");
+    const res = await answer(token, session.body.questions[0].id, "mijn antwoord");
+    assert.equal(res.status, 200);
+    assert.equal(fakeCalls.at(-1).purpose, "insight_grade");
+    assert.equal(fakeCalls.at(-1).model, "claude-fable-5-2");
+  });
+
+  test("instructies van de decks en van de sessie gaan mee bij maken en beoordelen", async () => {
+    const serbian = await withKnowledge(user.id, "Servisch", "kennis S");
+    await pool.query(`UPDATE deck_knowledge SET insight_instructions = $2 WHERE deck_id = $1`,
+      [serbian.id, "Gebruik cyrillisch in de vraag; vraag nooit om een cyrillisch antwoord."]);
+    await editCombination(token, { deck_ids: [serbian.id, deckA.id], content: "## Verbindingen\n-" });
+
+    const res = await start(token, {
+      deck_ids: [serbian.id, deckA.id], count: 1, instructions: "Houd de vragen kort.", language: "nl",
+    });
+    assert.equal(res.status, 201);
+    const gen = fakeCalls.at(-1);
+    // De taal staat als laatste regel in het bericht, in die taal zelf, en
+    // ligt vast in het uitvoerschema.
+    assert.match(gen.input, /in het Nederlands\. .*"language" de waarde "nl"\.$/s);
+    assert.ok(gen.input.indexOf("<data>") < gen.input.indexOf("<instruction>"));
+    assert.match(gen.instruction, /"Servisch":\nGebruik cyrillisch/);
+    assert.match(gen.instruction, /For this session:\nHoud de vragen kort\./);
+    // Een deck zonder instructies voegt niets toe.
+    assert.doesNotMatch(gen.instruction, /Woorden/);
+    // De regel tegen voorzeggen staat in de systeemprompt.
+    assert.match(gen.system, /must not give the answer away/);
+
+    await answer(token, res.body.questions[0].id, "pas");
+    const grade = fakeCalls.at(-1);
+    assert.equal(grade.purpose, "insight_grade");
+    assert.equal(grade.instruction, gen.instruction);
+    assert.match(grade.input, /Schrijf de feedback in het Nederlands/);
+
+    // Te lange sessie-instructies: 400.
+    const long = await start(token, { deck_ids: [deckA.id], instructions: "x".repeat(4001) });
+    assert.equal(long.status, 400);
+  });
+
+  test("taal van het deck gaat voor de app-taal; verkeerde taal krijgt één herkansing", async () => {
+    const deck = await withKnowledge(user.id, "Taaldeck", "kennis T");
+    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deck.id]);
+
+    const english = {
+      questions: [{
+        language: "nl",
+        question: "Why is it that the plant does not grow when it is in the dark and what does this mean for the leaves?",
+        model_answer: "x", criteria: ["it is about the light"], deck_refs: ["d1"],
+      }],
+    };
+    let calls = 0;
+    setFakeHandler(({ task }) => (task === "insight_generate" && ++calls === 1 ? english : undefined));
+    const ok = await start(token, { deck_ids: [deck.id], count: 1, language: "en" });
+    assert.equal(ok.status, 201);
+    assert.equal(calls, 2);
+    assert.match(fakeCalls.at(-1).input, /niet in het Nederlands/);
+    assert.equal(ok.body.session.language, "nl");
+
+    // Blijft het Engels, dan een nette fout.
+    setFakeHandler(({ task }) => (task === "insight_generate" ? english : undefined));
+    const bad = await start(token, { deck_ids: [deck.id], count: 1, language: "en" });
+    assert.equal(bad.status, 502);
+    assert.equal(bad.body.code, "ai_wrong_language");
+    setFakeHandler(null);
+  });
+
+  test("andermans vraag bestaat niet; leeg antwoord 400", async () => {
+    const session = await start(token, { deck_ids: [deckB.id], count: 1 });
+    const q = session.body.questions[0];
+    await grantProduct(stranger.id);
+    assert.equal((await answer(tokenFor(stranger.id), q.id, "x")).status, 404);
+    assert.equal((await answer(token, q.id, "   ")).status, 400);
+  });
+});
+
+describe("POST /insight/questions/:id/chat", () => {
+  const chat = (t, id, messages) =>
+    request(app).post(`/v2/insight/questions/${id}/chat`).set(auth(t)).send({ messages });
+
+  test("pas na het antwoord; het gesprek en de beoordeling gaan mee; score blijft", async () => {
+    const session = await start(token, { deck_ids: [deckB.id], count: 1, language: "nl" });
+    const q = session.body.questions[0];
+
+    const early = await chat(token, q.id, [{ role: "learner", text: "Wat is het antwoord?" }]);
+    assert.equal(early.status, 409);
+    assert.equal(early.body.code, "not_answered");
+
+    await answer(token, q.id, "mijn antwoord dat lang genoeg is");
+    const res = await chat(token, q.id, [
+      { role: "learner", text: "Waarom niet goed?" },
+      { role: "tutor", text: "Omdat …" },
+      { role: "learner", text: "En nu?" },
+    ]);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.reply, "Nep-antwoord op: En nu?");
+
+    const call = fakeCalls.at(-1);
+    assert.equal(call.purpose, "insight_chat");
+    assert.equal(call.data.answer, "mijn antwoord dat lang genoeg is");
+    assert.equal(call.data.score, 80);
+    assert.equal(call.data.model_answer, "Modelantwoord 1");
+    assert.equal(call.data.messages.length, 3);
+    assert.match(call.input, /Schrijf je antwoord in het Nederlands/);
+
+    const again = await request(app).get(`/v2/insight/sessions/${session.body.session.id}`).set(auth(token));
+    assert.equal(again.body.questions[0].score, 80);
+  });
+
+  test("ongeldige berichten: 400", async () => {
+    const session = await start(token, { deck_ids: [deckB.id], count: 1 });
+    const q = session.body.questions[0];
+    await answer(token, q.id, "mijn antwoord");
+    for (const messages of [
+      undefined,
+      [],
+      [{ role: "tutor", text: "ik begin" }],
+      [{ role: "learner", text: "" }],
+      [{ role: "system", text: "x" }],
+      [{ role: "learner", text: "x".repeat(4001) }],
+    ]) {
+      const res = await chat(token, q.id, messages);
+      assert.equal(res.status, 400, JSON.stringify(messages));
+    }
+  });
+});
+
+describe("GET /insight/scores", () => {
+  test("per deck een gewogen gemiddelde vanaf het minimum aantal vragen", async () => {
+    const u = await createUser();
+    await grantProduct(u.id);
+    const t = tokenFor(u.id);
+    const d1 = await withKnowledge(u.id, "Een", "k1");
+    const d2 = await withKnowledge(u.id, "Twee", "k2");
+
+    const scores = [40, 60, 90];
+    let i = 0;
+    setFakeHandler(({ task, data }) => {
+      if (task === "insight_generate") {
+        return {
+          questions: Array.from({ length: data.count }, (_, n) => ({
+            question: `vraag ${n}`, model_answer: "m", criteria: ["c"], deck_refs: ["d1"],
+          })),
+        };
+      }
+      if (task === "insight_grade") return { score: scores[i++], feedback: "f" };
+      return undefined;
+    });
+
+    const session = await start(t, { deck_ids: [d1.id], count: 3 });
+    for (const q of session.body.questions) {
+      assert.equal((await answer(t, q.id, "antwoord")).status, 200);
+    }
+
+    const res = await request(app).get("/v2/insight/scores").set(auth(t));
+    assert.equal(res.status, 200);
+    // Alle vragen gingen over d1; d2 heeft dus geen score.
+    assert.equal(res.body.decks.length, 1);
+    assert.equal(res.body.decks[0].deck_id, d1.id);
+    assert.equal(res.body.decks[0].questions, 3);
+    assert.equal(res.body.decks[0].score, insightScore(scores));
+    assert.equal(res.body.total, insightScore(scores));
+
+    // De SRS-voortgang is niet geraakt.
+    const progress = await pool.query(`SELECT 1 FROM user_card_progress WHERE user_id = $1`, [u.id]);
+    assert.equal(progress.rowCount, 0);
+    await cleanupUser(u.id);
+  });
+});

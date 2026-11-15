@@ -1,0 +1,161 @@
+// Driver "fake": geen netwerk, geen kosten. Voor de tests (AI_PROVIDER=fake)
+// en om de app-schermen te proberen zonder een model aan te roepen.
+//
+// Standaard geeft hij per taak een voorspelbaar antwoord. Een test kan met
+// setFakeHandler een eigen antwoord per call geven; fakeCalls houdt bij wat
+// er gevraagd is.
+export const fakeCalls = [];
+
+let handler = null;
+
+// fn({ task, data, instruction, purpose, system, input }) → json | undefined
+// (undefined = het standaardantwoord). Mag gooien om een fout te testen.
+export function setFakeHandler(fn) {
+  handler = fn;
+}
+
+export function resetFake() {
+  handler = null;
+  fakeCalls.length = 0;
+}
+
+function parseInput(input) {
+  const data = /<data>\n([\s\S]*)\n<\/data>/.exec(input);
+  const instruction = /<instruction>\n([\s\S]*?)\n<\/instruction>/.exec(input);
+  return {
+    data: data ? JSON.parse(data[1]) : {},
+    instruction: instruction ? instruction[1] : "",
+  };
+}
+
+function knowledgeText(lines) {
+  return [
+    "## Afbakening", "-",
+    "## Begrippen en feiten", ...(lines.length ? lines : ["-"]),
+    "## Regels", "-",
+    "## Uitzonderingen", "-",
+    "## Voorbeelden", "-",
+    "## Veelgemaakte fouten", "-",
+    "## Vraagrichtingen", "-",
+  ].join("\n");
+}
+
+function defaultAnswer(task, data, instruction) {
+  switch (task) {
+    case "edit":
+      return {
+        changes: (data.cards || []).map((c) => ({
+          ref: c.ref,
+          action: "update",
+          question: c.question,
+          answer: `${c.answer} (${instruction || "bewerkt"})`,
+          note: "nep-bewerking",
+        })),
+      };
+    case "generate":
+      return {
+        cards: [1, 2, 3].map((n) => ({
+          question: `Nepvraag ${n}: ${instruction.slice(0, 40)}`,
+          answer: `Nepantwoord ${n}`,
+        })),
+      };
+    case "split":
+      return {
+        splits: (data.cards || []).map((c) => ({
+          ref: c.ref,
+          cards: [
+            { question: `${c.question} (deel 1)`, answer: c.answer },
+            { question: `${c.question} (deel 2)`, answer: c.answer },
+          ],
+          note: "nep-splitsing",
+        })),
+      };
+    case "merge": {
+      const cards = data.cards || [];
+      if (cards.length < 2) return { merges: [] };
+      return {
+        merges: [{
+          refs: cards.map((c) => c.ref),
+          question: cards.map((c) => c.question).join(" + "),
+          answer: cards.map((c) => c.answer).join(" + "),
+          note: "nep-samenvoeging",
+        }],
+      };
+    }
+    case "dependencies": {
+      const first = (data.candidates || [])[0];
+      return {
+        links: first ? (data.cards || []).map((c) => ({ ref: c.ref, depends_on: [first.ref] })) : [],
+      };
+    }
+    case "knowledge_chunk":
+      return { content: knowledgeText((data.cards || []).map((c) => `- ${c.question}: ${c.answer}`)) };
+    case "knowledge_merge":
+      return { content: (data.parts || []).join("\n\n") };
+    case "knowledge_update":
+      return {
+        content: `${data.current}\n${(data.changed_cards || []).map((c) => `- ${c.question}: ${c.answer}`).join("\n")}`,
+      };
+    case "insight_combine": {
+      const titles = (data.decks || []).map((d) => d.title);
+      return {
+        content: [
+          "## Rollen", ...titles.map((t) => `- ${t}: nep-rol`),
+          "## Verbindingen",
+          `- ${titles.join(" + ")}: nep-verbinding één. Bijv.: x`,
+          `- ${titles.join(" + ")}: nep-verbinding twee. Bijv.: y`,
+          "## Leemtes", "-",
+          "## Produceren en herkennen", "- nep",
+          "## Vraagrichtingen", "- nep",
+        ].join("\n"),
+      };
+    }
+    case "insight_generate":
+      return {
+        questions: Array.from({ length: data.count || 1 }, (_, i) => ({
+          question: `Nep-inzichtvraag ${i + 1}`,
+          model_answer: `Modelantwoord ${i + 1}`,
+          criteria: ["noemt het kernbegrip"],
+          deck_refs: (data.decks || []).map((d) => d.ref),
+        })),
+      };
+    case "insight_grade":
+      return {
+        score: (data.answer || "").trim().length > 20 ? 80 : 30,
+        feedback: "Nep-beoordeling.",
+      };
+    case "insight_chat":
+      return { reply: `Nep-antwoord op: ${(data.messages || []).at(-1)?.text ?? ""}` };
+    case "answer_check": {
+      const norm = (s) => String(s ?? "").trim().toLowerCase();
+      const same = norm(data.answer) === norm(data.expected);
+      return { verdict: same ? "correct" : "wrong", feedback: same ? "Goed." : "Nep-controle: niet hetzelfde." };
+    }
+    case "check_suggest":
+      return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
+    default:
+      return {};
+  }
+}
+
+export async function complete({ model, system, input, purpose }) {
+  const { data, instruction } = parseInput(input);
+  const task = data.task;
+  fakeCalls.push({ task, purpose, data, instruction, system, input, model });
+
+  let json;
+  if (handler) json = await handler({ task, data, instruction, purpose, system, input });
+  if (json === undefined) json = defaultAnswer(task, data, instruction);
+
+  return {
+    json,
+    model: "fake",
+    usage: {
+      input: Math.ceil((system.length + input.length) / 4),
+      output: Math.ceil(JSON.stringify(json).length / 4),
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
+    reportedCostUsd: 0,
+  };
+}

@@ -138,3 +138,40 @@ export async function cleanupUser(userId) {
 export async function closePool() {
   await pool.end();
 }
+
+// ── AI (AI_PLAN.md) ──────────────────────────────────────────────────────────
+
+export async function createCardWith(deckId, question, answer) {
+  const result = await pool.query(
+    `INSERT INTO cards (deck_id, question, answer) VALUES ($1, $2, $3) RETURNING *`,
+    [deckId, question, answer]
+  );
+  return result.rows[0];
+}
+
+// Voortgangsrij met gekozen scores (voor de scorekopie bij split/merge).
+export async function createProgressWith(userId, cardId, { stable = 1, remote = 2, due = "2026-01-01", core = false, repetitions = "x" } = {}) {
+  const result = await pool.query(
+    `INSERT INTO user_card_progress (user_id, card_id, remote_score, stable_score, due_date, repetitions, is_core)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [userId, cardId, remote, stable, due, repetitions, core]
+  );
+  return result.rows[0];
+}
+
+// Actief abonnement; `pro_max` ontgrendelt de AI-entitlements.
+export async function grantProduct(userId, productKey = "pro_max") {
+  await pool.query(
+    `INSERT INTO subscriptions (user_id, product_key, started_at)
+     VALUES ($1, $2, NOW() - interval '1 hour')`,
+    [userId, productKey]
+  );
+}
+
+export async function liveProgress(cardId) {
+  const { rows } = await pool.query(
+    `SELECT * FROM user_card_progress WHERE card_id = $1 AND deleted_at IS NULL ORDER BY user_id`,
+    [cardId]
+  );
+  return rows;
+}

@@ -1,5 +1,6 @@
 import { pool } from "../db.js";
 import { TOMBSTONE_RETENTION_DAYS } from "../config/retention.js";
+import { AI_LIMITS } from "../config/ai.js";
 
 // Hard-delete soft-deletes (tombstones) die ouder zijn dan de retentie. Houdt
 // de garantie-grens schoon op precies `now() - retentionDays`: jongere
@@ -90,6 +91,24 @@ export async function purgeTombstones(retentionDays = TOMBSTONE_RETENTION_DAYS) 
        SELECT (SELECT COUNT(*) FROM v) + (SELECT COUNT(*) FROM p) AS count`
     );
 
+    // AI-voorstellen (AI_PLAN.md, open punt 5): afgehandelde voorstellen zijn
+    // na de bewaartermijn alleen nog ballast, en jobs van die leeftijd zonder
+    // openstaande voorstellen ook. Inzichtvragen blijven: ze voeden de score.
+    const aiDays = String(AI_LIMITS.PROPOSAL_RETENTION_DAYS);
+    const aiProposals = await client.query(
+      `DELETE FROM ai_proposals
+       WHERE decided_at IS NOT NULL
+         AND decided_at < now() - ($1 || ' days')::interval`,
+      [aiDays]
+    );
+    await client.query(
+      `DELETE FROM ai_jobs j
+       WHERE j.status IN ('done', 'failed')
+         AND j.created_at < now() - ($1 || ' days')::interval
+         AND NOT EXISTS (SELECT 1 FROM ai_proposals p WHERE p.job_id = j.id)`,
+      [aiDays]
+    );
+
     await client.query("COMMIT");
 
     const expiredAuthTokens = Number(authTokens.rows[0].count);
@@ -109,6 +128,7 @@ export async function purgeTombstones(retentionDays = TOMBSTONE_RETENTION_DAYS) 
       groups: groups.rowCount,
       sweptOrphans: orphanSweep.rowCount,
       expiredAuthTokens,
+      aiProposals: aiProposals.rowCount,
     };
   } catch (err) {
     await client.query("ROLLBACK");

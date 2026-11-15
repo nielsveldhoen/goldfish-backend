@@ -17,9 +17,25 @@ import subscriptionRoutes from "./routes/subscriptions.js";
 import shareRoutes from "./routes/shares.js";
 import groupRoutes from "./routes/groups.js";
 import examRoutes from "./routes/exams.js";
+import aiRoutes from "./routes/ai.js";
+import knowledgeRoutes from "./routes/knowledge.js";
+import insightRoutes from "./routes/insight.js";
+import aiInstructionRoutes from "./routes/aiInstructions.js";
+import answerCheckRoutes from "./routes/answerCheck.js";
+import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
 import { apiLimiter } from "./middleware/limiters.js";
 import { securityEvent, clientIp } from "./utils/securityLog.js";
+
+// AI-configuratie bij opstart afdwingen: een onbekende driver, of het eigen
+// abonnement (claude-cli) in productie, is een configuratiefout — niet iets
+// om pas bij de eerste call te ontdekken.
+try {
+  assertAiConfig();
+} catch (err) {
+  console.error(`Config invariant violated: ${err.message}`);
+  process.exit(1);
+}
 
 const app = express();
 
@@ -84,6 +100,8 @@ api.use("/auth", authRoutes);
 // shareRoutes definieert o.a. GET /decks/public en moet daarom vóór het
 // decks-router gemount worden (anders matcht GET /decks/:id "public" als id).
 api.use(shareRoutes);
+// Idem voor /decks/:id/knowledge.
+api.use(knowledgeRoutes);
 api.use("/decks", deckRoutes);
 api.use("/cards", cardRoutes);
 api.use("/review", reviewRoutes);
@@ -93,6 +111,10 @@ api.use("/contacts", contactRoutes);
 api.use("/groups", groupRoutes);
 api.use("/exams", examRoutes);
 api.use("/subscriptions", subscriptionRoutes);
+api.use("/ai/instructions", aiInstructionRoutes);
+api.use("/ai", answerCheckRoutes);
+api.use("/ai", aiRoutes);
+api.use("/insight", insightRoutes);
 
 // Open discovery-endpoint: nooit achter de client-versiegate, zodat een te oude
 // client hier kan zien dat hij moet updaten (min_client_build = vereiste

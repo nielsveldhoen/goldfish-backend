@@ -56,6 +56,30 @@ describe("inputbegrenzing decks", () => {
     assert.equal(wrongType.status, 400);
   });
 
+  test("taal: aanmaken, wijzigen, wissen; onbekende taal → 400", async () => {
+    const { token } = await freshUser();
+    const created = await auth(request(app).post("/v2/decks"), token)
+      .send({ title: "Spaans", language: "nl" });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.language, "nl");
+
+    const id = created.body.id;
+    const kept = await auth(request(app).put(`/v2/decks/${id}`), token).send({ title: "Spaans 1" });
+    assert.equal(kept.body.language, "nl");
+    const changed = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language: "en" });
+    assert.equal(changed.body.language, "en");
+    const cleared = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language: null });
+    assert.equal(cleared.body.language, null);
+
+    for (const language of ["es-ES", "sr", 3]) {
+      const bad = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language });
+      assert.equal(bad.status, 400, String(language));
+    }
+    const badCreate = await auth(request(app).post("/v2/decks"), token)
+      .send({ title: "x", language: "klingon" });
+    assert.equal(badCreate.status, 400);
+  });
+
   test("non-boolean inactive → 400 (geen 22P02 → 500)", async () => {
     const { token } = await freshUser();
     const res = await auth(request(app).post("/v2/decks"), token)

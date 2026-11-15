@@ -2,6 +2,7 @@ import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
+import { LANGUAGE_CODES } from "../ai/language.js";
 import { LIMITS, invalidString, invalidBoolean, invalidTags, firstError } from "../utils/validate.js";
 import {
   canReadDeckSql,
@@ -17,7 +18,7 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Gedeelde veldvalidatie voor POST en PUT; geeft een 400-melding of null.
-function invalidDeckFields({ title, description, tags, is_public, inactive, core_only }, { titleRequired }) {
+function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language }, { titleRequired }) {
   return firstError(
     invalidString(title, "title", LIMITS.TITLE_MAX, { required: titleRequired }),
     invalidString(description, "description", LIMITS.DESCRIPTION_MAX),
@@ -25,7 +26,17 @@ function invalidDeckFields({ title, description, tags, is_public, inactive, core
     invalidBoolean(is_public, "is_public"),
     invalidBoolean(inactive, "inactive"),
     invalidBoolean(core_only, "core_only"),
+    invalidDeckLanguage(language),
   );
+}
+
+// De taal waarin het deck geleerd wordt (zie migratie 036). null mag: dan
+// geldt de taal van de app.
+function invalidDeckLanguage(language) {
+  if (language === undefined || language === null) return null;
+  return LANGUAGE_CODES.includes(language)
+    ? null
+    : `language must be one of: ${LANGUAGE_CODES.join(", ")} or null`;
 }
 
 // Maximale batchgrootte voor /bulk-delete.
@@ -92,7 +103,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
 // CREATE DECK
 // ========================
 router.post("/", authMiddleware, async (req, res) => {
-  const { title, description, is_public, tags, inactive, core_only } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language } = req.body;
 
   if (!title) {
     return res.status(400).json({ error: "Title is required" });
@@ -105,8 +116,8 @@ router.post("/", authMiddleware, async (req, res) => {
 
   try {
     const result = await pool.query(
-      `INSERT INTO decks (user_id, title, description, is_public, tags, inactive, core_only)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO decks (user_id, title, description, is_public, tags, inactive, core_only, language)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [
         req.user.id,
@@ -115,7 +126,8 @@ router.post("/", authMiddleware, async (req, res) => {
         is_public ?? false,
         tags ?? [],
         inactive ?? false,
-        core_only ?? false
+        core_only ?? false,
+        language ?? null,
       ]
     );
 
@@ -135,7 +147,7 @@ router.post("/", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { title, description, is_public, tags, inactive, core_only, client_updated_at } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language, client_updated_at } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
@@ -191,7 +203,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
            is_public = $3,
            tags = $4,
            inactive = $5,
-           core_only = $6
+           core_only = $6,
+           language = $9
        WHERE d.id = $7 AND ${isDeckOwnerSql("d", "$8")}
        RETURNING *`,
       [
@@ -202,7 +215,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
         inactive !== undefined ? inactive : deck.inactive,
         core_only !== undefined ? core_only : deck.core_only,
         id,
-        req.user.id
+        req.user.id,
+        language !== undefined ? language : deck.language,
       ]
     );
 

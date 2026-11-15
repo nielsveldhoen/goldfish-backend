@@ -76,3 +76,12 @@ export const inviteLimiter = make("invite", {
   message: "Too many invitations, try again later",
   perUser: true,
 });
+
+// AI-calls (jobs starten, inzichtsessies, antwoorden laten beoordelen). Per
+// gebruiker. Dit remt alleen het tempo; het kostenplafond is de dagcap in
+// config/products.js (een in-memory limiter is geen plafond).
+export const aiLimiter = make("ai", {
+  max: 120,
+  message: "Too many AI requests, try again later",
+  perUser: true,
+});

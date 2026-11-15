@@ -2,8 +2,8 @@
 #
 # Goldfish — de hele stapel lokaal draaien: database, backend en webapp.
 #
-#   ./scripts/dev.sh                  # lokale database (podman)
-#   ./scripts/dev.sh --db remote      # PRODUCTIE-database via een SSH-tunnel
+#   ./scripts/dev.sh                  # PRODUCTIE-database via een SSH-tunnel (standaard)
+#   ./scripts/dev.sh --db local       # lege lokale database (podman)
 #   ./scripts/dev.sh --db copy        # KOPIE van de productie-DB in de lokale container
 #   ./scripts/dev.sh --db copy --fresh  # … en die kopie eerst opnieuw ophalen
 #   ./scripts/dev.sh --no-build       # bestaande build/web hergebruiken (scheelt ~30 s)
@@ -16,13 +16,17 @@
 #                   pg_dump van productie teruggezet in diezelfde container
 #                   (--db copy: echte data, maar niets raakt productie; een
 #                   bestaande kopie wordt hergebruikt tot je --fresh meegeeft)
-#   2. backend    — node src/index.js op 0.0.0.0:3000
-#   3. webapp     — flutter build web + een statische server op :8090
+#   2. backend    — node src/index.js op 127.0.0.1:3000 (van buiten alleen via Caddy)
+#   3. webapp     — flutter build web (--base-href /app/) + een statische server
+#                   op :8090 met de app op /app/, net als productie. De
+#                   landingspagina (../site) hoort niet bij de testomgeving:
+#                   / en elk ander pad sturen door naar /app/. De site lokaal
+#                   bekijken doe je met scripts/test-site-local.sh.
 #   4. verificatie— /version, de webapp, en de URL's die je op je telefoon opent
 #
-# Bereikbaar maken voor andere devices gaat via Tailscale; het script vertelt je
-# welke `tailscale serve`-mappings het verwacht en wat je moet draaien als ze
-# ontbreken (dat vraagt sudo en doet het script bewust niet zelf).
+# Bereikbaar maken voor andere devices gaat via Tailscale + Caddy
+# (~/projects/thuis): https://goldfish.home.veldhoen.me → :8090 en
+# https://goldfish-api.home.veldhoen.me → :3000, alleen binnen de tailnet.
 #
 # NB: dit deployt NIETS naar productie. Daarvoor zijn deploy.sh en deploy-web.sh.
 set -euo pipefail
@@ -36,12 +40,10 @@ DB_PASSWORD="${GOLDFISH_DB_PASSWORD:-goldfish-lokaal}"
 TUNNEL_PORT="${GOLDFISH_TUNNEL_PORT:-5433}"
 API_PORT="${GOLDFISH_API_PORT:-3000}"
 WEB_PORT="${GOLDFISH_WEB_PORT:-8090}"
-# MagicDNS-naam van deze machine, bijv. fedora.tail556dec.ts.net.
-TS_HOST="${GOLDFISH_TS_HOST:-$(tailscale status --json 2>/dev/null \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' \
-  2>/dev/null || true)}"
-TS_HOST="${TS_HOST:-localhost}"
-TS_API_PORT="${GOLDFISH_TS_API_PORT:-10000}"
+# Tailnet-adressen (Caddy op deze machine, zie ~/projects/thuis): webapp → :$WEB_PORT,
+# API → :$API_PORT. Alleen bereikbaar binnen de tailnet.
+TS_WEB_URL="${GOLDFISH_TS_WEB_URL:-https://goldfish.home.veldhoen.me}"
+TS_API_URL="${GOLDFISH_TS_API_URL:-https://goldfish-api.home.veldhoen.me}"
 
 # Server waar de productie-DB draait (alleen voor --db remote).
 SSH_KEY="${GOLDFISH_SSH_KEY:-}"
@@ -65,7 +67,7 @@ RUN_DIR="${TMPDIR:-/tmp}/goldfish-dev"
 mkdir -p "$RUN_DIR"
 
 # ── ARGUMENTEN ────────────────────────────────────────────────────────────────
-DB_MODE=local
+DB_MODE=remote   # standaard de productie-DB; --db local of --db copy voor lokaal
 DO_BUILD=1
 FRESH_COPY=0
 ACTION=start
@@ -355,7 +357,11 @@ if port_busy "$API_PORT"; then
 fi
 # De >/dev/null op de subshell is nodig: zonder dat houdt hij de stdout van het
 # script open, en dan blijft `./dev.sh | tail` eeuwig wachten op EOF.
-( cd "$REPO_DIR" && nohup node "$REPO_DIR/src/index.js" >"$RUN_DIR/backend.log" 2>&1 & ) \
+# TRUST_PROXY=1: de backend luistert alleen op 127.0.0.1, dus wie erbij kan
+# is Caddy (de tailnet-adressen) of deze machine zelf. Dan klopt het IP uit
+# X-Forwarded-For en telt de rate limiter per apparaat in plaats van alles
+# als 127.0.0.1.
+( cd "$REPO_DIR" && HOST=127.0.0.1 TRUST_PROXY=1 nohup node "$REPO_DIR/src/index.js" >"$RUN_DIR/backend.log" 2>&1 & ) \
   >/dev/null 2>&1 </dev/null
 for i in $(seq 1 15); do
   curl -s --max-time 2 "http://127.0.0.1:$API_PORT/version" >/dev/null 2>&1 && break
@@ -370,18 +376,16 @@ step "3/4  Webapp"
 [[ -n "$FLUTTER_DIR" && -d "$FLUTTER_DIR" ]] || die "Flutter-repo niet gevonden.
     Geef het pad mee: GOLDFISH_FLUTTER_DIR=/pad/naar/frontend $0"
 
-# Waar praat de webapp straks met de API? Als tailscale serve de API publiceert
-# gebruiken we die https-URL (werkt op je telefoon), anders localhost.
-if tailscale serve status 2>/dev/null | grep -q ":$TS_API_PORT"; then
-  API_BASE_URL="https://$TS_HOST:$TS_API_PORT"
-  WEB_URL="https://$TS_HOST"
+# Waar praat de webapp straks met de API? Antwoordt de backend via het tailnet-adres
+# (Caddy draait), dan die https-URL (werkt op je telefoon), anders localhost.
+if curl -s -o /dev/null --max-time 5 -f "$TS_API_URL/version"; then
+  API_BASE_URL="$TS_API_URL"
+  WEB_URL="$TS_WEB_URL"
 else
   API_BASE_URL="http://localhost:$API_PORT"
   WEB_URL="http://localhost:$WEB_PORT"
-  warn "Geen tailscale serve gevonden op :$TS_API_PORT — de build wijst naar localhost"
-  warn "en werkt dus alleen op deze machine. Voor je telefoon eerst, met sudo:"
-  warn "  sudo tailscale serve --bg --https=443            http://127.0.0.1:$WEB_PORT"
-  warn "  sudo tailscale serve --bg --https=$TS_API_PORT http://127.0.0.1:$API_PORT"
+  warn "$TS_API_URL/version antwoordt niet — de build wijst naar localhost"
+  warn "en werkt dus alleen op deze machine. Draait Caddy? systemctl status caddy"
 fi
 info "API_BASE_URL in de build: $API_BASE_URL"
 
@@ -391,13 +395,17 @@ if (( DO_BUILD )); then
   # dat je de nieuwe test — vooral vervelend bij wijzigingen in index.html zelf,
   # want daar zit de service worker precies voor. Voor een testrun wil je altijd
   # zien wat er nu gebouwd is; deploy-web.sh laat de service worker staan.
+  #
+  # --base-href /app/: net als productie staat de app onder /app/ en de site op /.
   ( cd "$FLUTTER_DIR" && flutter build web --release --pwa-strategy=none \
-      --dart-define=API_BASE_URL="$API_BASE_URL" ) >"$RUN_DIR/build.log" 2>&1 \
+      --base-href /app/ --dart-define=API_BASE_URL="$API_BASE_URL" ) >"$RUN_DIR/build.log" 2>&1 \
     || die "flutter build web faalde. Log: $RUN_DIR/build.log"
   info "gebouwd"
 else
   [[ -f "$FLUTTER_DIR/build/web/main.dart.js" ]] \
     || die "Geen bestaande build in $FLUTTER_DIR/build/web — laat --no-build weg."
+  grep -q '<base href="/app/">' "$FLUTTER_DIR/build/web/index.html" \
+    || die "De bestaande build staat niet op /app/ (oude indeling) — laat --no-build weg."
   warn "Build hergebruikt; als die met een andere API_BASE_URL is gemaakt, klopt hij niet."
 fi
 
@@ -406,11 +414,21 @@ fi
 # terwijl je denkt de nieuwe build te bekijken.
 pkill -f "serve_web.py $WEB_PORT" 2>/dev/null || true
 pkill -f "http.server $WEB_PORT" 2>/dev/null || true
-( nohup python3 "$REPO_DIR/scripts/serve_web.py" "$WEB_PORT" "$FLUTTER_DIR/build/web" \
+# --geen-site: de landingspagina hoort niet bij de testomgeving; alles buiten
+# /app/ stuurt door naar de app.
+( nohup python3 "$REPO_DIR/scripts/serve_web.py" "$WEB_PORT" "$FLUTTER_DIR/build/web" --geen-site \
     >"$RUN_DIR/web.log" 2>&1 & ) >/dev/null 2>&1 </dev/null
 sleep 1
+# Antwoordt er iets op de poort terwijl onze server al dood is, dan zit er een
+# ander proces op (een vergeten preview): dan zou je dat bekijken, niet dit.
+pgrep -f "serve_web.py $WEB_PORT" >/dev/null \
+  || die "serve_web.py startte niet — bezet :$WEB_PORT? Zie $RUN_DIR/web.log en: ss -ltnp | grep $WEB_PORT"
 curl -s -o /dev/null --max-time 5 "http://127.0.0.1:$WEB_PORT/" || die "Webserver antwoordt niet."
-ok "Webapp op :$WEB_PORT"
+curl -s --max-time 5 "http://127.0.0.1:$WEB_PORT/app/" | grep -q '<base href="/app/">' \
+  || die "De app antwoordt niet op /app/."
+[[ "$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 5 "http://127.0.0.1:$WEB_PORT/")" == */app/ ]] \
+  || die "/ stuurt niet door naar /app/ — draait er een oude serve_web.py?"
+ok "App op :$WEB_PORT/app/ (/ stuurt door naar de app; geen landingspagina)"
 
 # ── 4. VERIFICATIE ────────────────────────────────────────────────────────────
 step "4/4  Verificatie"
@@ -423,7 +441,7 @@ else
   warn "CORS-preflight gaf $code. Staat $WEB_URL in CORS_ORIGINS in src/.env?"
 fi
 
-printf '\n%sOpenen:%s  %s\n' "$BOLD" "$OFF" "$WEB_URL"
+printf '\n%sOpenen:%s  %s/app/\n' "$BOLD" "$OFF" "$WEB_URL"
 if [[ "$DB_MODE" == remote ]]; then
   printf '%sLet op:%s je werkt in de PRODUCTIE-database — echte accounts, echte data.\n' "$RED" "$OFF"
 elif [[ "$DB_MODE" == copy ]]; then

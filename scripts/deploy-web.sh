@@ -111,7 +111,7 @@ grep -q "<base href=\"/$APP_PATH/\">" "$BUILD_DIR/index.html" \
 # `|| true`: grep geeft exit 1 als het niets vindt — een schone build dus — en
 # met pipefail zou set -e de deploy daar zonder een woord afbreken. Precies
 # andersom als bedoeld: de dev-build kwam er langs, de goede build niet.
-dev_url="$(grep -oE 'https?://(localhost|127\.0\.0\.1|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net)(:[0-9]+)?' \
+dev_url="$(grep -oE 'https?://(localhost|127\.0\.0\.1|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net|[a-z0-9-]+\.home\.veldhoen\.me)(:[0-9]+)?' \
   "$BUILD_DIR/main.dart.js" | sort -u | head -3 | tr '\n' ' ' || true)"
 if [[ -n "$dev_url" ]]; then
   die "Deze build wijst naar een dev-adres: $dev_url
@@ -127,7 +127,7 @@ info "site: $SITE_DIR"
 # De site gaat met --delete naar de webroot, maar /app/ is van de app en
 # README.md en .git (site/ is een eigen repo) horen niet op goldfishstudy.app.
 site_rsync() {
-  rsync -az --delete "$@" --exclude "/$APP_PATH/" --exclude README.md --exclude .git --exclude .gitignore \
+  rsync -az --delete "$@" --exclude "/$APP_PATH/" --exclude README.md --exclude "*.docx" --exclude "Screenshot_*" --exclude .git --exclude .gitignore \
     -e "ssh -i $SSH_KEY" "$SITE_DIR/" "$SSH_TARGET:$WEB_ROOT/"
 }
 app_rsync() {

@@ -1,0 +1,799 @@
+// Inzichtsessies (AI_PLAN.md §6, migratie 030): live gegenereerde open vragen
+// over een willekeurige combinatie decks; de AI beoordeelt het vrije antwoord.
+// Online-only, kost AI-calls per sessie. Entitlement: ai_insight.
+//
+//   POST /insight/sessions { deck_ids, count }     → { session, questions[] }
+//     (meerdere decks: hun kennisteksten aan elkaar plus de combinatietekst;
+//     elke vraag test één verbinding uit die tekst)
+//   GET  /insight/combined?deck_ids=a,b            → samengevoegde kennistekst
+//                                                     + de combinatie (of null)
+//   POST /insight/combination { deck_ids, ideas }  → combinatietekst maken (AI)
+//   PUT  /insight/combination { deck_ids, content?, ideas? } → met de hand
+//   GET  /insight/sessions/:id                     → sessie + vragen (hervatten)
+//   POST /insight/questions/:id/answer { answer }  → { score, feedback, … }
+//   POST /insight/questions/:id/chat { messages }  → { reply }
+//   GET  /insight/scores                           → per deck + totaal
+//
+// De rubric (modelantwoord + criteria) blijft op de server tot het antwoord
+// binnen is. De inzichtscore staat los van de SRS-scores en raakt ze niet.
+import express from "express";
+import { pool } from "../db.js";
+import { authMiddleware } from "../middleware/auth.js";
+import { requireEntitlement } from "../middleware/entitlements.js";
+import { aiLimiter } from "../middleware/limiters.js";
+import { ENTITLEMENTS } from "../config/products.js";
+import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
+import { canReadDeckSql } from "../utils/deckAccess.js";
+import { invalidString } from "../utils/validate.js";
+import { assertWithinCap } from "../utils/aiUsage.js";
+import {
+  TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
+} from "../ai/prompts.js";
+import { complete } from "../utils/aiProvider.js";
+import { completeInLanguage } from "../ai/inLanguage.js";
+import {
+  detectLanguage, languageRule, normalizeLanguage, resolveLanguage,
+} from "../ai/language.js";
+import { requireAi, sendAiError } from "./ai.js";
+
+const router = express.Router();
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Inzichtscore per deck: exponentieel gewogen gemiddelde over de beantwoorde
+// vragen die op dat deck leunen, oud → nieuw (recent weegt zwaarder). Pas een
+// getal vanaf MIN_QUESTIONS vragen: één gelukstreffer is geen inzicht.
+export const INSIGHT_ALPHA = 0.3;
+export const INSIGHT_MIN_QUESTIONS = 3;
+
+export function insightScore(scoresOldToNew) {
+  const n = scoresOldToNew.length;
+  if (n < INSIGHT_MIN_QUESTIONS) return null;
+  // Genormaliseerde gewichten: de nieuwste vraag weegt 1, elke oudere
+  // (1 − alpha) keer de vorige. Zonder normalisatie zou de allereerste vraag
+  // als startwaarde blijvend te zwaar meetellen.
+  let sum = 0;
+  let weights = 0;
+  scoresOldToNew.forEach((x, i) => {
+    const w = (1 - INSIGHT_ALPHA) ** (n - 1 - i);
+    sum += w * x;
+    weights += w;
+  });
+  return Math.round(sum / weights);
+}
+
+// Vraag zoals de client hem ziet. De rubric gaat pas mee na het antwoord.
+// De instructies voor één sessie: die van elk deck (de bewerker legde ze
+// vast) en wat de gebruiker er voor deze sessie aan toevoegde. Gaan als
+// <instruction> naar het model, bij het maken én het beoordelen.
+// De taal staat hier niet in: die bepaalt de server per sessie
+// (sessionLanguage) en gaat als laatste regel, in die taal, achter de
+// opdracht — zie language.js.
+export function insightInstructions(decks, extra, ideas = "") {
+  const parts = [];
+  for (const d of decks) {
+    const text = (d.insight_instructions ?? "").trim();
+    if (text) parts.push(`For questions about the deck "${d.title}":\n${text}`);
+  }
+  // De ideeën bij de combinatietekst: ook hier, zodat het beoordelen ze kent
+  // ("kan geen cyrillisch typen" gaat net zo goed over het antwoord).
+  const together = (ideas ?? "").trim();
+  if (together) parts.push(`For questions about these decks together:\n${together}`);
+  const own = (extra ?? "").trim();
+  if (own) parts.push(`For this session:\n${own}`);
+  return parts.join("\n\n");
+}
+
+// De taal van een sessie: de taal waarin de decks geleerd worden
+// (deckinstelling); een deck zonder keuze telt als de taal van de app.
+export function sessionLanguage(decks, appLanguage) {
+  return resolveLanguage({ explicit: decks.map((d) => d.language), appLanguage });
+}
+
+// Wat het model zelf schreef, voor de taalcontrole. Het modelantwoord blijft
+// erbuiten: daar staat de meeste geciteerde lesstof in.
+function generatedText(json) {
+  return (Array.isArray(json?.questions) ? json.questions : [])
+    .map((q) => [q?.question, ...(Array.isArray(q?.criteria) ? q.criteria : [])].join("\n"))
+    .join("\n");
+}
+
+function shapeQuestion(q) {
+  const answered = q.answered_at !== null;
+  return {
+    id: q.id,
+    session_id: q.session_id,
+    position: q.position,
+    deck_ids: q.deck_ids,
+    question: q.question,
+    answer: q.answer,
+    score: q.score,
+    feedback: q.feedback,
+    answered_at: q.answered_at,
+    ...(answered
+      ? {
+        model_answer: q.rubric?.model_answer ?? "",
+        criteria: q.rubric?.criteria ?? [],
+        // De verbinding staat er pas na het antwoord bij: met zijn voorbeeld
+        // zou hij de vraag voorzeggen.
+        connection: q.connection ?? null,
+      }
+      : {}),
+  };
+}
+
+const guards = [authMiddleware, requireAi, requireEntitlement(ENTITLEMENTS.AI_INSIGHT)];
+
+// De kennisteksten van meerdere decks als één tekst: gewoon aan elkaar, elk
+// onder de titel van zijn deck, in de volgorde van kiezen. Zo gaat er niets
+// verloren (een AI-samenvatting liet feiten weg), kost het niets, en is hij
+// altijd bij: hij volgt de deckteksten vanzelf.
+export function combinedKnowledgeText(decks) {
+  return decks.map((d) => `# ${d.title}\n\n${(d.content ?? "").trim()}`).join("\n\n");
+}
+
+// Meerdere decks: per vraag het deck waar hij over gaat, om en om, zodat elk
+// deck evenveel vragen krijgt (hooguit één verschil). Waar het niet precies
+// uitkomt, begint de rij bij een willekeurig deck: niet steeds het eerste
+// deck de extra vraag. Zonder plan liet het model één deck overheersen.
+export function insightPlan(count, deckCount, start = Math.floor(Math.random() * deckCount)) {
+  return Array.from({ length: count }, (_, i) => `d${((start + i) % deckCount) + 1}`);
+}
+
+// ── Combinatietekst ──────────────────────────────────────────────────────────
+// Per gebruiker en per set decks (gesorteerd: de volgorde van kiezen doet er
+// niet toe). Zie migratie 037.
+
+const sortedIds = (ids) => [...ids].sort();
+
+// De verbindingen: elke "- "-regel onder "## Verbindingen". Een regel die
+// alleen een streep is ("geen verbindingen") telt niet.
+export function parseConnections(content) {
+  const out = [];
+  let inside = false;
+  for (const raw of String(content ?? "").split("\n")) {
+    const line = raw.trim();
+    if (/^#{1,6}\s/.test(line)) {
+      inside = line.replace(/^#+\s*/, "").trim().toLowerCase() === CONNECTIONS_HEADING.toLowerCase();
+      continue;
+    }
+    if (!inside) continue;
+    const m = /^[-*•]\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const text = m[1].trim();
+    if (text && !/^[-–—]+$/.test(text)) out.push(text);
+  }
+  return out;
+}
+
+// Welke decks een verbinding noemt: op titel, zonder hoofdletters.
+export function decksInConnection(connection, decks) {
+  const line = connection.toLowerCase();
+  return decks.filter((d) => d.title && line.includes(d.title.toLowerCase())).map((d) => d.id);
+}
+
+// Per vraag een verbinding: steeds de minst gevraagde (eerdere sessies via
+// usage, plus wat in dit plan al gekozen is), bij gelijke stand willekeurig.
+export function connectionPlan(count, connections, usage = new Map(), random = Math.random) {
+  const used = new Map(connections.map((c) => [c, usage.get(c) ?? 0]));
+  const tiebreak = new Map(connections.map((c) => [c, random()]));
+  const plan = [];
+  for (let i = 0; i < count; i++) {
+    let best = null;
+    for (const c of connections) {
+      if (best === null || used.get(c) < used.get(best)
+          || (used.get(c) === used.get(best) && tiebreak.get(c) < tiebreak.get(best))) {
+        best = c;
+      }
+    }
+    plan.push(best);
+    used.set(best, used.get(best) + 1);
+    // Een nieuwe ronde in een nieuwe volgorde.
+    tiebreak.set(best, random());
+  }
+  return plan;
+}
+
+// De opgeslagen combinatie voor deze decks (rijen uit loadInsightDecks), of
+// null. stale: een kennistekst is veranderd sinds de combinatie gemaakt werd.
+async function fetchCombination(userId, decks) {
+  const { rows } = await pool.query(
+    `SELECT deck_ids, ideas, content, based_on, edited_by_user, model, updated_at
+     FROM insight_combinations WHERE user_id = $1 AND deck_ids = $2::uuid[]`,
+    [userId, sortedIds(decks.map((d) => d.id))]
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const basedOn = row.based_on ?? {};
+  return {
+    deck_ids: row.deck_ids,
+    ideas: row.ideas,
+    content: row.content,
+    connections: parseConnections(row.content),
+    edited_by_user: row.edited_by_user,
+    model: row.model,
+    updated_at: row.updated_at,
+    // Alleen ideeën, nog geen tekst: dan valt er niets te verouderen.
+    exists: row.content.trim() !== "",
+    stale: row.content.trim() !== "" && decks.some((d) => basedOn[d.id] !== d.knowledge_hash),
+  };
+}
+
+const knowledgeHashes = (decks) => Object.fromEntries(decks.map((d) => [d.id, d.knowledge_hash]));
+
+// deck_ids uit een verzoek: een lijst deck-id's, ontdubbeld. Geeft
+// { ids } of { error }.
+function parseDeckIds(deckIds) {
+  if (!Array.isArray(deckIds) || deckIds.length === 0
+      || deckIds.some((id) => typeof id !== "string" || !UUID_RE.test(id))) {
+    return { error: "deck_ids must be a non-empty array of deck ids" };
+  }
+  const ids = [...new Set(deckIds.map((id) => id.toLowerCase()))];
+  if (ids.length > AI_LIMITS.INSIGHT_MAX_DECKS) {
+    return { error: `Too many decks (max ${AI_LIMITS.INSIGHT_MAX_DECKS})` };
+  }
+  return { ids };
+}
+
+// De gekozen decks met hun kennistekst, in de volgorde van kiezen, of null
+// als er één ontbreekt of niet leesbaar is. stale: de kaarten zijn gewijzigd
+// sinds de kennistekst.
+async function loadInsightDecks(ids, userId) {
+  const decks = await pool.query(
+    `SELECT d.id, d.title, k.content, md5(COALESCE(k.content, '')) AS knowledge_hash,
+            COALESCE(k.insight_instructions, '') AS insight_instructions,
+            d.language,
+            COALESCE(
+              k.based_on_cards_at IS NULL
+              OR (SELECT MAX(c.updated_at) FROM cards c WHERE c.deck_id = d.id) > k.based_on_cards_at,
+              false) AS stale
+     FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, ord)
+     JOIN decks d ON d.id = t.id
+     LEFT JOIN deck_knowledge k ON k.deck_id = d.id
+     WHERE d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}
+     ORDER BY t.ord`,
+    [ids, userId]
+  );
+  return decks.rowCount === ids.length ? decks.rows : null;
+}
+
+// Elk deck heeft een kennistekst nodig; de client biedt aan hem eerst te
+// maken. Geeft het 409-antwoord, of null als alles er is.
+function knowledgeMissing(decks) {
+  const missing = decks.filter((d) => !d.content).map((d) => d.id);
+  return missing.length === 0 ? null : {
+    error: "Knowledge text missing", code: "knowledge_missing", deck_ids: missing,
+  };
+}
+
+// ========================
+// SAMENGEVOEGDE KENNISTEKST
+// ========================
+// Een inzichtsessie over meerdere decks maakt zijn vragen uit één tekst over
+// al die decks samen (zie combinedKnowledgeText). Hier kan de gebruiker hem
+// lezen. stale: een deck heeft kaarten die zijn kennistekst nog niet kent.
+//
+//   GET  /insight/combined?deck_ids=a,b → { deck_ids, content, stale }
+router.get("/combined", authMiddleware, async (req, res) => {
+  const raw = typeof req.query.deck_ids === "string" ? req.query.deck_ids.split(",") : null;
+  const { ids, error } = parseDeckIds(raw);
+  if (error) return res.status(400).json({ error });
+  if (ids.length < 2) return res.status(400).json({ error: "deck_ids needs at least two decks" });
+  try {
+    const decks = await loadInsightDecks(ids, req.user.id);
+    if (!decks) return res.status(404).json({ error: "Deck not found" });
+    const missing = knowledgeMissing(decks);
+    if (missing) return res.status(409).json(missing);
+    res.json({
+      deck_ids: decks.map((d) => d.id),
+      content: combinedKnowledgeText(decks),
+      stale: decks.some((d) => d.stale),
+      combination: await fetchCombination(req.user.id, decks),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+
+// ========================
+// COMBINATIETEKST
+// ========================
+// Hoe meerdere decks samen bevraagd worden: één AI-call met de kennisteksten
+// van alle decks (plus de vorige versie, als die er is), de ideeën van de
+// gebruiker als instructie. Opgeslagen per gebruiker en set decks.
+
+// Gemeenschappelijke controle voor POST en PUT: geeft { decks } of stuurt
+// zelf het foutantwoord en geeft null.
+async function combinationDecks(req, res) {
+  const { ids, error } = parseDeckIds(req.body?.deck_ids);
+  if (error) { res.status(400).json({ error }); return null; }
+  if (ids.length < 2) { res.status(400).json({ error: "deck_ids needs at least two decks" }); return null; }
+  const decks = await loadInsightDecks(ids, req.user.id);
+  if (!decks) { res.status(404).json({ error: "Deck not found" }); return null; }
+  return decks;
+}
+
+router.post("/combination", ...guards, aiLimiter, async (req, res) => {
+  const { ideas, model, language } = req.body ?? {};
+  const invalid = invalidString(ideas, "ideas", AI_LIMITS.COMBINATION_IDEAS_MAX);
+  if (invalid) return res.status(400).json({ error: invalid });
+  if (model !== undefined && model !== null && !isModelChoice(model)) {
+    return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+  }
+  try {
+    const decks = await combinationDecks(req, res);
+    if (!decks) return;
+    const missing = knowledgeMissing(decks);
+    if (missing) return res.status(409).json(missing);
+
+    await assertWithinCap(req.user.id, PURPOSES.INSIGHT_COMBINE);
+
+    const existing = await fetchCombination(req.user.id, decks);
+    // Niet meegegeven = de bewaarde ideeën houden.
+    const newIdeas = (ideas ?? existing?.ideas ?? "").trim();
+    const lang = sessionLanguage(decks, language);
+    const { json } = await completeInLanguage({
+      purpose: PURPOSES.INSIGHT_COMBINE,
+      system: TASKS.insight_combine.system,
+      input: buildInput("insight_combine", {
+        decks: decks.map((d, i) => ({ ref: `d${i + 1}`, title: d.title, knowledge: d.content })),
+        ...(existing?.exists ? { current: existing.content } : {}),
+      }, insightInstructions(decks, "", newIdeas), languageRule("combination", lang)),
+      schema: TASKS.insight_combine.schema,
+      userId: req.user.id,
+      model: model ?? null,
+    }, lang, (j) => j?.content ?? "");
+
+    const content = typeof json?.content === "string" ? json.content.trim() : "";
+    if (!content || content.length > AI_LIMITS.COMBINATION_MAX) {
+      return res.status(502).json({ error: "AI returned no usable text", code: "ai_bad_output" });
+    }
+    await pool.query(
+      `INSERT INTO insight_combinations
+         (user_id, deck_ids, ideas, content, based_on, edited_by_user, model)
+       VALUES ($1, $2::uuid[], $3, $4, $5, false, $6)
+       ON CONFLICT (user_id, deck_ids) DO UPDATE
+         SET ideas = EXCLUDED.ideas, content = EXCLUDED.content,
+             based_on = EXCLUDED.based_on, edited_by_user = false,
+             model = EXCLUDED.model, updated_at = now()`,
+      [req.user.id, sortedIds(decks.map((d) => d.id)), newIdeas, content,
+        JSON.stringify(knowledgeHashes(decks)), model ?? null]
+    );
+    res.status(201).json(await fetchCombination(req.user.id, decks));
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
+// Met de hand: de tekst en/of de ideeën. Gratis, geen AI. Een bewerkte tekst
+// geldt als bij (based_on wordt de huidige stand): wie hem bijwerkt, kent de
+// decks zoals ze nu zijn.
+router.put("/combination", authMiddleware, async (req, res) => {
+  const { content, ideas } = req.body ?? {};
+  if (content === undefined && ideas === undefined) {
+    return res.status(400).json({ error: "content or ideas is required" });
+  }
+  if (content !== undefined) {
+    const invalid = invalidString(content, "content", AI_LIMITS.COMBINATION_MAX, { required: true });
+    if (invalid) return res.status(400).json({ error: invalid });
+  }
+  const invalidIdeas = invalidString(ideas, "ideas", AI_LIMITS.COMBINATION_IDEAS_MAX);
+  if (invalidIdeas) return res.status(400).json({ error: invalidIdeas });
+  try {
+    const decks = await combinationDecks(req, res);
+    if (!decks) return;
+    const ids = sortedIds(decks.map((d) => d.id));
+    await pool.query(
+      `INSERT INTO insight_combinations (user_id, deck_ids) VALUES ($1, $2::uuid[])
+       ON CONFLICT (user_id, deck_ids) DO NOTHING`,
+      [req.user.id, ids]
+    );
+    if (content !== undefined) {
+      await pool.query(
+        `UPDATE insight_combinations
+         SET content = $3, based_on = $4, edited_by_user = true, updated_at = now()
+         WHERE user_id = $1 AND deck_ids = $2::uuid[]`,
+        [req.user.id, ids, content.trim(), JSON.stringify(knowledgeHashes(decks))]
+      );
+    }
+    if (ideas !== undefined) {
+      await pool.query(
+        `UPDATE insight_combinations SET ideas = $3, updated_at = now()
+         WHERE user_id = $1 AND deck_ids = $2::uuid[]`,
+        [req.user.id, ids, (ideas ?? "").trim()]
+      );
+    }
+    res.json(await fetchCombination(req.user.id, decks));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+
+// ========================
+// SESSIE STARTEN
+// ========================
+router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
+  const { deck_ids, count, model, instructions, language } = req.body ?? {};
+
+  const { ids, error } = parseDeckIds(deck_ids);
+  if (error) return res.status(400).json({ error });
+  // Extra aanwijzingen voor deze sessie (naast die van de decks).
+  const instructionsError = invalidString(instructions, "instructions", AI_LIMITS.INSIGHT_INSTRUCTIONS_MAX);
+  if (instructionsError) return res.status(400).json({ error: instructionsError });
+
+  // Een gekozen model geldt voor de hele sessie: vragen maken én beoordelen.
+  if (model !== undefined && model !== null && !isModelChoice(model)) {
+    return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+  }
+  const n = count ?? 5;
+  if (!Number.isInteger(n) || n < 1 || n > AI_LIMITS.INSIGHT_MAX_QUESTIONS) {
+    return res.status(400).json({
+      error: `count must be an integer between 1 and ${AI_LIMITS.INSIGHT_MAX_QUESTIONS}`,
+    });
+  }
+
+  try {
+    const rows = await loadInsightDecks(ids, req.user.id);
+    if (!rows) return res.status(404).json({ error: "Deck not found" });
+    // Een verouderde tekst is een waarschuwing, geen blokkade.
+    const missing = knowledgeMissing(rows);
+    if (missing) return res.status(409).json(missing);
+    const decks = { rows };
+
+    // Meerdere decks: eerst de combinatietekst. De client biedt aan hem te
+    // maken; een verouderde is net als een verouderde kennistekst een
+    // waarschuwing.
+    const combination = rows.length > 1 ? await fetchCombination(req.user.id, rows) : null;
+    if (rows.length > 1 && !combination?.exists) {
+      return res.status(409).json({ error: "Combination text missing", code: "combination_missing" });
+    }
+
+    await assertWithinCap(req.user.id, PURPOSES.INSIGHT_GENERATE);
+
+    // De laatste vragen voor precies deze combinatie: niet herhalen.
+    const previous = await pool.query(
+      `SELECT q.question FROM insight_questions q
+       JOIN insight_sessions s ON s.id = q.session_id
+       WHERE s.user_id = $1
+         AND s.deck_ids @> $2::uuid[] AND s.deck_ids <@ $2::uuid[]
+       ORDER BY q.created_at DESC LIMIT $3`,
+      [req.user.id, ids, AI_LIMITS.INSIGHT_HISTORY]
+    );
+
+    const refs = new Map(decks.rows.map((d, i) => [`d${i + 1}`, d.id]));
+    const sessionInstructions = insightInstructions(decks.rows, instructions, combination?.ideas);
+    const lang = sessionLanguage(decks.rows, language);
+    // Eén deck: zijn eigen tekst. Meerdere: hun samengevoegde tekst, plus de
+    // combinatietekst.
+    const knowledge = rows.length > 1
+      ? { knowledge: combinedKnowledgeText(rows), combination: combination.content }
+      : {};
+
+    // Het plan bij meerdere decks: per vraag een verbinding, de minst
+    // gevraagde eerst. Zonder verbindingen (de decks hebben niets gemeen):
+    // om de beurt een deck, zoals vroeger.
+    let plan = null;
+    if (rows.length > 1 && combination.connections.length > 0) {
+      const asked = await pool.query(
+        `SELECT q.connection, COUNT(*)::int AS n FROM insight_questions q
+         JOIN insight_sessions s ON s.id = q.session_id
+         WHERE s.user_id = $1 AND q.connection IS NOT NULL
+           AND s.deck_ids @> $2::uuid[] AND s.deck_ids <@ $2::uuid[]
+         GROUP BY q.connection`,
+        [req.user.id, ids]
+      );
+      const usage = new Map(asked.rows.map((r) => [r.connection, r.n]));
+      plan = connectionPlan(n, combination.connections, usage)
+        .map((connection) => ({ connection }));
+    } else if (rows.length > 1) {
+      plan = insightPlan(n, rows.length).map((focus) => ({ focus }));
+    }
+    const { json } = await completeInLanguage({
+      purpose: PURPOSES.INSIGHT_GENERATE,
+      system: TASKS.insight_generate.system,
+      input: buildInput("insight_generate", {
+        count: n,
+        decks: decks.rows.map((d, i) => ({
+          ref: `d${i + 1}`,
+          title: d.title,
+          ...(decks.rows.length > 1 ? {} : { knowledge: d.content }),
+        })),
+        ...knowledge,
+        ...(plan ? { plan: plan.map((p, i) => ({ question: i + 1, ...p })) } : {}),
+        previous_questions: previous.rows.map((r) => r.question),
+      }, sessionInstructions, insightClosing(lang, languageRule("insight", lang))),
+      schema: insightSchema(lang),
+      userId: req.user.id,
+      model: model ?? null,
+    }, lang, generatedText);
+
+    // Het deck uit het plan hoort bij de plek waar het model de vraag zette,
+    // dus vastgelegd vóór er lege vragen afvallen.
+    const generated = (Array.isArray(json.questions) ? json.questions : [])
+      .map((q, i) => q && typeof q === "object"
+        ? { ...q, focus: plan?.[i]?.focus, connection: plan?.[i]?.connection ?? null }
+        : q)
+      .filter((q) => q && typeof q.question === "string" && q.question.trim() !== ""
+        && typeof q.model_answer === "string")
+      .slice(0, n);
+    if (generated.length === 0) {
+      return res.status(502).json({ error: "AI returned no questions", code: "ai_bad_output" });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const session = (await client.query(
+        `INSERT INTO insight_sessions (user_id, deck_ids, model, instructions, language)
+         VALUES ($1, $2::uuid[], $3, $4, $5) RETURNING *`,
+        [req.user.id, ids, model ?? null, sessionInstructions, lang]
+      )).rows[0];
+
+      const questions = [];
+      for (const [i, q] of generated.entries()) {
+        // Onbekende verwijzingen vallen weg; leunt een vraag daardoor nergens
+        // meer op, dan telt hij voor alle decks van de sessie.
+        // Het deck uit het plan hoort er altijd bij, vooraan; bij een
+        // verbinding de decks die hij bij naam noemt.
+        const planned = q.connection ? decksInConnection(q.connection, rows) : [];
+        const leans = [...new Set([
+          ...planned,
+          ...[q.focus, ...(Array.isArray(q.deck_refs) ? q.deck_refs : [])].map((r) => refs.get(r)),
+        ].filter(Boolean))];
+        const row = (await client.query(
+          `INSERT INTO insight_questions
+             (session_id, user_id, deck_ids, position, question, rubric, connection)
+           VALUES ($1, $2, $3::uuid[], $4, $5, $6, $7) RETURNING *`,
+          [
+            session.id, req.user.id, leans.length > 0 ? leans : ids, i, q.question,
+            JSON.stringify({
+              model_answer: q.model_answer,
+              criteria: (Array.isArray(q.criteria) ? q.criteria : []).filter((c) => typeof c === "string"),
+            }),
+            q.connection,
+          ]
+        )).rows[0];
+        questions.push(shapeQuestion(row));
+      }
+      await client.query("COMMIT");
+
+      res.status(201).json({
+        session,
+        questions,
+        stale_deck_ids: decks.rows.filter((d) => d.stale).map((d) => d.id),
+        combination_stale: combination?.stale ?? false,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
+
+// ========================
+// SESSIE LEZEN (hervatten)
+// ========================
+router.get("/sessions/:id", authMiddleware, async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(404).json({ error: "Session not found" });
+  try {
+    const session = await pool.query(
+      `SELECT * FROM insight_sessions WHERE id = $1 AND user_id = $2`,
+      [id, req.user.id]
+    );
+    if (session.rowCount === 0) return res.status(404).json({ error: "Session not found" });
+    const questions = await pool.query(
+      `SELECT * FROM insight_questions WHERE session_id = $1 ORDER BY position`,
+      [id]
+    );
+    res.json({ session: session.rows[0], questions: questions.rows.map(shapeQuestion) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+
+// ========================
+// ANTWOORD BEOORDELEN
+// ========================
+router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
+  const { id } = req.params;
+  const { answer } = req.body ?? {};
+  if (!UUID_RE.test(id)) return res.status(404).json({ error: "Question not found" });
+
+  const invalid = invalidString(answer, "answer", AI_LIMITS.INSIGHT_ANSWER_MAX, { required: true });
+  if (invalid) return res.status(400).json({ error: invalid });
+  if (answer.trim() === "") return res.status(400).json({ error: "answer is required" });
+
+  try {
+    const found = await pool.query(
+      `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
+              s.language AS session_language
+       FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
+       WHERE q.id = $1 AND q.user_id = $2`,
+      [id, req.user.id]
+    );
+    const question = found.rows[0];
+    if (!question) return res.status(404).json({ error: "Question not found" });
+    if (question.answered_at) {
+      return res.status(409).json({ error: "Question already answered", code: "already_answered" });
+    }
+
+    await assertWithinCap(req.user.id, PURPOSES.INSIGHT_GRADE);
+
+    // Sessies van vóór migratie 034 hebben geen taal: dan de taal waarin de
+    // vraag zelf staat, anders Nederlands.
+    const lang = normalizeLanguage(question.session_language)
+      ?? detectLanguage(question.question, { minHits: 3 }) ?? "nl";
+    const { json } = await completeInLanguage({
+      purpose: PURPOSES.INSIGHT_GRADE,
+      system: TASKS.insight_grade.system,
+      input: buildInput("insight_grade", {
+        question: question.question,
+        model_answer: question.rubric?.model_answer ?? "",
+        criteria: question.rubric?.criteria ?? [],
+        answer,
+      }, question.session_instructions ?? "", languageRule("feedback", lang)),
+      schema: TASKS.insight_grade.schema,
+      userId: req.user.id,
+      model: question.session_model ?? null,
+    }, lang, (j) => j?.feedback ?? "");
+
+    const raw = Number(json.score);
+    if (!Number.isFinite(raw)) {
+      return res.status(502).json({ error: "AI returned no score", code: "ai_bad_output" });
+    }
+    const score = Math.max(0, Math.min(100, Math.round(raw)));
+    const feedback = typeof json.feedback === "string" ? json.feedback.slice(0, 4000) : "";
+
+    // answered_at IS NULL in de WHERE: twee gelijktijdige inzendingen leveren
+    // één beoordeling op, de tweede krijgt 409.
+    const saved = await pool.query(
+      `UPDATE insight_questions
+       SET answer = $2, score = $3, feedback = $4, answered_at = NOW()
+       WHERE id = $1 AND answered_at IS NULL RETURNING *`,
+      [id, answer, score, feedback]
+    );
+    if (saved.rowCount === 0) {
+      return res.status(409).json({ error: "Question already answered", code: "already_answered" });
+    }
+    res.json(shapeQuestion(saved.rows[0]));
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
+
+// ========================
+// DOORPRATEN OVER EEN VRAAG
+// ========================
+// Na de beoordeling kan de leerling met de AI doorpraten over de vraag. Het
+// gesprek wordt niet bewaard: de client stuurt het tot nu toe mee (oud →
+// nieuw, het laatste bericht is van de leerling). De score verandert niet.
+const CHAT_ROLES = new Set(["learner", "tutor"]);
+
+function invalidChat(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return "messages is required";
+  if (messages.length > AI_LIMITS.INSIGHT_CHAT_MAX_MESSAGES) {
+    return `messages may hold at most ${AI_LIMITS.INSIGHT_CHAT_MAX_MESSAGES} items`;
+  }
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || !CHAT_ROLES.has(m.role)) {
+      return "each message needs a role (learner or tutor)";
+    }
+    const invalid = invalidString(m.text, "text", AI_LIMITS.INSIGHT_CHAT_MESSAGE_MAX, { required: true });
+    if (invalid) return invalid;
+  }
+  const last = messages[messages.length - 1];
+  if (last.role !== "learner" || last.text.trim() === "") {
+    return "the last message must be a non-empty learner message";
+  }
+  return null;
+}
+
+router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
+  const { id } = req.params;
+  const { messages } = req.body ?? {};
+  if (!UUID_RE.test(id)) return res.status(404).json({ error: "Question not found" });
+  const invalid = invalidChat(messages);
+  if (invalid) return res.status(400).json({ error: invalid });
+
+  try {
+    const found = await pool.query(
+      `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
+              s.language AS session_language
+       FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
+       WHERE q.id = $1 AND q.user_id = $2`,
+      [id, req.user.id]
+    );
+    const question = found.rows[0];
+    if (!question) return res.status(404).json({ error: "Question not found" });
+    // Eerst antwoorden: anders lekt het gesprek de rubric vóór de beoordeling.
+    if (!question.answered_at) {
+      return res.status(409).json({ error: "Question not answered yet", code: "not_answered" });
+    }
+
+    await assertWithinCap(req.user.id, PURPOSES.INSIGHT_CHAT);
+
+    const lang = normalizeLanguage(question.session_language)
+      ?? detectLanguage(question.question, { minHits: 3 }) ?? "nl";
+    const { json } = await completeInLanguage({
+      purpose: PURPOSES.INSIGHT_CHAT,
+      system: TASKS.insight_chat.system,
+      input: buildInput("insight_chat", {
+        question: question.question,
+        model_answer: question.rubric?.model_answer ?? "",
+        criteria: question.rubric?.criteria ?? [],
+        answer: question.answer ?? "",
+        score: question.score,
+        feedback: question.feedback ?? "",
+        messages: messages.map((m) => ({ role: m.role, text: m.text })),
+      }, question.session_instructions ?? "", languageRule("chat", lang)),
+      schema: TASKS.insight_chat.schema,
+      userId: req.user.id,
+      model: question.session_model ?? null,
+    }, lang, (j) => j?.reply ?? "");
+
+    const reply = typeof json?.reply === "string" ? json.reply.trim().slice(0, 8000) : "";
+    if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
+    res.json({ reply });
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
+
+// ========================
+// INZICHTSCORES
+// ========================
+// Per deck waar ik (nog) bij kan, plus het totaal (gemiddelde van de decks met
+// een score). Gratis te lezen: wie zijn abonnement verliest houdt zijn score.
+router.get("/scores", authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT q.score, q.answered_at, deck_id
+       FROM insight_questions q
+       CROSS JOIN LATERAL unnest(q.deck_ids) AS deck_id
+       JOIN decks d ON d.id = deck_id AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
+       WHERE q.user_id = $1 AND q.answered_at IS NOT NULL
+       ORDER BY q.answered_at ASC, q.position ASC`,
+      [req.user.id]
+    );
+
+    const byDeck = new Map();
+    for (const row of rows) {
+      if (!byDeck.has(row.deck_id)) byDeck.set(row.deck_id, []);
+      byDeck.get(row.deck_id).push(row);
+    }
+
+    const decks = [...byDeck.entries()].map(([deckId, list]) => ({
+      deck_id: deckId,
+      score: insightScore(list.map((r) => r.score)),
+      questions: list.length,
+      last_answered_at: list[list.length - 1].answered_at,
+    }));
+    const scored = decks.filter((d) => d.score !== null);
+    res.json({
+      decks,
+      total: scored.length > 0
+        ? Math.round(scored.reduce((sum, d) => sum + d.score, 0) / scored.length)
+        : null,
+      min_questions: INSIGHT_MIN_QUESTIONS,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+export default router;

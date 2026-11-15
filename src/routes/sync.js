@@ -1,6 +1,7 @@
 import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
+import { dependsOnSql } from "../utils/cardDeps.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { fetchExamObjects } from "./exams.js";
 import { fetchContactObjects } from "./contacts.js";
@@ -162,7 +163,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
       // anders buiten de delta vallen. Dubbel geleverde rijen zijn
       // onschadelijk: de client upsert idempotent.
       pool.query(
-        `SELECT c.* FROM cards c
+        `SELECT c.*, ${dependsOnSql("c")} FROM cards c
          WHERE (c.updated_at > $2 AND c.deck_id IN (
                  SELECT id FROM decks WHERE user_id = $1
                  UNION

@@ -1,6 +1,7 @@
 import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
+import { dependsOnSql } from "../utils/cardDeps.js";
 import { broadcast } from "../ws.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { LIMITS, invalidString, invalidBoolean, invalidScore, invalidDate, invalidHours, firstError } from "../utils/validate.js";
@@ -109,7 +110,8 @@ router.get("/deck/:deck_id", authMiddleware, async (req, res) => {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.created_at, c.updated_at,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ${dependsOnSql("c")}
        FROM cards c
        JOIN decks d ON c.deck_id = d.id
        LEFT JOIN user_card_progress ucp
@@ -210,7 +212,8 @@ router.get("/progress/:card_id", authMiddleware, async (req, res) => {
       `SELECT c.id, c.deck_id, c.question, c.answer, c.created_at, c.updated_at,
               ${canReadDeckSql("d", "$1")} AS has_access,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ${dependsOnSql("c")}
        FROM cards c
        JOIN decks d ON c.deck_id = d.id
        LEFT JOIN user_card_progress ucp
@@ -635,7 +638,8 @@ router.get("/core", authMiddleware, async (req, res) => {
     const cardsResult = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.created_at, c.updated_at,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ${dependsOnSql("c")}
        FROM cards c
        JOIN user_card_progress ucp ON c.id = ucp.card_id
        JOIN decks d ON c.deck_id = d.id

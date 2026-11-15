@@ -4,6 +4,14 @@ import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
 import { LIMITS, invalidString, firstError } from "../utils/validate.js";
 import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
+import {
+  MAX_DEPENDENCIES_PER_CARD,
+  dependsOnSql,
+  lockDependencyGraph,
+  wouldCreateCycle,
+  removeEdgesOfCards,
+} from "../utils/cardDeps.js";
+import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 
 const router = express.Router();
 
@@ -37,7 +45,7 @@ router.get("/", authMiddleware, async (req, res) => {
 
   try {
     let query = `
-      SELECT c.*
+      SELECT c.*, ${dependsOnSql("c")}
       FROM cards c
       JOIN decks d ON c.deck_id = d.id
       WHERE ${canReadDeckSql("d", "$1")}
@@ -80,7 +88,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT c.*
+      `SELECT c.*, ${dependsOnSql("c")}
        FROM cards c
        JOIN decks d ON c.deck_id = d.id
        WHERE c.id = $1 AND ${canReadDeckSql("d", "$2")}
@@ -142,7 +150,8 @@ router.post("/", authMiddleware, async (req, res) => {
       [deck_id, question, answer, parseCreatedAt(created_at)]
     );
 
-    const card = result.rows[0];
+    // Een verse kaart heeft nog geen afhankelijkheden.
+    const card = { ...result.rows[0], depends_on: [] };
     broadcastDeck(deck_id, "card_created", card)
       .catch((err) => console.error("[cards] broadcast failed:", err));
     res.status(201).json(card);
@@ -216,7 +225,7 @@ router.post("/bulk", authMiddleware, async (req, res) => {
         cards.map((c) => parseCreatedAt(c.created_at)),
       ]
     );
-    const created = result.rows;
+    const created = result.rows.map((row) => ({ ...row, depends_on: [] }));
 
     await client.query("COMMIT");
 
@@ -264,6 +273,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    let dependents = [];
     const result = await client.query(
       `UPDATE cards c SET deleted_at = NOW()
        FROM decks d
@@ -284,6 +294,11 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
          WHERE card_id = ANY($1::uuid[]) AND deleted_at IS NULL`,
         [result.rows.map((r) => r.id)]
       );
+      // Randen van en naar deze kaarten verdwijnen mee; kaarten die ervan
+      // afhingen krijgen een nieuwe updated_at (en dus een nieuwe depends_on
+      // in de sync).
+      await lockDependencyGraph(client);
+      dependents = await removeEdgesOfCards(client, result.rows.map((r) => r.id));
     }
 
     await client.query("COMMIT");
@@ -301,6 +316,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
       broadcastDeck(deckId, "card_deleted", rows, { excludeUserId: req.user.id })
         .catch((err) => console.error("[cards] broadcast failed:", err));
     }
+    broadcastCardRows("card_updated", dependents);
     res.json({ deleted: result.rowCount, ids: result.rows.map((r) => r.id) });
 
   } catch (err) {
@@ -318,13 +334,14 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { question, answer, client_updated_at } = req.body;
+  const { question, answer, client_updated_at, answer_check } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Card not found" });
   }
 
-  const invalid = invalidCardFields(req.body, { required: false });
+  const invalid = invalidCardFields(req.body, { required: false })
+    ?? invalidAnswerCheck(answer_check);
   if (invalid) {
     return res.status(400).json({ error: invalid });
   }
@@ -337,7 +354,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const current = await client.query(
-      `SELECT c.* FROM cards c
+      `SELECT c.*, ${dependsOnSql("c")} FROM cards c
        JOIN decks d ON c.deck_id = d.id
        WHERE c.id = $1 AND ${canEditDeckSql("d", "$2")}
          AND c.deleted_at IS NULL AND d.deleted_at IS NULL
@@ -360,17 +377,23 @@ router.put("/:id", authMiddleware, async (req, res) => {
     const result = await client.query(
       `UPDATE cards c
        SET question = $1,
-           answer = $2
+           answer = $2,
+           -- Ontbreekt answer_check in de body, dan blijft hij staan; null
+           -- (of een lege controle) wist hem.
+           answer_check = CASE WHEN $5 THEN $6::jsonb ELSE c.answer_check END
        FROM decks d
        WHERE c.id = $3
          AND c.deck_id = d.id
          AND ${canEditDeckSql("d", "$4")}
-       RETURNING c.*`,
+       RETURNING c.*, ${dependsOnSql("c")}`,
       [
         question ?? card.question,
         answer ?? card.answer,
         id,
-        req.user.id
+        req.user.id,
+        answer_check !== undefined,
+        // SQL-NULL, geen JSON-null: "geen controle".
+        (() => { const c = cleanAnswerCheck(answer_check); return c ? JSON.stringify(c) : null; })(),
       ]
     );
 
@@ -429,7 +452,12 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       [id]
     );
 
+    await lockDependencyGraph(client);
+    const dependents = await removeEdgesOfCards(client, [id]);
+
     await client.query("COMMIT");
+
+    broadcastCardRows("card_updated", dependents);
 
     // deleted_at mee in de payload: broadcast() gebruikt de DB-timestamp als
     // server_time, zodat WS- en REST-sync dezelfde klokbron delen.
@@ -446,5 +474,128 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     client.release();
   }
 });
+
+
+// ========================
+// SET DEPENDENCIES (vervangt de set)
+// ========================
+// "Deze kaart hangt af van …" (AI_PLAN.md §1). Vervangt de hele set; een lege
+// array wist hem. Rechten: bewerken op het deck van de afhankelijke kaart,
+// lezen op het deck van elke voorwaarde (mag een ander deck zijn). Een cyclus
+// wordt geweigerd. De poort en de volgorde zelf zitten in de client.
+router.put("/:id/dependencies", authMiddleware, async (req, res) => {
+  const { id } = req.params;
+  const { depends_on } = req.body ?? {};
+
+  if (!UUID_RE.test(id)) {
+    return res.status(404).json({ error: "Card not found" });
+  }
+
+  if (!Array.isArray(depends_on)
+      || depends_on.some((d) => typeof d !== "string" || !UUID_RE.test(d))) {
+    return res.status(400).json({ error: "depends_on must be an array of card ids" });
+  }
+
+  const wanted = [...new Set(depends_on.map((d) => d.toLowerCase()))];
+  if (wanted.length > MAX_DEPENDENCIES_PER_CARD) {
+    return res.status(400).json({ error: `Too many dependencies (max ${MAX_DEPENDENCIES_PER_CARD})` });
+  }
+  if (wanted.includes(id.toLowerCase())) {
+    return res.status(400).json({ error: "A card cannot depend on itself", code: "dependency_cycle" });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const current = await client.query(
+      `SELECT c.id, c.deck_id FROM cards c
+       JOIN decks d ON c.deck_id = d.id
+       WHERE c.id = $1 AND ${canEditDeckSql("d", "$2")}
+         AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+       FOR UPDATE OF c`,
+      [id, req.user.id]
+    );
+    if (current.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Card not found" });
+    }
+
+    // Elke voorwaarde moet een levende kaart uit hetzelfde deck zijn
+    // (besluit 2026-11-14: afhankelijkheden nooit over decks heen). Wie het
+    // deck mag bewerken mag het ook lezen; een kaart buiten het deck bestaat
+    // hier dus niet, ook niet om andermans kaarten af te tasten.
+    if (wanted.length > 0) {
+      const inDeck = await client.query(
+        `SELECT id FROM cards
+         WHERE id = ANY($1::uuid[]) AND deck_id = $2 AND deleted_at IS NULL`,
+        [wanted, current.rows[0].deck_id]
+      );
+      if (inDeck.rowCount !== wanted.length) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Prerequisites must be cards in the same deck",
+          code: "dependency_unknown_card",
+        });
+      }
+    }
+
+    await lockDependencyGraph(client);
+
+    // Eerst de oude set weg: de cyclus-check moet tegen de graaf zónder de
+    // randen die we toch vervangen.
+    await client.query(`DELETE FROM card_dependencies WHERE card_id = $1`, [id]);
+
+    if (await wouldCreateCycle(client, id, wanted)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Dependency cycle", code: "dependency_cycle" });
+    }
+
+    if (wanted.length > 0) {
+      // Volgorde van de aanvraag bewaren (created_at + ordinality).
+      await client.query(
+        `INSERT INTO card_dependencies (card_id, depends_on_card_id, created_at)
+         SELECT $1, t.dep, NOW() + (t.ord * interval '1 microsecond')
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS t(dep, ord)`,
+        [id, wanted]
+      );
+    }
+
+    const result = await client.query(
+      `UPDATE cards c SET updated_at = NOW()
+       WHERE c.id = $1
+       RETURNING c.*, ${dependsOnSql("c")}`,
+      [id]
+    );
+
+    await client.query("COMMIT");
+
+    const updated = result.rows[0];
+    broadcastDeck(updated.deck_id, "card_updated", updated)
+      .catch((err) => console.error("[cards] broadcast failed:", err));
+    res.json(updated);
+
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
+
+// card_updated/card_created voor een lijst kaartrijen, gegroepeerd per deck
+// (elk deck heeft zijn eigen ontvangers). Fire-and-forget.
+export function broadcastCardRows(type, rows, { excludeUserId = null } = {}) {
+  const byDeck = new Map();
+  for (const row of rows) {
+    if (!byDeck.has(row.deck_id)) byDeck.set(row.deck_id, []);
+    byDeck.get(row.deck_id).push(row);
+  }
+  for (const [deckId, deckRows] of byDeck) {
+    broadcastDeck(deckId, type, deckRows, { excludeUserId })
+      .catch((err) => console.error("[cards] broadcast failed:", err));
+  }
+}
 
 export default router;
