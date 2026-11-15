@@ -9,8 +9,8 @@ kaarten met poort en volgorde in sessies, de schermen in
 verbruik), `dependency_dialog.dart`, vertalingen in vijf talen plus de
 testtaal, tests `test/ai_screens_test.dart` en
 `test/card_dependencies_test.dart`. `BACKEND_API.md` beschrijft de nieuwe
-routes. **Niet gecommit, niet gedeployed**; de migraties zijn alleen op
-een testdatabase gedraaid, en de `anthropic-api`- en
+routes. **Gecommit op 2026-11-15 (5119d76), nog niet gedeployed** (deploy.sh /
+deploy-web.sh); migratie 037 (combinatieteksten) staat sinds 2026-11-15 op productie. De `anthropic-api`- en
 `openai-compatible`-drivers zijn geschreven maar niet tegen een echte
 sleutel getest. Afwijkingen van het plan: drivers staan in
 `src/ai/drivers/`, extra voorstel-soort `knowledge`, dagcap in USD
@@ -372,7 +372,10 @@ A en B kunnen naast elkaar.
 2. **Drempel "gekend"** — voorstel: laatste antwoord goed. Strenger
    (bijv. `stable_score` boven een grens) kan zonder schemawijziging.
 3. **Mag een editor van een gedeeld deck AI-jobs draaien, en op wiens
-   verbruik?** Voorstel: ja, op het verbruik van wie de job start.
+   verbruik?** Besloten (Niels, 2026-11-15): alleen wie AI in zijn eigen
+   abonnement heeft, en op diens verbruik — zo werkt het al (entitlement
+   `ai_authoring` van wie de job start). Op de eigen testserver (`claude-cli`)
+   heeft iedereen in de tailnet Pro Max.
 4. **Kennistekst van een publiek deck:** zichtbaar voor volgers?
    Voorstel: ja, alleen-lezen.
 5. **Bewaartermijn** van afgehandelde voorstellen en inzichtantwoorden —

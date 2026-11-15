@@ -98,14 +98,18 @@ describe("provider-laag", () => {
     }
   });
 
-  test("op het eigen abonnement (claude-cli) heeft iedereen de AI-entitlements", async () => {
+  test("op het eigen abonnement (claude-cli) heeft iedereen Pro Max", async () => {
     const { user } = await freshUser();
-    assert.equal((await getEntitlements(user.id)).has("ai_authoring"), false);
+    const before = await getEntitlements(user.id);
+    assert.equal(before.has("ai_authoring"), false);
+    assert.equal(before.has("group_management"), false);
     const saved = process.env.AI_PROVIDER;
     try {
       process.env.AI_PROVIDER = "claude-cli";
       const ents = await getEntitlements(user.id);
-      assert.ok(ents.has("ai_authoring") && ents.has("ai_insight"));
+      for (const e of ["ai_authoring", "ai_insight", "ai_answer_check", "exam_planning", "group_management"]) {
+        assert.ok(ents.has(e), e);
+      }
     } finally {
       process.env.AI_PROVIDER = saved;
     }

@@ -2,7 +2,7 @@
 // features heeft deze gebruiker nú? Aparte util zodat routes, middleware en
 // /auth/me dezelfde definitie van "actief abonnement" delen.
 import { pool } from "../db.js";
-import { entitlementsFor, ENTITLEMENTS } from "../config/products.js";
+import { entitlementsFor, PRODUCTS } from "../config/products.js";
 import { aiProviderName } from "../config/ai.js";
 
 // SQL-definitie van "actief": periode loopt. canceled_at telt bewust NIET
@@ -37,12 +37,13 @@ export async function getEntitlements(userId) {
   const entitlements = entitlementsFor(rows.map((r) => r.product_key));
 
   // Eigen installatie op het Claude-abonnement (AI_PROVIDER=claude-cli, kan
-  // niet in productie): de AI-functies zijn er dan voor iedereen op deze
-  // server — er valt niets af te rekenen en er is geen abonnementsrij nodig.
+  // niet in productie): de testomgeving op Niels' eigen server, alleen
+  // bereikbaar binnen zijn tailnet. Daar heeft iedereen die inlogt Pro Max —
+  // er valt niets af te rekenen en er is geen abonnementsrij nodig (besluit
+  // Niels 2026-11-15). Het staat nergens in de database: dezelfde accounts
+  // hebben op goldfishstudy.app gewoon hun eigen abonnement.
   if (aiProviderName() === "claude-cli") {
-    entitlements.add(ENTITLEMENTS.AI_AUTHORING);
-    entitlements.add(ENTITLEMENTS.AI_INSIGHT);
-    entitlements.add(ENTITLEMENTS.AI_ANSWER_CHECK);
+    for (const ent of PRODUCTS.pro_max.entitlements) entitlements.add(ent);
   }
   return entitlements;
 }
