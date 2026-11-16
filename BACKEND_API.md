@@ -2006,6 +2006,23 @@ Doorpraten met de AI over een **beantwoorde** vraag (anders `409` `not_answered`
 ```
 `role` is `learner` of `tutor`; het laatste bericht is van de leerling. Max 40 berichten, 4.000 tekens per bericht. → `200 { "reply": "…" }` in de taal van de sessie. De vraag, het antwoord, de score, de feedback en de rubric gaan als context mee; de score verandert niet. Doel `insight_chat` (eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`), met het model van de sessie.
 
+### POST `/insight/quiz` 💰
+Meerkeuzevragen uit de kennisteksten, puur om te oefenen. **Er wordt niets bewaard** (alleen de verbruiksregel) en geen enkele score verandert; daarom gaat het goede antwoord gewoon mee.
+
+`{ "deck_ids": ["uuid"], "count?": 5, "previous_questions?": ["…"], "model?": "…", "language?": "nl" }` → `200`:
+```json
+{
+  "questions": [
+    { "question": "…", "options": ["…", "…", "…", "…"], "correct_index": 2, "explanation": "…", "deck_ids": ["uuid"] }
+  ],
+  "language": "nl",
+  "deck_ids": ["uuid"],
+  "skipped_deck_ids": ["uuid"],
+  "stale_deck_ids": []
+}
+```
+`count` 1–10. `deck_ids` tot 500 (de play-knop zonder selectie = alles wat in beeld staat): decks die de gebruiker niet kan lezen vallen weg (niets leesbaars: `404`), decks zonder kennistekst komen in `skipped_deck_ids` (geen enkel deck met tekst: `409` `knowledge_missing` met `deck_ids`). Uit de rest kiest de server per aanroep willekeurig hooguit 10 decks binnen 150.000 tekens kennistekst (`deck_ids` in het antwoord): een volgende ronde kan dus over andere decks gaan. Een combinatietekst is niet nodig. `previous_questions` (max 60, elk max 1.000 tekens) is wat de client deze sessie al vroeg; het model herhaalt die niet. Het model levert het goede antwoord en drie afleiders apart; de server schudt ze (`options`, met `correct_index`) en laat vragen met minder dan twee echte afleiders weg (niets over: `502` `ai_bad_output`). De `insight_instructions` van de decks gaan mee; taal zoals bij `/insight/sessions` (decktaal, anders `language`), met één herkansing en anders `502` `ai_wrong_language`. Doel `quiz_generate` (standaard het snelle model, eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`). Entitlement `ai_insight`.
+
 ### GET `/insight/scores`
 ```json
 {
@@ -2190,7 +2207,7 @@ Alle vensters zijn 15 minuten; overschrijding geeft `429`.
 | `POST /groups/join` | 20 | IP |
 | `GET /decks/public` | 120 | IP |
 | `POST /contacts`, `POST /decks/:id/share`, `POST /groups/:id/invites` | 30 | **gebruiker** |
-| `POST /ai/jobs`, `POST /insight/sessions`, `POST /insight/questions/:id/answer`, `POST /insight/questions/:id/chat` | 120 | **gebruiker** |
+| `POST /ai/jobs`, `POST /insight/sessions`, `POST /insight/questions/:id/answer`, `POST /insight/questions/:id/chat`, `POST /insight/quiz` | 120 | **gebruiker** |
 
 **AI-calls in het algemeen:** hooguit 4 tegelijk lopende AI-calls per gebruiker (`429` `ai_busy`), en de dagcap telt lopende calls al mee met een geschatte prijs — parallelle verzoeken kunnen er dus niet samen overheen.
 

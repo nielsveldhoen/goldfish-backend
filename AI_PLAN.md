@@ -70,6 +70,23 @@ EDIT_RIGHTS_PLAN.md (`canEditDeckSql`) en frontend/ARCHITECTURE.md
   vragen over de decks zelf; de beoordelaar negeert criteria die niet
   gevraagd waren en rekent geen schrift/toetsenbord aan.
 
+## Toevoeging (Niels, 2026-11-15): meerkeuzevragen om te oefenen
+
+- **Play-knop → "Meerkeuzevragen van AI"** in het startpaneel van een
+  training (met `ai_insight`; anders het PRO-pilletje en de upsell). De AI
+  maakt de vragen uit de kennistekst van de decks van de play-knop.
+- **Puur oefenen:** er wordt niets bewaard en geen score verandert
+  (vooralsnog). `POST /insight/quiz` is daarom stateless, zonder migratie;
+  doel `quiz_generate` (Haiku), onder de dagcap van `ai_insight`.
+- **Alles als chatbericht:** hetzelfde gesprek als de review- en de
+  inzichtsessie, maar zonder paneel onderaan. De keuzes (aantal vragen, de
+  antwoordopties A–D, nog een ronde) staan als aantikbare antwoorden in het
+  gesprek; toetsen 1–4/A–D en Enter werken ook. Scherm:
+  `lib/screens/ai/quiz_screen.dart`, route `/decks/quiz`.
+- Decks zonder kennistekst doen niet mee (melding in het gesprek); heeft geen
+  enkel deck er een, dan legt het gesprek dat uit en kan de bewerker de tekst
+  vanaf daar openen.
+
 ## Requirements (Niels, 2026-11-11)
 
 1. Vragen kunnen afhankelijk zijn van meerdere andere vragen (zinnen

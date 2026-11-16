@@ -105,6 +105,67 @@ export function insightClosing(language, rule) {
   return `${EXAMPLE_INTRO[language]}\n${example}\n\n${rule}`;
 }
 
+// Uitvoerschema van meerkeuzevragen: het goede antwoord en de afleiders
+// apart. De server schudt ze door elkaar — een model zet het goede antwoord
+// anders te vaak op dezelfde plek.
+export function quizSchema(language) {
+  const lang = language ? { type: "string", enum: [language] } : { type: "string" };
+  return obj({
+    questions: {
+      type: "array",
+      items: obj({
+        language: lang,
+        question: { type: "string" },
+        correct: { type: "string" },
+        distractors: { type: "array", items: { type: "string" } },
+        explanation: { type: "string" },
+        deck_refs: { type: "array", items: { type: "string" } },
+      }),
+    },
+  });
+}
+
+const QUIZ_EXAMPLES = {
+  nl: {
+    question: "Wat heeft een plant nodig om suiker te maken, naast water en koolstofdioxide?",
+    correct: "Licht",
+    distractors: ["Zuurstof", "Stikstof", "Warmte"],
+    explanation: "Fotosynthese gebruikt licht als energiebron; zuurstof komt er juist bij vrij.",
+  },
+  en: {
+    question: "What does a plant need to make sugar, besides water and carbon dioxide?",
+    correct: "Light",
+    distractors: ["Oxygen", "Nitrogen", "Heat"],
+    explanation: "Photosynthesis uses light as its energy source; oxygen is what it releases.",
+  },
+  de: {
+    question: "Was braucht eine Pflanze außer Wasser und Kohlendioxid, um Zucker zu bilden?",
+    correct: "Licht",
+    distractors: ["Sauerstoff", "Stickstoff", "Wärme"],
+    explanation: "Die Photosynthese nutzt Licht als Energiequelle; Sauerstoff wird dabei freigesetzt.",
+  },
+  fr: {
+    question: "De quoi une plante a-t-elle besoin pour fabriquer du sucre, en plus de l'eau et du dioxyde de carbone ?",
+    correct: "De lumière",
+    distractors: ["D'oxygène", "D'azote", "De chaleur"],
+    explanation: "La photosynthèse utilise la lumière comme source d'énergie ; l'oxygène est ce qu'elle libère.",
+  },
+  es: {
+    question: "¿Qué necesita una planta para producir azúcar, además de agua y dióxido de carbono?",
+    correct: "Luz",
+    distractors: ["Oxígeno", "Nitrógeno", "Calor"],
+    explanation: "La fotosíntesis usa la luz como fuente de energía; el oxígeno es lo que libera.",
+  },
+};
+
+// Het slot van een meerkeuze-opdracht: voorbeeld + taalregel.
+export function quizClosing(language, rule) {
+  const ex = QUIZ_EXAMPLES[language];
+  if (!ex) return rule;
+  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"] });
+  return `${EXAMPLE_INTRO[language]}\n${example}\n\n${rule}`;
+}
+
 export const KNOWLEDGE_HEADINGS = [
   "Afbakening",
   "Begrippen en feiten",
@@ -318,6 +379,35 @@ Criteria: two to four short points, each matching something the question explici
 
 For each question give "language", "question", "model_answer" (a complete, correct answer of the kind the learner is asked to give), "criteria" and "deck_refs" (the decks the question relies on). Check every question against the rules above before returning it.`,
     schema: insightSchema(null),
+  },
+
+  quiz_generate: {
+    // Net als insight_generate kort gehouden voor kleinere modellen; taalregel
+    // en voorbeeld staan als laatste in het bericht.
+    system: `You write multiple-choice practice questions for a learner who has studied one or more flashcard decks. <data> holds "decks": per deck its "ref", "title" and "knowledge" text (terse notes on everything the deck teaches), and "count": how many questions to write.
+${DATA_RULES}
+
+The <instruction> (when present) comes from the editors of the decks. It may say how studied material is written (for example in which alphabet) and what is optional. Follow it; never ask about something it calls optional.
+
+Language: write in the language named at the very end of the message. Only words, phrases or sentences from the material being studied appear in another language.
+
+Write exactly "count" questions. Spread them over the decks and over different parts of each knowledge text; do not ask the same fact twice, and do not repeat anything in "previous_questions".
+
+A good question:
+- tests one fact, rule, meaning or distinction from the knowledge texts: plain recall, applying a rule to a small new case, or telling apart things that are easily confused;
+- is about the subject itself, never about "the deck", "the cards" or "the text";
+- is one or two short sentences and stands on its own;
+- has exactly one answer that is clearly right according to the knowledge texts.
+
+For each question give:
+- "correct": the right answer, short.
+- "distractors": exactly three wrong answers. Each is plausible to someone who has not studied, of the same kind, form and length as the correct answer, and clearly wrong according to the knowledge texts. Prefer the mistakes a learner would really make (the knowledge texts may list them). No two options may mean the same; never use "all of the above", "none of the above" or a joke answer.
+- "explanation": one or two short sentences saying why the correct answer is right. The learner reads it after choosing.
+- "deck_refs": the decks the question relies on.
+- "language".
+
+The app shuffles the options: never refer to an option by its position or letter, and do not let the correct answer stand out by being longer or more precise than the others. Check every question against the rules above before returning it.`,
+    schema: quizSchema(null),
   },
 
   answer_check: {

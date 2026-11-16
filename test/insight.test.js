@@ -7,6 +7,7 @@ import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import {
   insightPlan, insightScore, parseConnections, connectionPlan, decksInConnection,
+  pickQuizDecks, shapeQuizQuestion,
 } from "../src/routes/insight.js";
 import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
 import {
@@ -566,5 +567,110 @@ describe("GET /insight/scores", () => {
     const progress = await pool.query(`SELECT 1 FROM user_card_progress WHERE user_id = $1`, [u.id]);
     assert.equal(progress.rowCount, 0);
     await cleanupUser(u.id);
+  });
+});
+
+describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
+  const quiz = (t, body) => request(app).post("/v2/insight/quiz").set(auth(t)).send(body);
+
+  test("entitlement ai_insight vereist; validatie", async () => {
+    const res = await quiz(freeToken, { deck_ids: [deckA.id] });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.entitlement, "ai_insight");
+
+    assert.equal((await quiz(token, { deck_ids: [] })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: ["x"] })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: [deckA.id], count: 11 })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: [deckA.id], previous_questions: "x" })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: [deckA.id], model: "onbekend" })).status, 400);
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("andermans deck bestaat niet; zonder enige kennistekst 409", async () => {
+    const foreign = await createDeck(stranger.id);
+    assert.equal((await quiz(token, { deck_ids: [foreign.id] })).status, 404);
+
+    const res = await quiz(token, { deck_ids: [bare.id] });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, "knowledge_missing");
+    assert.deepEqual(res.body.deck_ids, [bare.id]);
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("vragen uit de kennisteksten; decks zonder tekst doen niet mee; niets bewaard", async () => {
+    const before = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM insight_questions WHERE user_id = $1`, [user.id]);
+    const foreign = await createDeck(stranger.id);
+
+    const res = await quiz(token, {
+      deck_ids: [deckA.id, bare.id, deckB.id, foreign.id], count: 3,
+      previous_questions: ["Al gevraagd"],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.questions.length, 3);
+    assert.deepEqual(res.body.deck_ids, [deckA.id, deckB.id]);
+    assert.deepEqual(res.body.skipped_deck_ids, [bare.id]);
+
+    for (const [i, q] of res.body.questions.entries()) {
+      assert.equal(q.options.length, 4);
+      assert.equal(q.options[q.correct_index], `Goed antwoord ${i + 1}`);
+      assert.equal(q.explanation, `Uitleg ${i + 1}`);
+      assert.deepEqual(q.deck_ids, [deckA.id, deckB.id]);
+    }
+
+    const call = fakeCalls.at(-1);
+    assert.equal(call.purpose, "quiz_generate");
+    assert.equal(call.data.count, 3);
+    assert.deepEqual(call.data.decks.map((d) => d.knowledge), ["kennis A", "kennis B"]);
+    assert.deepEqual(call.data.previous_questions, ["Al gevraagd"]);
+
+    const after = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM insight_questions WHERE user_id = $1`, [user.id]);
+    assert.equal(after.rows[0].n, before.rows[0].n);
+    // Wel een verbruiksregel, onder de dagcap van ai_insight.
+    const usage = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM ai_usage WHERE user_id = $1 AND purpose = 'quiz_generate'`,
+      [user.id]);
+    assert.ok(usage.rows[0].n >= 1);
+  });
+
+  test("onbruikbare vragen vallen af; alleen onbruikbare geeft 502", async () => {
+    setFakeHandler(({ task }) => (task !== "quiz_generate" ? undefined : {
+      questions: [
+        { question: "Goed", correct: "ja", distractors: ["nee", "Ja", "misschien", "nee"], explanation: "x", deck_refs: ["d1", "d9"] },
+        { question: "Te weinig afleiders", correct: "a", distractors: ["a", "b"], explanation: "" },
+        { question: "", correct: "a", distractors: ["b", "c", "d"], explanation: "" },
+      ],
+    }));
+    const res = await quiz(token, { deck_ids: [deckA.id, deckB.id], count: 3 });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.questions.length, 1);
+    const [q] = res.body.questions;
+    // "Ja" is hetzelfde als het goede antwoord en de dubbele "nee" telt één keer.
+    assert.deepEqual([...q.options].sort(), ["ja", "misschien", "nee"]);
+    assert.equal(q.options[q.correct_index], "ja");
+    assert.deepEqual(q.deck_ids, [deckA.id]);
+
+    setFakeHandler(({ task }) => (task !== "quiz_generate" ? undefined : { questions: [{}] }));
+    const bad = await quiz(token, { deck_ids: [deckA.id] });
+    assert.equal(bad.status, 502);
+    assert.equal(bad.body.code, "ai_bad_output");
+  });
+
+  test("kiest hooguit het maximum aan decks, binnen het budget", () => {
+    const decks = Array.from({ length: 30 }, (_, i) => ({ id: i, content: "x".repeat(100) }));
+    assert.equal(pickQuizDecks(decks, { maxDecks: 10, budget: 1e6 }).length, 10);
+    assert.equal(pickQuizDecks(decks, { maxDecks: 10, budget: 350 }).length, 3);
+    // Eén te lange tekst doet toch mee: anders valt er niets te vragen.
+    assert.equal(pickQuizDecks([{ id: 1, content: "x".repeat(999) }], { budget: 10 }).length, 1);
+    // De volgorde van kiezen blijft staan.
+    const picked = pickQuizDecks(decks, { maxDecks: 5, budget: 1e6 }).map((d) => d.id);
+    assert.deepEqual(picked, [...picked].sort((a, b) => a - b));
+
+    const shaped = shapeQuizQuestion(
+      { question: " V ", correct: " goed ", distractors: ["a", "b", "c"], explanation: " u " });
+    assert.equal(shaped.question, "V");
+    assert.equal(shaped.options[shaped.correct_index], "goed");
+    assert.equal(shaped.explanation, "u");
   });
 });

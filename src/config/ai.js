@@ -28,6 +28,7 @@ export const PURPOSES = Object.freeze({
   INSIGHT_GRADE: "insight_grade",
   INSIGHT_CHAT: "insight_chat",  // doorpraten over een beoordeelde inzichtvraag
   INSIGHT_COMBINE: "insight_combine", // combinatietekst voor meerdere decks
+  QUIZ_GENERATE: "quiz_generate", // meerkeuzevragen om te oefenen, uit de kennistekst
   ANSWER_CHECK: "answer_check",  // getypt antwoord in een gewone reviewsessie
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
 });
@@ -53,6 +54,7 @@ const DEFAULT_MODELS = {
   // kennistekst het grotere model.
   [PURPOSES.INSIGHT_COMBINE]: BULK_MODEL,
   [PURPOSES.ANSWER_CHECK]: FAST_MODEL,
+  [PURPOSES.QUIZ_GENERATE]: FAST_MODEL,
 };
 
 export function aiProviderName() {
@@ -135,6 +137,15 @@ export const AI_LIMITS = Object.freeze({
   // Doorpraten over één vraag: per bericht, en hoeveel berichten meegaan.
   INSIGHT_CHAT_MESSAGE_MAX: 4_000,
   INSIGHT_CHAT_MAX_MESSAGES: 40,
+  // Meerkeuzevragen (oefenen). De client mag veel decks sturen (de play-knop
+  // zonder selectie = alles wat in beeld staat); per ronde kiest de server er
+  // hooguit QUIZ_MAX_DECKS, binnen een budget aan kennistekst.
+  QUIZ_MAX_REQUEST_DECKS: 500,
+  QUIZ_MAX_DECKS: 10,
+  QUIZ_KNOWLEDGE_BUDGET: 150_000,
+  QUIZ_MAX_QUESTIONS: 10,
+  QUIZ_HISTORY: 60,
+  QUIZ_HISTORY_ITEM_MAX: 1_000,
   // Antwoordcontrole in een reviewsessie: één kaart per call.
   ANSWER_CHECK_FIELD_MAX: 4_000,
   // Bewaarde instructies per gebruiker.

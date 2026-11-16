@@ -119,6 +119,16 @@ function defaultAnswer(task, data, instruction) {
           deck_refs: (data.decks || []).map((d) => d.ref),
         })),
       };
+    case "quiz_generate":
+      return {
+        questions: Array.from({ length: data.count || 1 }, (_, i) => ({
+          question: `Nep-meerkeuzevraag ${i + 1}`,
+          correct: `Goed antwoord ${i + 1}`,
+          distractors: [`Fout ${i + 1}a`, `Fout ${i + 1}b`, `Fout ${i + 1}c`],
+          explanation: `Uitleg ${i + 1}`,
+          deck_refs: (data.decks || []).map((d) => d.ref),
+        })),
+      };
     case "insight_grade":
       return {
         score: (data.answer || "").trim().length > 20 ? 80 : 30,

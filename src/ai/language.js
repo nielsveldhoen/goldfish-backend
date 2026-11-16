@@ -115,6 +115,13 @@ const RULES = {
     fr: "Rédige chaque question, chaque réponse modèle et chaque critère en français. Seuls les mots ou phrases de la matière étudiée peuvent être dans une autre langue, avec la traduction française à côté. Mets chaque champ \"language\" à \"fr\".",
     es: "Escribe cada pregunta, cada respuesta modelo y cada criterio en español. Solo las palabras o frases del material de estudio pueden estar en otro idioma, con la traducción al español al lado. Pon cada campo \"language\" en \"es\".",
   },
+  quiz: {
+    nl: "Schrijf elke vraag, elk antwoord, elke afleider en elke uitleg in het Nederlands. Alleen woorden of zinnen uit de lesstof zelf mogen in een andere taal staan. Zet in elk veld \"language\" de waarde \"nl\".",
+    en: "Write every question, answer, distractor and explanation in English. Only words or sentences from the study material itself may be in another language. Set every \"language\" field to \"en\".",
+    de: "Schreibe jede Frage, jede Antwort, jeden Distraktor und jede Erklärung auf Deutsch. Nur Wörter oder Sätze aus dem Lernstoff selbst dürfen in einer anderen Sprache stehen. Setze jedes Feld \"language\" auf \"de\".",
+    fr: "Rédige chaque question, chaque réponse, chaque distracteur et chaque explication en français. Seuls les mots ou phrases de la matière étudiée peuvent être dans une autre langue. Mets chaque champ \"language\" à \"fr\".",
+    es: "Escribe cada pregunta, cada respuesta, cada distractor y cada explicación en español. Solo las palabras o frases del material de estudio pueden estar en otro idioma. Pon cada campo \"language\" en \"es\".",
+  },
   feedback: {
     nl: "Schrijf de feedback in het Nederlands, gericht aan de leerling.",
     en: "Write the feedback in English, addressed to the learner.",

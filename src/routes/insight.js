@@ -13,6 +13,8 @@
 //   POST /insight/questions/:id/answer { answer }  → { score, feedback, … }
 //   POST /insight/questions/:id/chat { messages }  → { reply }
 //   GET  /insight/scores                           → per deck + totaal
+//   POST /insight/quiz { deck_ids, count }         → meerkeuzevragen om te
+//                                                     oefenen (niets bewaard)
 //
 // De rubric (modelantwoord + criteria) blijft op de server tot het antwoord
 // binnen is. De inzichtscore staat los van de SRS-scores en raakt ze niet.
@@ -28,6 +30,7 @@ import { invalidString } from "../utils/validate.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import {
   TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
+  quizClosing, quizSchema,
 } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
 import { completeInLanguage } from "../ai/inLanguage.js";
@@ -747,6 +750,182 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
     const reply = typeof json?.reply === "string" ? json.reply.trim().slice(0, 8000) : "";
     if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
     res.json({ reply });
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
+
+// ========================
+// MEERKEUZEVRAGEN (oefenen)
+// ========================
+// Meerkeuzevragen uit de kennisteksten, puur om te oefenen: er wordt niets
+// bewaard (behalve de verbruiksregel) en geen enkele score verandert. Daarom
+// gaat het goede antwoord gewoon mee naar de client, en stuurt die zelf mee
+// wat er deze ronde al gevraagd is (previous_questions).
+//
+// De play-knop zonder selectie betekent "alles wat in beeld staat": de client
+// mag dus veel decks sturen, ook zonder kennistekst. De server slaat die over
+// en kiest per ronde willekeurig uit de rest (pickQuizDecks), zodat een
+// volgende ronde over andere decks kan gaan.
+
+// Hooguit maxDecks decks, binnen het budget aan tekens kennistekst (het
+// eerste deck telt altijd mee, hoe lang ook). In de volgorde van kiezen.
+export function pickQuizDecks(decks, {
+  maxDecks = AI_LIMITS.QUIZ_MAX_DECKS,
+  budget = AI_LIMITS.QUIZ_KNOWLEDGE_BUDGET,
+  random = Math.random,
+} = {}) {
+  const shuffled = decks.map((d) => [random(), d]).sort((a, b) => a[0] - b[0]).map(([, d]) => d);
+  const picked = new Set();
+  let used = 0;
+  for (const d of shuffled) {
+    if (picked.size >= maxDecks) break;
+    const size = (d.content ?? "").length;
+    if (picked.size > 0 && used + size > budget) continue;
+    picked.add(d);
+    used += size;
+  }
+  return decks.filter((d) => picked.has(d));
+}
+
+// Eén vraag van het model naar wat de client krijgt: de opties geschud, met
+// de plek van het goede antwoord. null als er geen bruikbare vraag in zit
+// (geen vraag, geen goed antwoord, of minder dan twee echte afleiders).
+export function shapeQuizQuestion(q, random = Math.random) {
+  if (!q || typeof q !== "object") return null;
+  const text = (v) => (typeof v === "string" ? v.trim() : "");
+  const question = text(q.question);
+  const correct = text(q.correct);
+  if (!question || !correct) return null;
+
+  const seen = new Set([correct.toLowerCase()]);
+  const distractors = [];
+  for (const d of Array.isArray(q.distractors) ? q.distractors : []) {
+    const t = text(d);
+    if (!t || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    distractors.push(t);
+    if (distractors.length === 3) break;
+  }
+  if (distractors.length < 2) return null;
+
+  const options = [correct, ...distractors]
+    .map((o) => [random(), o]).sort((a, b) => a[0] - b[0]).map(([, o]) => o);
+  return {
+    question,
+    options,
+    correct_index: options.indexOf(correct),
+    explanation: text(q.explanation),
+  };
+}
+
+function quizText(json) {
+  return (Array.isArray(json?.questions) ? json.questions : [])
+    .map((q) => [q?.question, q?.explanation].join("\n"))
+    .join("\n");
+}
+
+router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
+  const { deck_ids, count, model, language, previous_questions } = req.body ?? {};
+
+  if (!Array.isArray(deck_ids) || deck_ids.length === 0
+      || deck_ids.some((id) => typeof id !== "string" || !UUID_RE.test(id))) {
+    return res.status(400).json({ error: "deck_ids must be a non-empty array of deck ids" });
+  }
+  const ids = [...new Set(deck_ids.map((id) => id.toLowerCase()))];
+  if (ids.length > AI_LIMITS.QUIZ_MAX_REQUEST_DECKS) {
+    return res.status(400).json({ error: `Too many decks (max ${AI_LIMITS.QUIZ_MAX_REQUEST_DECKS})` });
+  }
+  if (model !== undefined && model !== null && !isModelChoice(model)) {
+    return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+  }
+  const n = count ?? 5;
+  if (!Number.isInteger(n) || n < 1 || n > AI_LIMITS.QUIZ_MAX_QUESTIONS) {
+    return res.status(400).json({
+      error: `count must be an integer between 1 and ${AI_LIMITS.QUIZ_MAX_QUESTIONS}`,
+    });
+  }
+  const previous = previous_questions ?? [];
+  if (!Array.isArray(previous) || previous.length > AI_LIMITS.QUIZ_HISTORY
+      || previous.some((q) => typeof q !== "string" || q.length > AI_LIMITS.QUIZ_HISTORY_ITEM_MAX)) {
+    return res.status(400).json({
+      error: `previous_questions must be an array of at most ${AI_LIMITS.QUIZ_HISTORY} strings`,
+    });
+  }
+
+  try {
+    // Alleen wat ik kan lezen; een deck dat (inmiddels) weg is doet gewoon
+    // niet mee. Niets leesbaars: 404.
+    const { rows } = await pool.query(
+      `SELECT d.id, d.title, k.content,
+              COALESCE(k.insight_instructions, '') AS insight_instructions,
+              d.language,
+              COALESCE(
+                k.based_on_cards_at IS NULL
+                OR (SELECT MAX(c.updated_at) FROM cards c WHERE c.deck_id = d.id) > k.based_on_cards_at,
+                false) AS stale
+       FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, ord)
+       JOIN decks d ON d.id = t.id
+       LEFT JOIN deck_knowledge k ON k.deck_id = d.id
+       WHERE d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}
+       ORDER BY t.ord`,
+      [ids, req.user.id]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: "Deck not found" });
+
+    const ready = rows.filter((d) => (d.content ?? "").trim() !== "");
+    const skipped = rows.filter((d) => !ready.includes(d)).map((d) => d.id);
+    if (ready.length === 0) {
+      return res.status(409).json({
+        error: "Knowledge text missing", code: "knowledge_missing", deck_ids: skipped,
+      });
+    }
+
+    await assertWithinCap(req.user.id, PURPOSES.QUIZ_GENERATE);
+
+    const decks = pickQuizDecks(ready);
+    const refs = new Map(decks.map((d, i) => [`d${i + 1}`, d.id]));
+    const lang = sessionLanguage(decks, language);
+
+    const { json } = await completeInLanguage({
+      purpose: PURPOSES.QUIZ_GENERATE,
+      system: TASKS.quiz_generate.system,
+      input: buildInput("quiz_generate", {
+        count: n,
+        decks: decks.map((d, i) => ({ ref: `d${i + 1}`, title: d.title, knowledge: d.content })),
+        previous_questions: previous,
+      }, insightInstructions(decks, ""), quizClosing(lang, languageRule("quiz", lang))),
+      schema: quizSchema(lang),
+      userId: req.user.id,
+      model: model ?? null,
+    }, lang, quizText);
+
+    const questions = [];
+    for (const q of Array.isArray(json?.questions) ? json.questions : []) {
+      const shaped = shapeQuizQuestion(q);
+      if (!shaped) continue;
+      // Onbekende verwijzingen vallen weg; zonder verwijzing telt de vraag
+      // voor alle decks van deze ronde.
+      const leans = [...new Set(
+        (Array.isArray(q.deck_refs) ? q.deck_refs : []).map((r) => refs.get(r)).filter(Boolean)
+      )];
+      questions.push({ ...shaped, deck_ids: leans.length > 0 ? leans : decks.map((d) => d.id) });
+      if (questions.length === n) break;
+    }
+    if (questions.length === 0) {
+      return res.status(502).json({ error: "AI returned no questions", code: "ai_bad_output" });
+    }
+
+    res.json({
+      questions,
+      language: lang,
+      // Waar deze ronde uit geput is, wat geen kennistekst heeft, en welke
+      // teksten achterlopen op hun kaarten (een waarschuwing, geen blokkade).
+      deck_ids: decks.map((d) => d.id),
+      skipped_deck_ids: skipped,
+      stale_deck_ids: decks.filter((d) => d.stale).map((d) => d.id),
+    });
   } catch (err) {
     sendAiError(res, err);
   }
