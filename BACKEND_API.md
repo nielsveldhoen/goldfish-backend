@@ -2009,11 +2009,13 @@ Doorpraten met de AI over een **beantwoorde** vraag (anders `409` `not_answered`
 ### POST `/insight/quiz` 💰
 Meerkeuzevragen uit de kennisteksten, puur om te oefenen. **Er wordt niets bewaard** (alleen de verbruiksregel) en geen enkele score verandert; daarom gaat het goede antwoord gewoon mee.
 
-`{ "deck_ids": ["uuid"], "count?": 5, "previous_questions?": ["…"], "model?": "…", "language?": "nl" }` → `200`:
+`{ "deck_ids": ["uuid"], "count?": 5, "kinds?": ["single", "multiple", "match"], "previous_questions?": ["…"], "model?": "…", "language?": "nl" }` → `200`:
 ```json
 {
   "questions": [
-    { "question": "…", "options": ["…", "…", "…", "…"], "correct_index": 2, "explanation": "…", "deck_ids": ["uuid"] }
+    { "kind": "single", "question": "…", "options": ["…", "…", "…", "…"], "correct_index": 2, "correct_indices": [2], "explanation": "…", "deck_ids": ["uuid"] },
+    { "kind": "multiple", "question": "…", "options": ["…", "…", "…", "…", "…"], "correct_indices": [0, 3], "explanation": "…", "deck_ids": ["uuid"] },
+    { "kind": "match", "question": "…", "left": ["…", "…", "…"], "right": ["…", "…", "…"], "matches": [2, 0, 1], "explanation": "…", "deck_ids": ["uuid"] }
   ],
   "language": "nl",
   "deck_ids": ["uuid"],
@@ -2021,7 +2023,7 @@ Meerkeuzevragen uit de kennisteksten, puur om te oefenen. **Er wordt niets bewaa
   "stale_deck_ids": []
 }
 ```
-`count` 1–10. `deck_ids` tot 500 (de play-knop zonder selectie = alles wat in beeld staat): decks die de gebruiker niet kan lezen vallen weg (niets leesbaars: `404`), decks zonder kennistekst komen in `skipped_deck_ids` (geen enkel deck met tekst: `409` `knowledge_missing` met `deck_ids`). Uit de rest kiest de server per aanroep willekeurig hooguit 10 decks binnen 150.000 tekens kennistekst (`deck_ids` in het antwoord): een volgende ronde kan dus over andere decks gaan. Een combinatietekst is niet nodig. `previous_questions` (max 60, elk max 1.000 tekens) is wat de client deze sessie al vroeg; het model herhaalt die niet. Het model levert het goede antwoord en drie afleiders apart; de server schudt ze (`options`, met `correct_index`) en laat vragen met minder dan twee echte afleiders weg (niets over: `502` `ai_bad_output`). De `insight_instructions` van de decks gaan mee; taal zoals bij `/insight/sessions` (decktaal, anders `language`), met één herkansing en anders `502` `ai_wrong_language`. Doel `quiz_generate` (standaard het snelle model, eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`). Entitlement `ai_insight`.
+`count` 1–10. `deck_ids` tot 500 (de play-knop zonder selectie = alles wat in beeld staat): decks die de gebruiker niet kan lezen vallen weg (niets leesbaars: `404`), decks zonder kennistekst komen in `skipped_deck_ids` (geen enkel deck met tekst: `409` `knowledge_missing` met `deck_ids`). Uit de rest kiest de server per aanroep willekeurig hooguit 10 decks binnen 150.000 tekens kennistekst (`deck_ids` in het antwoord): een volgende ronde kan dus over andere decks gaan. Een combinatietekst is niet nodig. `previous_questions` (max 60, elk max 1.000 tekens) is wat de client deze sessie al vroeg; het model herhaalt die niet. `kinds` (standaard `["single"]`, voor oudere apps) zegt welke soorten de client kan tonen: `single` (één goed antwoord: het goede antwoord en drie afleiders), `multiple` (2–3 goede antwoorden en 1–3 afleiders, hooguit 5 opties; de leerling kiest ze allemaal) en `match` (3–5 paren verbinden: `left` in volgorde, `right` geschud, `matches[i]` = plek in `right` die bij `left[i]` hoort). Het model levert goede antwoorden en afleiders apart; de server schudt ze (`options`, met `correct_indices`, en bij `single` ook `correct_index`), maakt van een `multiple` met één goed antwoord een `single`, en laat onbruikbare vragen weg (een `single` met minder dan twee echte afleiders, een `match` met minder dan drie paren, een soort die niet gevraagd is) (niets over: `502` `ai_bad_output`). De `insight_instructions` van de decks gaan mee; taal zoals bij `/insight/sessions` (decktaal, anders `language`), met één herkansing en anders `502` `ai_wrong_language`. Doel `quiz_generate` (standaard het snelle model, eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`). Entitlement `ai_insight`.
 
 ### GET `/insight/scores`
 ```json

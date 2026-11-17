@@ -583,6 +583,8 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
     assert.equal((await quiz(token, { deck_ids: [deckA.id], count: 11 })).status, 400);
     assert.equal((await quiz(token, { deck_ids: [deckA.id], previous_questions: "x" })).status, 400);
     assert.equal((await quiz(token, { deck_ids: [deckA.id], model: "onbekend" })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: [deckA.id], kinds: [] })).status, 400);
+    assert.equal((await quiz(token, { deck_ids: [deckA.id], kinds: ["essay"] })).status, 400);
     assert.equal(fakeCalls.length, 0);
   });
 
@@ -623,6 +625,8 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
     assert.equal(call.data.count, 3);
     assert.deepEqual(call.data.decks.map((d) => d.knowledge), ["kennis A", "kennis B"]);
     assert.deepEqual(call.data.previous_questions, ["Al gevraagd"]);
+    // Zonder "kinds" alleen de oude soort: een oudere app kent geen andere.
+    assert.deepEqual(call.data.kinds, ["single"]);
 
     const after = await pool.query(
       `SELECT COUNT(*)::int AS n FROM insight_questions WHERE user_id = $1`, [user.id]);
@@ -657,6 +661,41 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
     assert.equal(bad.body.code, "ai_bad_output");
   });
 
+  test("meer goede antwoorden en verbinden, alleen als de client ze vraagt", async () => {
+    setFakeHandler(({ task }) => (task !== "quiz_generate" ? undefined : {
+      questions: [
+        { kind: "multiple", question: "Welke?", correct: ["a", "b", "A"], distractors: ["c", "d", "e"], pairs: [], explanation: "x" },
+        { kind: "match", question: "Verbind", correct: [], distractors: [], explanation: "y",
+          pairs: [{ left: "hond", right: "dog" }, { left: "kat", right: "cat" }, { left: "Hond", right: "x" },
+            { left: "paard", right: "horse" }, { left: "koe", right: "Cat" }] },
+        { kind: "single", question: "Een", correct: ["ja"], distractors: ["nee", "soms"], pairs: [], explanation: "" },
+      ],
+    }));
+    const all = await quiz(token, { deck_ids: [deckA.id], count: 3, kinds: ["single", "multiple", "match"] });
+    assert.equal(all.status, 200);
+    assert.deepEqual(fakeCalls.at(-1).data.kinds, ["single", "multiple", "match"]);
+    const [multi, match, single] = all.body.questions;
+
+    assert.equal(multi.kind, "multiple");
+    // "A" is dubbel; met twee goede blijft er plek voor drie afleiders.
+    assert.equal(multi.options.length, 5);
+    assert.deepEqual(multi.correct_indices.map((i) => multi.options[i]).sort(), ["a", "b"]);
+    assert.equal(multi.correct_index, undefined);
+
+    assert.equal(match.kind, "match");
+    // Dubbele links/rechts vallen weg (zonder op hoofdletters te letten).
+    assert.deepEqual(match.left, ["hond", "kat", "paard"]);
+    assert.deepEqual(match.left.map((_, i) => match.right[match.matches[i]]), ["dog", "cat", "horse"]);
+
+    assert.equal(single.kind, "single");
+    assert.deepEqual(single.correct_indices, [single.correct_index]);
+
+    // Alleen "single" gevraagd: de andere soorten vallen weg.
+    const old = await quiz(token, { deck_ids: [deckA.id], count: 3 });
+    assert.equal(old.status, 200);
+    assert.deepEqual(old.body.questions.map((q) => q.question), ["Een"]);
+  });
+
   test("kiest hooguit het maximum aan decks, binnen het budget", () => {
     const decks = Array.from({ length: 30 }, (_, i) => ({ id: i, content: "x".repeat(100) }));
     assert.equal(pickQuizDecks(decks, { maxDecks: 10, budget: 1e6 }).length, 10);
@@ -672,5 +711,13 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
     assert.equal(shaped.question, "V");
     assert.equal(shaped.options[shaped.correct_index], "goed");
     assert.equal(shaped.explanation, "u");
+
+    // Een "multiple" met één goed antwoord is gewoon een "single".
+    const one = shapeQuizQuestion(
+      { kind: "multiple", question: "V", correct: ["a"], distractors: ["b", "c", "d"] });
+    assert.equal(one.kind, "single");
+    // Verbinden met minder dan drie paren is geen vraag.
+    assert.equal(shapeQuizQuestion(
+      { kind: "match", question: "V", pairs: [{ left: "a", right: "b" }, { left: "c", right: "d" }] }), null);
   });
 });

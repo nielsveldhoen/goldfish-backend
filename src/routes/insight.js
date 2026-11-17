@@ -30,7 +30,7 @@ import { invalidString } from "../utils/validate.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import {
   TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
-  quizClosing, quizSchema,
+  quizClosing, quizSchema, QUIZ_KINDS,
 } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
 import { completeInLanguage } from "../ai/inLanguage.js";
@@ -789,35 +789,75 @@ export function pickQuizDecks(decks, {
   return decks.filter((d) => picked.has(d));
 }
 
-// Eén vraag van het model naar wat de client krijgt: de opties geschud, met
-// de plek van het goede antwoord. null als er geen bruikbare vraag in zit
-// (geen vraag, geen goed antwoord, of minder dan twee echte afleiders).
-export function shapeQuizQuestion(q, random = Math.random) {
+function shuffled(items, random) {
+  return items.map((o) => [random(), o]).sort((a, b) => a[0] - b[0]).map(([, o]) => o);
+}
+
+// Tekst uit een veld van het model, of een lijst daarvan, ontdubbeld (zonder
+// op hoofdletters te letten) tegen wat [seen] al heeft.
+function uniqueTexts(raw, seen, max) {
+  const out = [];
+  for (const v of Array.isArray(raw) ? raw : [raw]) {
+    const t = typeof v === "string" ? v.trim() : "";
+    if (!t || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    out.push(t);
+    if (out.length === max) break;
+  }
+  return out;
+}
+
+// Eén vraag van het model naar wat de client krijgt. null als er geen
+// bruikbare vraag in zit, of als de soort niet in [kinds] staat.
+//  - single:   opties geschud, met de plek van het goede antwoord
+//              (correct_index, en ook als correct_indices);
+//  - multiple: opties geschud, met de plekken van alle goede (correct_indices);
+//  - match:    links in volgorde, rechts geschud; matches[i] is de plek
+//              rechts die bij links[i] hoort.
+// Een "multiple" met maar één bruikbaar goed antwoord wordt een "single".
+export function shapeQuizQuestion(q, { random = Math.random, kinds = QUIZ_KINDS } = {}) {
   if (!q || typeof q !== "object") return null;
   const text = (v) => (typeof v === "string" ? v.trim() : "");
   const question = text(q.question);
-  const correct = text(q.correct);
-  if (!question || !correct) return null;
+  if (!question) return null;
+  const explanation = text(q.explanation);
+  let kind = QUIZ_KINDS.includes(q.kind) ? q.kind : "single";
 
-  const seen = new Set([correct.toLowerCase()]);
-  const distractors = [];
-  for (const d of Array.isArray(q.distractors) ? q.distractors : []) {
-    const t = text(d);
-    if (!t || seen.has(t.toLowerCase())) continue;
-    seen.add(t.toLowerCase());
-    distractors.push(t);
-    if (distractors.length === 3) break;
+  if (kind === "match") {
+    if (!kinds.includes("match")) return null;
+    const seenLeft = new Set();
+    const seenRight = new Set();
+    const pairs = [];
+    for (const p of Array.isArray(q.pairs) ? q.pairs : []) {
+      const l = text(p?.left);
+      const r = text(p?.right);
+      if (!l || !r || seenLeft.has(l.toLowerCase()) || seenRight.has(r.toLowerCase())) continue;
+      seenLeft.add(l.toLowerCase());
+      seenRight.add(r.toLowerCase());
+      pairs.push([l, r]);
+      if (pairs.length === 5) break;
+    }
+    if (pairs.length < 3) return null;
+    const left = pairs.map(([l]) => l);
+    const right = shuffled(pairs.map(([, r]) => r), random);
+    return { kind, question, left, right, matches: pairs.map(([, r]) => right.indexOf(r)), explanation };
   }
-  if (distractors.length < 2) return null;
 
-  const options = [correct, ...distractors]
-    .map((o) => [random(), o]).sort((a, b) => a[0] - b[0]).map(([, o]) => o);
-  return {
-    question,
-    options,
-    correct_index: options.indexOf(correct),
-    explanation: text(q.explanation),
-  };
+  const seen = new Set();
+  let correct = uniqueTexts(q.correct, seen, kind === "multiple" ? 3 : 1);
+  if (correct.length === 0) return null;
+  if (kind === "multiple" && correct.length < 2) kind = "single";
+  if (!kinds.includes(kind)) return null;
+
+  const max = kind === "single" ? 3 : 5 - correct.length;
+  const distractors = uniqueTexts(q.distractors, seen, max);
+  if (distractors.length < (kind === "single" ? 2 : 1)) return null;
+
+  const options = shuffled([...correct, ...distractors], random);
+  const indices = correct.map((c) => options.indexOf(c)).sort((a, b) => a - b);
+  return kind === "single"
+    ? { kind, question, options, correct_index: indices[0], correct_indices: indices, explanation }
+    : { kind, question, options, correct_indices: indices, explanation };
 }
 
 function quizText(json) {
@@ -827,7 +867,7 @@ function quizText(json) {
 }
 
 router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
-  const { deck_ids, count, model, language, previous_questions } = req.body ?? {};
+  const { deck_ids, count, model, language, previous_questions, kinds } = req.body ?? {};
 
   if (!Array.isArray(deck_ids) || deck_ids.length === 0
       || deck_ids.some((id) => typeof id !== "string" || !UUID_RE.test(id))) {
@@ -845,6 +885,13 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
     return res.status(400).json({
       error: `count must be an integer between 1 and ${AI_LIMITS.QUIZ_MAX_QUESTIONS}`,
     });
+  }
+  // Welke soorten vragen de client kan tonen. Zonder: alleen "single" — een
+  // oudere app kent de andere niet.
+  const allowedKinds = kinds ?? ["single"];
+  if (!Array.isArray(allowedKinds) || allowedKinds.length === 0
+      || allowedKinds.some((k) => !QUIZ_KINDS.includes(k))) {
+    return res.status(400).json({ error: `kinds must be a non-empty array of ${QUIZ_KINDS.join(", ")}` });
   }
   const previous = previous_questions ?? [];
   if (!Array.isArray(previous) || previous.length > AI_LIMITS.QUIZ_HISTORY
@@ -893,6 +940,7 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
       system: TASKS.quiz_generate.system,
       input: buildInput("quiz_generate", {
         count: n,
+        kinds: [...new Set(allowedKinds)],
         decks: decks.map((d, i) => ({ ref: `d${i + 1}`, title: d.title, knowledge: d.content })),
         previous_questions: previous,
       }, insightInstructions(decks, ""), quizClosing(lang, languageRule("quiz", lang))),
@@ -903,7 +951,7 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
 
     const questions = [];
     for (const q of Array.isArray(json?.questions) ? json.questions : []) {
-      const shaped = shapeQuizQuestion(q);
+      const shaped = shapeQuizQuestion(q, { kinds: allowedKinds });
       if (!shaped) continue;
       // Onbekende verwijzingen vallen weg; zonder verwijzing telt de vraag
       // voor alle decks van deze ronde.

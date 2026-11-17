@@ -83,6 +83,10 @@ EDIT_RIGHTS_PLAN.md (`canEditDeckSql`) en frontend/ARCHITECTURE.md
   antwoordopties A–D, nog een ronde) staan als aantikbare antwoorden in het
   gesprek; toetsen 1–4/A–D en Enter werken ook. Scherm:
   `lib/screens/ai/quiz_screen.dart`, route `/decks/quiz`.
+- **Soorten (Niels, 2026-11-17):** naast één goed antwoord ook vragen met
+  meer goede antwoorden (alles aanvinken, dan "Controleren") en verbinden
+  (rechterkaartjes naar het vak naast hun linkerpartner slepen, of tikken).
+  De client vraagt ze aan met `kinds`; zonder blijft het één goed antwoord.
 - Decks zonder kennistekst doen niet mee (melding in het gesprek); heeft geen
   enkel deck er een, dan legt het gesprek dat uit en kan de bewerker de tekst
   vanaf daar openen.

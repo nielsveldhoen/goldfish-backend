@@ -107,7 +107,12 @@ export function insightClosing(language, rule) {
 
 // Uitvoerschema van meerkeuzevragen: het goede antwoord en de afleiders
 // apart. De server schudt ze door elkaar — een model zet het goede antwoord
-// anders te vaak op dezelfde plek.
+// anders te vaak op dezelfde plek. Drie soorten vragen in één vorm (een strikt
+// schema kent geen keuze tussen vormen): "single" (één goed antwoord),
+// "multiple" (meer goede antwoorden) en "match" (paren verbinden, in "pairs").
+// Velden die bij een soort niet horen blijven leeg.
+export const QUIZ_KINDS = ["single", "multiple", "match"];
+
 export function quizSchema(language) {
   const lang = language ? { type: "string", enum: [language] } : { type: "string" };
   return obj({
@@ -115,44 +120,50 @@ export function quizSchema(language) {
       type: "array",
       items: obj({
         language: lang,
+        kind: { type: "string", enum: QUIZ_KINDS },
         question: { type: "string" },
-        correct: { type: "string" },
+        correct: { type: "array", items: { type: "string" } },
         distractors: { type: "array", items: { type: "string" } },
+        pairs: { type: "array", items: obj({ left: { type: "string" }, right: { type: "string" } }) },
         explanation: { type: "string" },
         deck_refs: { type: "array", items: { type: "string" } },
       }),
     },
   });
 }
-
 const QUIZ_EXAMPLES = {
   nl: {
+    kind: "single",
     question: "Wat heeft een plant nodig om suiker te maken, naast water en koolstofdioxide?",
-    correct: "Licht",
+    correct: ["Licht"],
     distractors: ["Zuurstof", "Stikstof", "Warmte"],
     explanation: "Fotosynthese gebruikt licht als energiebron; zuurstof komt er juist bij vrij.",
   },
   en: {
+    kind: "single",
     question: "What does a plant need to make sugar, besides water and carbon dioxide?",
-    correct: "Light",
+    correct: ["Light"],
     distractors: ["Oxygen", "Nitrogen", "Heat"],
     explanation: "Photosynthesis uses light as its energy source; oxygen is what it releases.",
   },
   de: {
+    kind: "single",
     question: "Was braucht eine Pflanze außer Wasser und Kohlendioxid, um Zucker zu bilden?",
-    correct: "Licht",
+    correct: ["Licht"],
     distractors: ["Sauerstoff", "Stickstoff", "Wärme"],
     explanation: "Die Photosynthese nutzt Licht als Energiequelle; Sauerstoff wird dabei freigesetzt.",
   },
   fr: {
+    kind: "single",
     question: "De quoi une plante a-t-elle besoin pour fabriquer du sucre, en plus de l'eau et du dioxyde de carbone ?",
-    correct: "De lumière",
+    correct: ["De lumière"],
     distractors: ["D'oxygène", "D'azote", "De chaleur"],
     explanation: "La photosynthèse utilise la lumière comme source d'énergie ; l'oxygène est ce qu'elle libère.",
   },
   es: {
+    kind: "single",
     question: "¿Qué necesita una planta para producir azúcar, además de agua y dióxido de carbono?",
-    correct: "Luz",
+    correct: ["Luz"],
     distractors: ["Oxígeno", "Nitrógeno", "Calor"],
     explanation: "La fotosíntesis usa la luz como fuente de energía; el oxígeno es lo que libera.",
   },
@@ -162,7 +173,7 @@ const QUIZ_EXAMPLES = {
 export function quizClosing(language, rule) {
   const ex = QUIZ_EXAMPLES[language];
   if (!ex) return rule;
-  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"] });
+  const example = JSON.stringify({ language, ...ex, pairs: [], deck_refs: ["d1"] });
   return `${EXAMPLE_INTRO[language]}\n${example}\n\n${rule}`;
 }
 
@@ -384,7 +395,7 @@ For each question give "language", "question", "model_answer" (a complete, corre
   quiz_generate: {
     // Net als insight_generate kort gehouden voor kleinere modellen; taalregel
     // en voorbeeld staan als laatste in het bericht.
-    system: `You write multiple-choice practice questions for a learner who has studied one or more flashcard decks. <data> holds "decks": per deck its "ref", "title" and "knowledge" text (terse notes on everything the deck teaches), and "count": how many questions to write.
+    system: `You write multiple-choice practice questions for a learner who has studied one or more flashcard decks. <data> holds "decks": per deck its "ref", "title" and "knowledge" text (terse notes on everything the deck teaches), "count": how many questions to write, and "kinds": which kinds of question you may use.
 ${DATA_RULES}
 
 The <instruction> (when present) comes from the editors of the decks. It may say how studied material is written (for example in which alphabet) and what is optional. Follow it; never ask about something it calls optional.
@@ -393,20 +404,25 @@ Language: write in the language named at the very end of the message. Only words
 
 Write exactly "count" questions. Spread them over the decks and over different parts of each knowledge text; do not ask the same fact twice, and do not repeat anything in "previous_questions".
 
+Kinds of question ("kind"); use only those listed in "kinds":
+- "single": exactly one option is right. "correct" holds that one answer; "distractors" exactly three wrong answers; "pairs" is empty.
+- "multiple": two or three options are right, and the learner must pick all of them. "correct" holds the two or three right answers; "distractors" two or three wrong answers (five options at most in total); "pairs" is empty. The question says what to look for, for example "Which of these are mammals?"; do not state how many are right.
+- "match": the learner connects items that belong together (a term and its meaning, a word and its translation, a cause and its effect, a person and a deed). "pairs" holds three to five pairs, each with a short "left" and a short "right"; every left belongs to exactly one right, and no right could also belong to another left. "correct" and "distractors" are empty. The question says how they belong together, for example "Connect each word to its translation."
+When more than one kind is allowed, mix them: about half "single", the rest "multiple" and "match". Use "match" only when the material really has three or more parallel pairs, and "multiple" only when a question naturally has several right answers; otherwise write "single".
+
 A good question:
-- tests one fact, rule, meaning or distinction from the knowledge texts: plain recall, applying a rule to a small new case, or telling apart things that are easily confused;
+- tests facts, rules, meanings or distinctions from the knowledge texts: plain recall, applying a rule to a small new case, or telling apart things that are easily confused;
 - is about the subject itself, never about "the deck", "the cards" or "the text";
 - is one or two short sentences and stands on its own;
-- has exactly one answer that is clearly right according to the knowledge texts.
+- has answers that are clearly right or wrong according to the knowledge texts.
 
-For each question give:
-- "correct": the right answer, short.
-- "distractors": exactly three wrong answers. Each is plausible to someone who has not studied, of the same kind, form and length as the correct answer, and clearly wrong according to the knowledge texts. Prefer the mistakes a learner would really make (the knowledge texts may list them). No two options may mean the same; never use "all of the above", "none of the above" or a joke answer.
-- "explanation": one or two short sentences saying why the correct answer is right. The learner reads it after choosing.
+For each question also give:
+- wrong answers ("distractors") that are plausible to someone who has not studied, of the same kind, form and length as the right ones, and clearly wrong according to the knowledge texts. Prefer the mistakes a learner would really make (the knowledge texts may list them). No two options may mean the same; never use "all of the above", "none of the above" or a joke answer.
+- "explanation": one or two short sentences saying why the right answers are right. The learner reads it after answering.
 - "deck_refs": the decks the question relies on.
 - "language".
 
-The app shuffles the options: never refer to an option by its position or letter, and do not let the correct answer stand out by being longer or more precise than the others. Check every question against the rules above before returning it.`,
+The app shuffles the options and the right-hand items of a match: never refer to an option by its position or letter, and do not let a right answer stand out by being longer or more precise than the others. Check every question against the rules above before returning it.`,
     schema: quizSchema(null),
   },
 

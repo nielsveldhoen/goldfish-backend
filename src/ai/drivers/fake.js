@@ -122,9 +122,11 @@ function defaultAnswer(task, data, instruction) {
     case "quiz_generate":
       return {
         questions: Array.from({ length: data.count || 1 }, (_, i) => ({
+          kind: "single",
           question: `Nep-meerkeuzevraag ${i + 1}`,
-          correct: `Goed antwoord ${i + 1}`,
+          correct: [`Goed antwoord ${i + 1}`],
           distractors: [`Fout ${i + 1}a`, `Fout ${i + 1}b`, `Fout ${i + 1}c`],
+          pairs: [],
           explanation: `Uitleg ${i + 1}`,
           deck_refs: (data.decks || []).map((d) => d.ref),
         })),
