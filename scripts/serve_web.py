@@ -20,6 +20,13 @@ maar de landingspagina hoort niet bij de testomgeving. Wie
 goldfish.home.veldhoen.me opent, komt dus altijd meteen in de app. De site
 zelf lokaal bekijken doe je met test-site-local.sh.
 
+Todo-knop (alleen de derde vorm, dus alleen de testrun van dev.sh): in index.html
+komt het script van de todo-knop (~/projects/thuis, AFSPRAKEN §4), waarmee Niels
+bugs en wensen in de agenda-lijst Programmeren > Goldfish zet. Alleen als Caddy
+de Tailscale-login meestuurt (optie `identiteit` voor goldfish in apps.conf) en die
+in TODO_KNOP_LOGINS staat. De build zelf blijft onaangeroerd; productie (nginx)
+krijgt de knop dus nooit.
+
 De tweede is de indeling van productie, met dezelfde regels als
 nginx/goldfish-site.conf: SPA-fallback onder /app/, 301 van de oude app-paden,
 `$uri.html` en een echte 404 voor de site. Zo gedraagt de testrun zich als
@@ -43,6 +50,14 @@ SITE_REDIRECTS = {"/vs-anki": "/#anki", "/vs-anki.html": "/#anki"}
 # Wat deploy-web.sh niet meeneemt, hoort hier ook niet zichtbaar te zijn.
 SITE_HIDDEN = re.compile(
     r"(^|/)(README\.md|\.git|\.gitignore)(/|$)|\.docx$|/Screenshot_[^/]*$", re.I)
+
+
+# Todo-knop: het script komt rechtstreeks uit ~/projects/thuis (geen kopie hier).
+TODO_KNOP_JS = os.environ.get("TODO_KNOP_JS") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
+    "thuis", "homeapp", "homeapp", "static", "todo-knop.js")
+TODO_KNOP_LOGINS = set(os.environ.get("TODO_KNOP_LOGINS", "nielsveldhoen@github").split(","))
+TODO_KNOP_TAG = b'<script src="/_home/todo-knop.js" data-app="goldfish" defer></script>\n'
 
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
@@ -76,7 +91,13 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         site hier ooit wél wilt zien.
         """
         path = self.path.split("?", 1)[0]
+        if path == "/_home/todo-knop.js":
+            return self._send_todo_knop()
         if path.startswith("/app/"):
+            if self._todo_knop_ok():
+                index = self._send_index_met_knop(self.path[len("/app"):])
+                if index:
+                    return index
             return self._send_app(self.path[len("/app"):])
         if OLD_APP_ROUTES.match(self.path):
             return self._redirect("/app" + self.path, 302)
@@ -100,6 +121,33 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         if not exists:
             self.path = "/index.html"
         return super().send_head()
+
+    def _todo_knop_ok(self):
+        return (self.headers.get("Tailscale-User-Login") in TODO_KNOP_LOGINS
+                and os.path.isfile(TODO_KNOP_JS))
+
+    def _send_body(self, status, ctype, body):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return BytesIO(body if self.command != "HEAD" else b"")
+
+    def _send_todo_knop(self):
+        if not self._todo_knop_ok():
+            return self._send_body(404, "text/plain; charset=utf-8", b"Not found")
+        return self._send_body(200, "text/javascript; charset=utf-8", open(TODO_KNOP_JS, "rb").read())
+
+    def _send_index_met_knop(self, path):
+        """index.html van de app met de todo-knop erin, als dit pad op index.html
+        uitkomt (zelfde regel als _send_app: een bestaand bestand gaat voor). Anders None."""
+        self.directory = self.app_dir
+        fs = self.translate_path(path)
+        if os.path.isfile(fs) and os.path.basename(fs) != "index.html":
+            return None
+        html = open(os.path.join(self.app_dir, "index.html"), "rb").read()
+        html = html.replace(b"</head>", TODO_KNOP_TAG + b"</head>", 1)
+        return self._send_body(200, "text/html; charset=utf-8", html)
 
     def _send_site(self, path):
         """`try_files $uri $uri.html $uri/ =404`, met 404.html als foutpagina."""
