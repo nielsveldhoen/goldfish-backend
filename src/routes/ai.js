@@ -2,9 +2,16 @@
 //
 //   GET  /ai/usage?since=                       verbruik + dagcap (iedereen)
 //   POST /ai/jobs                               start een job → 202 { job }
+//        (generate mag een foto meekrijgen: image { media_type, data };
+//         die wordt nergens opgeslagen, zie ai/jobImages.js)
 //   GET  /ai/jobs?deck_id=                      recente jobs van een deck
 //   GET  /ai/jobs/:id                           status + tellers
 //   GET  /ai/jobs/:id/proposals                 de voorstellen
+//   POST /ai/jobs/:id/refine { prompt, model?, rejected_card_ids? }
+//        bijsturen na edit/generate/blocks → 202 { job }: een nieuwe job op
+//        dezelfde kaarten, met de vorige voorstellen als context; die worden
+//        vervangen als hij klaar is. rejected_card_ids (alleen blocks): kaarten
+//        waarvan je de voorgestelde plek wegklikte
 //   POST /ai/jobs/:id/accept-all { keep_scores }
 //   POST /ai/jobs/:id/reject-all
 //   POST /ai/proposals/:id/accept { keep_scores, payload? }
@@ -29,9 +36,10 @@ import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
 import { invalidString, invalidBoolean } from "../utils/validate.js";
 import { AiError } from "../utils/aiProvider.js";
 import { capStatus, usageSummary, assertWithinCap } from "../utils/aiUsage.js";
-import { JOB_COLUMNS, enqueueJob, fetchJob } from "../ai/jobs.js";
+import { JOB_COLUMNS, enqueueJob, fetchJob, setRefineParent } from "../ai/jobs.js";
 import { acceptProposal, rejectProposal, ProposalError } from "../ai/proposals.js";
 import { normalizeLanguage } from "../ai/language.js";
+import { parseImage, putJobImages } from "../ai/jobImages.js";
 
 const router = express.Router();
 
@@ -40,9 +48,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // Gelijktijdig actieve jobs (queued + running) per gebruiker.
 const MAX_ACTIVE_JOBS_PER_USER = 2;
 
-const KINDS = ["edit", "generate", "split", "merge", "dependencies", "knowledge"];
+const KINDS = ["edit", "generate", "split", "merge", "dependencies", "knowledge", "blocks"];
 // Soorten die op een selectie kaarten werken.
-const NEEDS_CARDS = new Set(["edit", "split", "merge", "dependencies"]);
+const NEEDS_CARDS = new Set(["edit", "split", "merge", "dependencies", "blocks"]);
 // Soorten die niet zonder opdracht kunnen.
 const NEEDS_PROMPT = new Set(["edit", "generate"]);
 
@@ -141,17 +149,67 @@ router.get("/usage", authMiddleware, async (req, res) => {
 });
 
 
+// Maakt de job-rij aan, met hooguit MAX_ACTIVE_JOBS_PER_USER jobs tegelijk
+// per gebruiker: de wachtrij is gedeeld (JOB_CONCURRENCY voor de hele
+// server), dus zonder deze grens kan één account iedereen laten wachten.
+// Telling en insert onder een advisory lock per gebruiker, zodat parallelle
+// requests niet allebei "nog ruimte" zien. Geeft het id, of null nadat er al
+// een 429 is gestuurd.
+async function insertJob(res, { userId, deckId, kind, prompt, ids, model, language }) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('ai_jobs:' || $1))`, [userId]);
+    const active = await client.query(
+      `SELECT COUNT(*)::int AS n FROM ai_jobs
+       WHERE user_id = $1 AND status IN ('queued', 'running')`,
+      [userId]
+    );
+    if (active.rows[0].n >= MAX_ACTIVE_JOBS_PER_USER) {
+      await client.query("ROLLBACK");
+      res.status(429).json({
+        error: "Too many AI jobs in progress",
+        code: "ai_jobs_busy",
+        max: MAX_ACTIVE_JOBS_PER_USER,
+      });
+      return null;
+    }
+    const { rows } = await client.query(
+      `INSERT INTO ai_jobs (user_id, deck_id, kind, prompt, card_ids, source_deck_id, model, language)
+       VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8) RETURNING id`,
+      [userId, deckId, kind, prompt, ids, null, model, language]
+    );
+    await client.query("COMMIT");
+    return rows[0].id;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Wat bijgestuurd kan worden: de soorten met een opdracht in gewone tekst.
+const REFINABLE = new Set(["edit", "generate", "blocks"]);
+
+// Teken waarmee een bijsturing in de opdracht van de nieuwe job staat. De
+// systeemprompt (prompts.js) legt het model uit wat het betekent.
+export const REFINE_MARK = "↳ ";
+
+
 // ========================
 // JOB STARTEN
 // ========================
 router.post(
   "/jobs",
   authMiddleware,
+  // De body pas hier: een foto maakt hem groot (zie app.js).
+  express.json({ limit: "8mb" }),
   requireAi,
   requireEntitlement(ENTITLEMENTS.AI_AUTHORING),
   aiLimiter,
   async (req, res) => {
-    const { deck_id, kind, prompt, card_ids, source_deck_id, model, language, rebuild } = req.body ?? {};
+    const { deck_id, kind, prompt, card_ids, source_deck_id, model, language, rebuild, image: rawImage } = req.body ?? {};
 
     if (typeof deck_id !== "string" || !UUID_RE.test(deck_id)) {
       return res.status(404).json({ error: "Deck not found" });
@@ -160,11 +218,23 @@ router.post(
       return res.status(400).json({ error: `kind must be one of: ${KINDS.join(", ")}` });
     }
 
+    // Een foto kan alleen bij nieuwe kaarten maken; dan is de foto zelf de
+    // opdracht en mag de tekst leeg blijven.
+    const parsed = parseImage(rawImage);
+    if (parsed.error) {
+      return res.status(400).json({ error: parsed.error, ...(parsed.code ? { code: parsed.code } : {}) });
+    }
+    const image = parsed.image;
+    if (image && kind !== "generate") {
+      return res.status(400).json({ error: "image is only supported for kind generate" });
+    }
+    const promptNeeded = NEEDS_PROMPT.has(kind) && !image;
+
     const promptError = invalidString(prompt, "prompt", AI_LIMITS.PROMPT_MAX, {
-      required: NEEDS_PROMPT.has(kind),
+      required: promptNeeded,
     });
     if (promptError) return res.status(400).json({ error: promptError });
-    if (NEEDS_PROMPT.has(kind) && prompt.trim() === "") {
+    if (promptNeeded && prompt.trim() === "") {
       return res.status(400).json({ error: "prompt is required" });
     }
 
@@ -232,38 +302,19 @@ router.post(
       // deze grens kan één account iedereen laten wachten. Telling en insert
       // onder een advisory lock per gebruiker, zodat parallelle requests niet
       // allebei "nog ruimte" zien.
-      const client = await pool.connect();
-      let jobId;
-      try {
-        await client.query("BEGIN");
-        await client.query(`SELECT pg_advisory_xact_lock(hashtext('ai_jobs:' || $1))`, [req.user.id]);
-        const active = await client.query(
-          `SELECT COUNT(*)::int AS n FROM ai_jobs
-           WHERE user_id = $1 AND status IN ('queued', 'running')`,
-          [req.user.id]
-        );
-        if (active.rows[0].n >= MAX_ACTIVE_JOBS_PER_USER) {
-          await client.query("ROLLBACK");
-          return res.status(429).json({
-            error: "Too many AI jobs in progress",
-            code: "ai_jobs_busy",
-            max: MAX_ACTIVE_JOBS_PER_USER,
-          });
-        }
-        const { rows } = await client.query(
-          `INSERT INTO ai_jobs (user_id, deck_id, kind, prompt, card_ids, source_deck_id, model, language)
-           VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8) RETURNING id`,
-          // language: de taal van de app, alleen als terugval (zie language.js).
-          [req.user.id, deck_id, kind, prompt ?? "", ids, null, model ?? null, normalizeLanguage(language)]
-        );
-        await client.query("COMMIT");
-        jobId = rows[0].id;
-      } catch (err) {
-        await client.query("ROLLBACK").catch(() => {});
-        throw err;
-      } finally {
-        client.release();
-      }
+      const jobId = await insertJob(res, {
+        userId: req.user.id,
+        deckId: deck_id,
+        kind,
+        prompt: prompt ?? "",
+        ids,
+        model: model ?? null,
+        // De taal van de app; alleen gebruikt als het deck geen taal heeft.
+        language: normalizeLanguage(language),
+      });
+      if (!jobId) return;
+      // Alleen in het geheugen, tot de job klaar is (zie ai/jobImages.js).
+      if (image) putJobImages(jobId, [image]);
       const job = await fetchJob(jobId);
       enqueueJob(job.id);
       res.status(202).json({ job });
@@ -401,6 +452,109 @@ router.post("/proposals/:id/reject", authMiddleware, async (req, res) => {
   }
 });
 
+// Bijsturen: na een edit of generate nog een opdracht geven om de voorstellen
+// te verfijnen ("korter", "laat de lidwoorden staan"). Er komt een nieuwe job
+// op dezelfde kaarten; het model krijgt zijn vorige voorstellen mee en de
+// opdracht groeit met de bijsturing. De open voorstellen van de oude job
+// worden afgewezen zodra de nieuwe klaar is (niet eerder: mislukt hij, dan
+// heb je ze nog).
+router.post(
+  "/jobs/:id/refine",
+  authMiddleware,
+  requireAi,
+  requireEntitlement(ENTITLEMENTS.AI_AUTHORING),
+  aiLimiter,
+  async (req, res) => {
+    const { prompt, model, rejected_card_ids: rejected } = req.body ?? {};
+    if (rejected !== undefined && (!Array.isArray(rejected)
+        || rejected.length > AI_LIMITS.MAX_JOB_CARDS
+        || rejected.some((id) => typeof id !== "string" || !UUID_RE.test(id)))) {
+      return res.status(400).json({ error: "rejected_card_ids must be an array of card ids" });
+    }
+    const promptError = invalidString(prompt, "prompt", AI_LIMITS.PROMPT_MAX, { required: true });
+    if (promptError) return res.status(400).json({ error: promptError });
+    if (prompt.trim() === "") return res.status(400).json({ error: "prompt is required" });
+    if (model !== undefined && model !== null && !isModelChoice(model)) {
+      return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+    }
+
+    try {
+      const parent = await loadJob(req, res);
+      if (!parent) return;
+      if (!REFINABLE.has(parent.kind)) {
+        return res.status(400).json({ error: "Only edit, generate and blocks jobs can be refined", code: "not_refinable" });
+      }
+      if (parent.status !== "done") {
+        return res.status(409).json({ error: "Job is not done yet", code: "job_not_done" });
+      }
+
+      // De kaarten: die van de vorige job, behalve wat je al accepteerde (die
+      // kaart is inmiddels veranderd en hoort bij een nieuwe opdracht) en wat
+      // er niet meer is.
+      let ids = [];
+      if (parent.kind === "edit") {
+        const { rows } = await pool.query(
+          `SELECT c.id FROM ai_jobs j
+           CROSS JOIN LATERAL unnest(j.card_ids) WITH ORDINALITY AS t(id, ord)
+           JOIN cards c ON c.id = t.id AND c.deck_id = j.deck_id AND c.deleted_at IS NULL
+           WHERE j.id = $1
+             AND NOT EXISTS (
+               SELECT 1 FROM ai_proposals p
+               WHERE p.job_id = j.id AND p.status = 'accepted' AND c.id = ANY(p.source_card_ids))
+           ORDER BY t.ord`,
+          [parent.id]
+        );
+        ids = rows.map((r) => r.id);
+        if (ids.length === 0) {
+          return res.status(409).json({ error: "Nothing left to refine", code: "nothing_to_refine" });
+        }
+      } else if (parent.kind === "blocks") {
+        // Een blokindeling is één voorstel: bijsturen kan zolang dat nog
+        // openstaat. Weer op dezelfde kaarten, zoals ze nu zijn.
+        const { rows } = await pool.query(
+          `SELECT c.id FROM ai_jobs j
+           CROSS JOIN LATERAL unnest(j.card_ids) WITH ORDINALITY AS t(id, ord)
+           JOIN cards c ON c.id = t.id AND c.deck_id = j.deck_id AND c.deleted_at IS NULL
+           WHERE j.id = $1
+             AND EXISTS (SELECT 1 FROM ai_proposals p WHERE p.job_id = j.id AND p.status = 'pending')
+           ORDER BY t.ord`,
+          [parent.id]
+        );
+        ids = rows.map((r) => r.id);
+        if (ids.length === 0) {
+          return res.status(409).json({ error: "Nothing left to refine", code: "nothing_to_refine" });
+        }
+      }
+
+      await assertWithinCap(req.user.id, PURPOSES.EDIT);
+
+      const lang = await pool.query(`SELECT language FROM ai_jobs WHERE id = $1`, [parent.id]);
+      const fullPrompt = [parent.prompt.trim(), `${REFINE_MARK}${prompt.trim()}`]
+        .filter((p) => p !== "")
+        .join("\n\n")
+        .slice(0, AI_LIMITS.PROMPT_MAX);
+      const jobId = await insertJob(res, {
+        userId: req.user.id,
+        deckId: parent.deck_id,
+        kind: parent.kind,
+        prompt: fullPrompt,
+        ids,
+        model: model ?? parent.model ?? null,
+        language: lang.rows[0]?.language ?? null,
+      });
+      if (!jobId) return;
+      setRefineParent(jobId, parent.id, {
+        rejectedCardIds: parent.kind === "blocks" ? (rejected ?? []).map((id) => id.toLowerCase()) : [],
+      });
+      const job = await fetchJob(jobId);
+      enqueueJob(job.id);
+      res.status(202).json({ job });
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  }
+);
+
 // Alles in één keer. Elk voorstel in zijn eigen transactie: één verouderd
 // voorstel houdt de rest niet tegen.
 router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
@@ -424,6 +578,7 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
     let stale = 0;
     let failed = 0;
     let knowledgeUpdated = false;
+    let deckBlocks = null;
 
     for (const row of pending.rows) {
       try {
@@ -432,6 +587,7 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
         for (const c of r.cards) cards.set(c.id, c);
         for (const id of r.deleted_card_ids) deletedIds.add(id);
         knowledgeUpdated ||= r.knowledge_updated;
+        if (r.deck_blocks) deckBlocks = r.deck_blocks;
       } catch (err) {
         if (err instanceof ProposalError && err.code === "proposal_stale") stale++;
         else if (err instanceof ProposalError && err.code === "proposal_not_pending") continue;
@@ -451,6 +607,7 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
       cards: [...cards.values()],
       deleted_card_ids: [...deletedIds],
       knowledge_updated: knowledgeUpdated,
+      ...(deckBlocks ? { deck_blocks: deckBlocks } : {}),
       job: await fetchJob(job.id),
     });
   } catch (err) {

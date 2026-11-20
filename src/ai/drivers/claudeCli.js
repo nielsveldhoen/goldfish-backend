@@ -45,10 +45,47 @@ function run(args, stdin) {
   });
 }
 
-export async function complete({ model, system, input, schema }) {
+// Met een foto gaat de vraag als stream-json (één user-bericht met een
+// image-blok) via stdin; de CLI eist dan ook stream-json als uitvoer, en het
+// resultaat staat in het laatste bericht van type "result". Met
+// --no-session-persistence komt de foto niet in een sessiebestand.
+function stdinMessage(input, images) {
+  return JSON.stringify({
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        ...images.map((img) => ({
+          type: "image",
+          source: { type: "base64", media_type: img.mediaType, data: img.data },
+        })),
+        { type: "text", text: input },
+      ],
+    },
+  }) + "\n";
+}
+
+function lastResult(out) {
+  let result = null;
+  for (const line of out.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const msg = JSON.parse(line);
+      if (msg?.type === "result") result = msg;
+    } catch {
+      // Geen JSON-regel: overslaan.
+    }
+  }
+  return result;
+}
+
+export async function complete({ model, system, input, schema, images = [] }) {
+  const withImages = images.length > 0;
   const args = [
     "-p",
-    "--output-format", "json",
+    ...(withImages
+      ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+      : ["--output-format", "json"]),
     "--model", model,
     "--tools", "",
     "--no-session-persistence",
@@ -58,13 +95,19 @@ export async function complete({ model, system, input, schema }) {
     "--json-schema", JSON.stringify(schema),
   ];
 
-  const { code, out, err } = await run(args, input);
+  const { code, out, err } = await run(args, withImages ? stdinMessage(input, images) : input);
 
   let data;
-  try {
-    data = JSON.parse(out);
-  } catch {
-    throw new Error(`claude-cli: onleesbare uitvoer (exit ${code}): ${(err || out).slice(0, 300)}`);
+  if (withImages) {
+    data = lastResult(out);
+    // Geen foutmelding met de uitvoer erin: daar kan de foto in staan.
+    if (!data) throw new Error(`claude-cli: geen resultaat (exit ${code}): ${err.slice(0, 300)}`);
+  } else {
+    try {
+      data = JSON.parse(out);
+    } catch {
+      throw new Error(`claude-cli: onleesbare uitvoer (exit ${code}): ${(err || out).slice(0, 300)}`);
+    }
   }
 
   if (data.is_error || data.subtype !== "success") {

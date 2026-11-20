@@ -7,12 +7,12 @@ import request from "supertest";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import {
-  tokenFor, createUser, createDeck, createCardWith, createAcceptedShare,
+  tokenFor, createUser, createDeck, createCardWith, createAcceptedShare, createBlock,
   cleanupUser, closePool,
 } from "./helpers.js";
 
 let owner, ownerToken, reader, readerToken, stranger, strangerToken;
-let words, sentences, hond, kat, zin, otherDeckCard, strangerCard;
+let block, words, sentences, hond, kat, zin, otherDeckCard, strangerCard;
 
 const put = (token, id, dependsOn) =>
   request(app).put(`/v2/cards/${id}/dependencies`)
@@ -30,9 +30,11 @@ before(async () => {
   words = await createDeck(owner.id, "Woorden");
   sentences = await createDeck(owner.id, "Zinnen");
   // Afhankelijkheden blijven binnen één deck: woorden en zin delen het deck.
-  hond = await createCardWith(sentences.id, "hond", "dog");
-  kat = await createCardWith(sentences.id, "kat", "cat");
-  zin = await createCardWith(sentences.id, "de hond ziet de kat", "the dog sees the cat");
+  // Afhankelijkheden bestaan alleen binnen een blok (migratie 039).
+  block = await createBlock(sentences.id, "Zinnen");
+  hond = await createCardWith(sentences.id, "hond", "dog", { blockId: block });
+  kat = await createCardWith(sentences.id, "kat", "cat", { blockId: block });
+  zin = await createCardWith(sentences.id, "de hond ziet de kat", "the dog sees the cat", { blockId: block });
   otherDeckCard = await createCardWith(words.id, "muis", "mouse");
   await createAcceptedShare(sentences.id, owner.id, reader.id);
 
@@ -97,7 +99,7 @@ describe("PUT /cards/:id/dependencies", () => {
     assert.equal(res.body.code, "dependency_cycle");
 
     // Indirect: kat → muis, muis → zin (zin → kat bestaat al).
-    const muis = await createCardWith(sentences.id, "muis2", "mouse");
+    const muis = await createCardWith(sentences.id, "muis2", "mouse", { blockId: block });
     assert.equal((await put(ownerToken, kat.id, [muis.id])).status, 200);
     res = await put(ownerToken, muis.id, [zin.id]);
     assert.equal(res.body.code, "dependency_cycle");
@@ -106,8 +108,8 @@ describe("PUT /cards/:id/dependencies", () => {
   });
 
   test("twee kaarten kunnen niet van elkaar afhangen", async () => {
-    const a = await createCardWith(sentences.id, "a", "1");
-    const b = await createCardWith(sentences.id, "b", "2");
+    const a = await createCardWith(sentences.id, "a", "1", { blockId: block });
+    const b = await createCardWith(sentences.id, "b", "2", { blockId: block });
     assert.equal((await put(ownerToken, a.id, [b.id])).status, 200);
     const res = await put(ownerToken, b.id, [a.id]);
     assert.equal(res.status, 400);

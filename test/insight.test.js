@@ -398,13 +398,15 @@ describe("POST /insight/questions/:id/answer", () => {
     assert.equal(bad.status, 400);
     assert.equal(bad.body.code, "model_not_allowed");
 
-    const session = await start(token, { deck_ids: [deckB.id], count: 1, model: "claude-fable-5-2" });
+    // Sonnet/Opus/Fable zijn niet meer kiesbaar: alleen Haiku.
+    assert.equal((await start(token, { deck_ids: [deckB.id], count: 1, model: "claude-fable-5-2" })).status, 400);
+    const session = await start(token, { deck_ids: [deckB.id], count: 1, model: "claude-haiku-5-5" });
     assert.equal(session.status, 201);
-    assert.equal(fakeCalls.at(-1).model, "claude-fable-5-2");
+    assert.equal(fakeCalls.at(-1).model, "claude-haiku-5-5");
     const res = await answer(token, session.body.questions[0].id, "mijn antwoord");
     assert.equal(res.status, 200);
     assert.equal(fakeCalls.at(-1).purpose, "insight_grade");
-    assert.equal(fakeCalls.at(-1).model, "claude-fable-5-2");
+    assert.equal(fakeCalls.at(-1).model, "claude-haiku-5-5");
   });
 
   test("instructies van de decks en van de sessie gaan mee bij maken en beoordelen", async () => {
@@ -440,31 +442,47 @@ describe("POST /insight/questions/:id/answer", () => {
     assert.equal(long.status, 400);
   });
 
-  test("taal van het deck gaat voor de app-taal; verkeerde taal krijgt één herkansing", async () => {
+  test("één deck: decktaal; meerdere decks: app-taal; geen taalcontrole achteraf", async () => {
     const deck = await withKnowledge(user.id, "Taaldeck", "kennis T");
-    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deck.id]);
+    const other = await withKnowledge(user.id, "Ander taaldeck", "kennis U");
+    await pool.query(`UPDATE decks SET language = 'es' WHERE id = ANY($1::uuid[])`, [[deck.id, other.id]]);
 
+    // Eén deck: de decktaal, ook als de app Engels is en het model in een
+    // andere taal antwoordt (geen herkansing, geen fout).
     const english = {
       questions: [{
-        language: "nl",
+        language: "es",
         question: "Why is it that the plant does not grow when it is in the dark and what does this mean for the leaves?",
         model_answer: "x", criteria: ["it is about the light"], deck_refs: ["d1"],
       }],
     };
     let calls = 0;
-    setFakeHandler(({ task }) => (task === "insight_generate" && ++calls === 1 ? english : undefined));
-    const ok = await start(token, { deck_ids: [deck.id], count: 1, language: "en" });
-    assert.equal(ok.status, 201);
-    assert.equal(calls, 2);
-    assert.match(fakeCalls.at(-1).input, /niet in het Nederlands/);
-    assert.equal(ok.body.session.language, "nl");
-
-    // Blijft het Engels, dan een nette fout.
-    setFakeHandler(({ task }) => (task === "insight_generate" ? english : undefined));
-    const bad = await start(token, { deck_ids: [deck.id], count: 1, language: "en" });
-    assert.equal(bad.status, 502);
-    assert.equal(bad.body.code, "ai_wrong_language");
+    setFakeHandler(({ task }) => (task === "insight_generate" ? (++calls, english) : undefined));
+    const one = await start(token, { deck_ids: [deck.id], count: 1, language: "en" });
     setFakeHandler(null);
+    assert.equal(one.status, 201);
+    assert.equal(calls, 1);
+    assert.equal(one.body.session.language, "es");
+    assert.match(fakeCalls.at(-1).input, /en español/);
+
+    // Deck zonder taal: de app-taal.
+    await pool.query(`UPDATE decks SET language = NULL WHERE id = $1`, [deck.id]);
+    const bare = await start(token, { deck_ids: [deck.id], count: 1, language: "de" });
+    assert.equal(bare.body.session.language, "de");
+
+    // Meerdere decks: de app-taal, ook als de decks dezelfde taal hebben.
+    await pool.query(`UPDATE decks SET language = 'es' WHERE id = $1`, [deck.id]);
+    await editCombination(token, { deck_ids: [deck.id, other.id], content: "## Verbindingen\n-" });
+    const both = await start(token, { deck_ids: [deck.id, other.id], count: 1, language: "en" });
+    assert.equal(both.status, 201);
+    assert.equal(both.body.session.language, "en");
+    assert.match(fakeCalls.at(-1).input, /in English/);
+
+    // Oude sessie zonder taal: beoordelen volgt dezelfde regel (hier één deck).
+    const old = await start(token, { deck_ids: [deck.id], count: 1, language: "nl" });
+    await pool.query(`UPDATE insight_sessions SET language = NULL WHERE id = $1`, [old.body.session.id]);
+    await answer(token, old.body.questions[0].id, "mijn antwoord");
+    assert.match(fakeCalls.at(-1).input, /en español/);
   });
 
   test("andermans vraag bestaat niet; leeg antwoord 400", async () => {
@@ -694,6 +712,25 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
     const old = await quiz(token, { deck_ids: [deckA.id], count: 3 });
     assert.equal(old.status, 200);
     assert.deepEqual(old.body.questions.map((q) => q.question), ["Een"]);
+  });
+
+  test("quiz: één deck in de decktaal, meerdere in de app-taal; uitvoer niet gefilterd", async () => {
+    await pool.query(`UPDATE decks SET language = 'es' WHERE id = $1`, [deckA.id]);
+    const es = { kind: "single", question: "¿Qué significa la palabra 'mesa'?", correct: ["tafel"],
+      distractors: ["stoel", "kast", "bed"], pairs: [], explanation: "Mesa es un mueble con patas." };
+    setFakeHandler(({ task }) => (task !== "quiz_generate" ? undefined : { questions: [es] }));
+    const one = await quiz(token, { deck_ids: [deckA.id], count: 1, language: "en" });
+    assert.equal(one.status, 200);
+    assert.equal(one.body.language, "es");
+    assert.equal(one.body.questions.length, 1);
+    assert.equal(fakeCalls.filter((c) => c.purpose === "quiz_generate").length, 1);
+
+    const two = await quiz(token, { deck_ids: [deckA.id, deckB.id], count: 1, language: "en" });
+    setFakeHandler(null);
+    assert.equal(two.status, 200);
+    assert.equal(two.body.deck_ids.length, 2);
+    assert.equal(two.body.language, "en");
+    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deckA.id]);
   });
 
   test("kiest hooguit het maximum aan decks, binnen het budget", () => {

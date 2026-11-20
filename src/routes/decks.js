@@ -11,7 +11,11 @@ import {
   ownerJoinSql,
   shapeDeckRow,
   orphanDecks,
+  canEditDeckSql,
 } from "../utils/deckAccess.js";
+import { parseBlocks, removeCrossBlockEdges } from "../utils/deckBlocks.js";
+import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
+import { broadcastCardRows } from "./cards.js";
 
 import { QUOTA, quotaError, deckCount } from "../utils/quota.js";
 
@@ -28,17 +32,17 @@ function invalidDeckFields({ title, description, tags, is_public, inactive, core
     invalidBoolean(is_public, "is_public"),
     invalidBoolean(inactive, "inactive"),
     invalidBoolean(core_only, "core_only"),
-    invalidDeckLanguage(language),
+    invalidDeckLanguage(language, { required: titleRequired }),
   );
 }
 
-// De taal waarin het deck geleerd wordt (zie migratie 036). null mag: dan
-// geldt de taal van de app.
-function invalidDeckLanguage(language) {
-  if (language === undefined || language === null) return null;
+// De taal waarin het deck geleerd wordt (migraties 036 en 038): verplicht
+// bij een nieuw deck; bij bijwerken mag hij wegblijven, maar nooit leeg.
+function invalidDeckLanguage(language, { required }) {
+  if (language === undefined && !required) return null;
   return LANGUAGE_CODES.includes(language)
     ? null
-    : `language must be one of: ${LANGUAGE_CODES.join(", ")} or null`;
+    : `language must be one of: ${LANGUAGE_CODES.join(", ")}`;
 }
 
 // Maximale batchgrootte voor /bulk-delete.
@@ -133,7 +137,7 @@ router.post("/", authMiddleware, async (req, res) => {
         tags ?? [],
         inactive ?? false,
         core_only ?? false,
-        language ?? null,
+        language,
       ]
     );
 
@@ -235,6 +239,82 @@ router.put("/:id", authMiddleware, async (req, res) => {
     broadcastDeck(id, "deck_updated", updated)
       .catch((err) => console.error("[decks] broadcast failed:", err));
     res.json(shape(updated));
+
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
+
+
+// ========================
+// SET BLOCKS (vervangt de blokkenlijst)
+// ========================
+// AI_PLAN.md §1b. Blokken zijn inhoud, geen deckmetadata: wie de kaarten mag
+// bewerken (eigenaar of editor) mag ook de blokken indelen. Kaarten waarvan
+// het blok uit de lijst verdwijnt worden los (block_id NULL) en verliezen
+// hun afhankelijkheden: die bestaan alleen binnen een blok.
+router.put("/:id/blocks", authMiddleware, async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) {
+    return res.status(404).json({ error: "Deck not found" });
+  }
+
+  const parsed = parseBlocks(req.body?.blocks);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error, code: parsed.code });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const current = await client.query(
+      `SELECT d.id FROM decks d
+       WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL
+       FOR UPDATE OF d`,
+      [id, req.user.id]
+    );
+    if (current.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Deck not found" });
+    }
+
+    const bare = (await client.query(
+      `UPDATE decks SET blocks = $2::jsonb WHERE id = $1 RETURNING *`,
+      [id, JSON.stringify(parsed.blocks)]
+    )).rows[0];
+
+    const keep = parsed.blocks.map((b) => b.id);
+    const loosened = await client.query(
+      `UPDATE cards SET block_id = NULL
+       WHERE deck_id = $1 AND block_id IS NOT NULL
+         AND block_id <> ALL($2::uuid[])
+       RETURNING *`,
+      [id, keep]
+    );
+    // Los = geen afhankelijkheden meer (ook niet onderling).
+    const loosenedIds = loosened.rows.map((r) => r.id);
+    await lockDependencyGraph(client);
+    const changed = await removeCrossBlockEdges(client, loosenedIds);
+    const touched = await touchCards(client, [...new Set([...loosenedIds, ...changed])]);
+
+    const result = await client.query(
+      `SELECT d.*, ${deckShareColumnsSql("d", "$2")}
+       FROM decks d ${ownerJoinSql("d")}
+       WHERE d.id = $1`,
+      [id, req.user.id]
+    );
+
+    await client.query("COMMIT");
+
+    broadcastDeck(id, "deck_updated", bare)
+      .catch((err) => console.error("[decks] broadcast failed:", err));
+    broadcastCardRows("card_updated", touched);
+    res.json(shapeDeckRow(result.rows[0]));
 
   } catch (err) {
     await client.query("ROLLBACK");

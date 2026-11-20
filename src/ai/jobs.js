@@ -14,10 +14,36 @@ import { assertWithinCap } from "../utils/aiUsage.js";
 import { AI_LIMITS, PURPOSES } from "../config/ai.js";
 import { LIMITS } from "../utils/validate.js";
 import { TASKS, buildInput } from "./prompts.js";
-import { languageRule, resolveLanguage } from "./language.js";
+import { aiLanguage, languageRule } from "./language.js";
+import { randomUUID } from "node:crypto";
+import { MAX_BLOCKS_PER_DECK, MAX_BLOCK_NAME, hasCycle } from "../utils/deckBlocks.js";
+import { getJobImages, dropJobImages } from "./jobImages.js";
 
 const queue = [];
 let running = 0;
+
+// Bijsturen (routes/ai.js, POST /jobs/:id/refine): nieuwe job → de job die hij
+// verfijnt. Alleen in het geheugen, net als de foto's: een herstart breekt de
+// job toch af (failInterruptedJobs).
+// Waarde: { parentId, rejectedCardIds } — rejectedCardIds alleen bij blocks:
+// kaarten waarvan de gebruiker de voorgestelde plek wegklikte.
+const refineParents = new Map();
+
+export function setRefineParent(jobId, parentId, { rejectedCardIds = [] } = {}) {
+  refineParents.set(jobId, { parentId, rejectedCardIds });
+}
+
+// De voorstellen van de vorige ronde die nog meetellen: alles behalve wat
+// geaccepteerd is.
+async function previousProposals(parentId) {
+  if (!parentId) return [];
+  const { rows } = await pool.query(
+    `SELECT kind, source_card_ids, payload FROM ai_proposals
+     WHERE job_id = $1 AND status <> 'accepted' ORDER BY position, created_at`,
+    [parentId]
+  );
+  return rows;
+}
 // jobId → Promise; voor tests (waitForJob) en om dubbel starten te voorkomen.
 const inFlight = new Map();
 
@@ -96,7 +122,20 @@ async function runJob(jobId) {
 
   try {
     const ctx = await loadContext(job);
+    const refine = refineParents.get(jobId);
+    ctx.parentId = refine?.parentId ?? null;
+    ctx.rejectedCardIds = refine?.rejectedCardIds ?? [];
     await RUNNERS[job.kind](job, ctx);
+    // Bijgestuurd en gelukt: de open voorstellen van de vorige ronde zijn
+    // vervangen door deze.
+    if (ctx.parentId) {
+      await pool.query(
+        `UPDATE ai_proposals SET status = 'rejected', decided_by = $2, decided_at = NOW()
+         WHERE job_id = $1 AND status = 'pending'`,
+        [ctx.parentId, job.user_id]
+      );
+      await notify(ctx.parentId);
+    }
     await pool.query(
       `UPDATE ai_jobs j SET status = 'done', finished_at = NOW(),
          proposal_count = (SELECT COUNT(*) FROM ai_proposals p WHERE p.job_id = j.id)
@@ -114,13 +153,18 @@ async function runJob(jobId) {
        WHERE j.id = $1`,
       [jobId, code]
     );
+  } finally {
+    // Een foto bij de job is alleen voor deze ene run; weg, wat er ook
+    // gebeurde.
+    dropJobImages(jobId);
+    refineParents.delete(jobId);
   }
   await notify(jobId);
 }
 
 // ── Context ──────────────────────────────────────────────────────────────────
 
-const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.updated_at::text AS version`;
+const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.block_id, c.updated_at::text AS version`;
 
 async function loadContext(job) {
   const deck = await pool.query(
@@ -172,7 +216,7 @@ function deckData(ctx) {
   };
 }
 
-async function ask(job, purpose, task, data, instruction = job.prompt, closing = "") {
+async function ask(job, purpose, task, data, instruction = job.prompt, closing = "", images = []) {
   await assertWithinCap(job.user_id, purpose);
   const { json } = await complete({
     purpose,
@@ -182,6 +226,7 @@ async function ask(job, purpose, task, data, instruction = job.prompt, closing =
     userId: job.user_id,
     jobId: job.id,
     model: job.model,
+    images,
   });
   return json;
 }
@@ -230,11 +275,30 @@ async function setTotal(job, total) {
 // ── Runners per soort ────────────────────────────────────────────────────────
 
 async function runEdit(job, ctx) {
+  // Bijsturen: per kaart wat de vorige ronde voorstelde.
+  const previous = new Map();
+  for (const p of await previousProposals(ctx.parentId)) {
+    if (p.kind !== "update" && p.kind !== "delete") continue;
+    const id = p.source_card_ids[0];
+    previous.set(id, p.kind === "delete"
+      ? { action: "delete" }
+      : { action: "update", question: p.payload.question, answer: p.payload.answer });
+  }
   await setTotal(job, ctx.cards.length);
   let done = 0;
   for (const part of chunks(ctx.cards, AI_LIMITS.CHUNK_CARDS)) {
     const { items, byRef } = withRefs(part);
-    const out = await ask(job, PURPOSES.EDIT, "edit", { ...deckData(ctx), cards: items });
+    const cards = ctx.parentId
+      ? items.map((it) => ({
+          ...it,
+          previous_suggestion: previous.get(byRef.get(it.ref).id) ?? { action: "none" },
+        }))
+      : items;
+    const out = await ask(job, PURPOSES.EDIT, "edit", {
+      ...deckData(ctx),
+      cards,
+      ...(ctx.parentId ? { refining: true } : {}),
+    });
 
     const seen = new Set();
     for (const change of Array.isArray(out.changes) ? out.changes : []) {
@@ -269,13 +333,23 @@ async function runGenerate(job, ctx) {
      ORDER BY created_at DESC LIMIT 300`,
     [job.deck_id]
   );
-  // Taal: die waarin het deck geleerd wordt, anders die van de app.
-  // Bestaande kaarten blijven leidend (zie de regel).
-  const lang = resolveLanguage({ explicit: [ctx.deck.language], appLanguage: job.language });
+  // Taal: die waarin het deck geleerd wordt; heeft het deck er geen, die
+  // van de app bij het starten (ai_jobs.language). Bestaande kaarten blijven
+  // leidend (zie de regel).
+  const lang = aiLanguage([ctx.deck.language], job.language);
+  // Een foto bij de opdracht (alleen in het geheugen, zie jobImages.js).
+  const images = getJobImages(job.id);
+  // Bijsturen: de kaarten die de vorige ronde voorstelde en die nog niet
+  // geaccepteerd zijn.
+  const previous = (await previousProposals(ctx.parentId))
+    .filter((p) => p.kind === "create")
+    .map((p) => ({ question: p.payload.question, answer: p.payload.answer }));
   const out = await ask(job, PURPOSES.GENERATE, "generate", {
     ...deckData(ctx),
     existing_questions: existing.rows.map((r) => r.question),
-  }, job.prompt, languageRule("cards", lang));
+    ...(images.length > 0 ? { photo_attached: true } : {}),
+    ...(ctx.parentId ? { refining: true, previous_suggestions: previous } : {}),
+  }, job.prompt, languageRule("cards", lang), images);
   for (const card of Array.isArray(out.cards) ? out.cards : []) {
     if (!validCard(card)) continue;
     await addProposal(job, "create", [], { question: card.question, answer: card.answer });
@@ -335,7 +409,7 @@ async function runDependencies(job, ctx) {
   // Voorwaarden komen altijd uit hetzelfde deck (besluit 2026-11-14); een
   // oude job met een source_deck_id telt niet meer.
   const cand = await pool.query(
-    `SELECT c.id, c.deck_id, c.question, c.answer FROM cards c
+    `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id FROM cards c
      WHERE c.deck_id = $1 AND c.deleted_at IS NULL
      ORDER BY c.created_at LIMIT $2`,
     [job.deck_id, AI_LIMITS.MAX_DEPENDENCY_SOURCE_CARDS]
@@ -361,9 +435,13 @@ async function runDependencies(job, ctx) {
     for (const link of Array.isArray(out.links) ? out.links : []) {
       const card = byRef.get(link?.ref);
       if (!card || seen.has(card.id)) continue;
+      // Alleen binnen het eigen blok; een losse kaart krijgt er geen
+      // (besluit 2026-11-18).
+      if (card.block_id === null) continue;
       const deps = [...new Set(Array.isArray(link.depends_on) ? link.depends_on : [])]
         .map((r) => candidates.byRef.get(r))
-        .filter((d) => d && d.id !== card.id && !has.has(`${card.id}>${d.id}`));
+        .filter((d) => d && d.id !== card.id && d.block_id === card.block_id
+          && !has.has(`${card.id}>${d.id}`));
       if (deps.length === 0) continue;
       seen.add(card.id);
       await addProposal(job, "dependency", [card], {
@@ -375,6 +453,132 @@ async function runDependencies(job, ctx) {
     done += part.length;
     await progress(job, done, part.length - seen.size);
   }
+}
+
+// Een blokindeling voorstellen (AI_PLAN §1b). Eén call over alle gekozen
+// kaarten: een indeling vraagt om overzicht over het geheel. Levert één
+// voorstel 'blocks' op met de complete indeling; bestaande blokken die het
+// model aanhoudt behouden hun id. Kaarten die het model nergens plaatst
+// blijven waar ze staan.
+//
+// Het model ziet per bestaand blok een greep uit de kaarten die er al in
+// zitten (en niet meedoen): zo kan het nieuwe kaarten eerst bij een passend
+// bestaand blok zetten in plaats van er een nieuw blok voor te verzinnen.
+async function runBlocks(job, ctx) {
+  await setTotal(job, 1);
+  const deckRow = await pool.query(`SELECT blocks FROM decks WHERE id = $1`, [job.deck_id]);
+  const current = Array.isArray(deckRow.rows[0]?.blocks) ? deckRow.rows[0].blocks : [];
+  const refOfBlock = new Map(current.map((b, i) => [b.id, `b${i + 1}`]));
+  const blockOfRef = new Map(current.map((b, i) => [`b${i + 1}`, b]));
+
+  const examples = new Map();
+  if (current.length > 0) {
+    const { rows } = await pool.query(
+      `SELECT block_id, question, answer FROM (
+         SELECT c.block_id, c.question, c.answer,
+                ROW_NUMBER() OVER (PARTITION BY c.block_id ORDER BY c.created_at, c.id) AS n
+         FROM cards c
+         WHERE c.deck_id = $1 AND c.deleted_at IS NULL AND c.block_id IS NOT NULL
+           AND NOT (c.id = ANY($2::uuid[]))
+       ) t WHERE n <= $3`,
+      [job.deck_id, ctx.cards.map((c) => c.id), AI_LIMITS.BLOCK_EXAMPLE_CARDS]
+    );
+    for (const r of rows) {
+      if (!examples.has(r.block_id)) examples.set(r.block_id, []);
+      examples.get(r.block_id).push({ question: r.question, answer: r.answer });
+    }
+  }
+
+  const { items, byRef } = withRefs(ctx.cards);
+  const refOfCard = new Map([...byRef].map(([ref, c]) => [c.id, ref]));
+
+  // Bijsturen: de vorige indeling (in keys die dit model kent) en welke
+  // plaatsingen de gebruiker wegklikte.
+  let refining = {};
+  if (ctx.parentId) {
+    const prev = (await previousProposals(ctx.parentId)).find((p) => p.kind === "blocks");
+    const rejected = new Set(ctx.rejectedCardIds ?? []);
+    const prevBlocks = Array.isArray(prev?.payload?.blocks) ? prev.payload.blocks : [];
+    const keyOfPrev = new Map(prevBlocks.map((b, i) => [b.id, refOfBlock.get(b.id) ?? `p${i + 1}`]));
+    refining = {
+      refining: true,
+      previous_division: prevBlocks.map((b) => ({
+        key: keyOfPrev.get(b.id),
+        name: b.name,
+        depends_on: (b.depends_on ?? []).map((d) => keyOfPrev.get(d) ?? refOfBlock.get(d)).filter(Boolean),
+        cards: (b.card_ids ?? []).map((id) => refOfCard.get(id)).filter(Boolean),
+      })),
+      rejected_placements: [...rejected].map((id) => refOfCard.get(id)).filter(Boolean),
+    };
+  }
+
+  const out = await ask(job, PURPOSES.BLOCKS, "blocks", {
+    ...deckData(ctx),
+    blocks: current.map((b) => ({
+      ref: refOfBlock.get(b.id),
+      name: b.name,
+      depends_on: b.depends_on.map((d) => refOfBlock.get(d)).filter(Boolean),
+      example_cards: examples.get(b.id) ?? [],
+    })),
+    cards: items.map((it) => ({
+      ...it,
+      block: refOfBlock.get(byRef.get(it.ref).block_id) ?? null,
+    })),
+    ...refining,
+  });
+
+  // Sleutel → blok. Een bestaande ref houdt zijn id; al het andere wordt nieuw.
+  const raw = (Array.isArray(out.blocks) ? out.blocks : []).slice(0, MAX_BLOCKS_PER_DECK);
+  const keyToId = new Map();
+  const blocks = [];
+  const usedCards = new Set();
+  for (const b of raw) {
+    const key = typeof b?.key === "string" ? b.key : "";
+    const name = typeof b?.name === "string" ? b.name.trim().slice(0, MAX_BLOCK_NAME) : "";
+    if (!name || keyToId.has(key)) continue;
+    const existing = blockOfRef.get(key);
+    const id = existing && !blocks.some((x) => x.id === existing.id) ? existing.id : randomUUID();
+    if (key) keyToId.set(key, id);
+    const cards = [];
+    for (const ref of Array.isArray(b.cards) ? b.cards : []) {
+      const card = byRef.get(ref);
+      if (!card || usedCards.has(card.id)) continue;
+      usedCards.add(card.id);
+      cards.push(card);
+    }
+    blocks.push({ id, name, existing: !!existing, rawDeps: b.depends_on, cards });
+  }
+  // Voorwaarden vertalen. Rand voor rand toevoegen; een rand die een cirkel
+  // zou sluiten valt weg.
+  const finalDeps = new Map(blocks.map((b) => [b.id, []]));
+  const graph = () => blocks.map((b) => ({ id: b.id, depends_on: finalDeps.get(b.id) }));
+  for (const b of blocks) {
+    for (const k of Array.isArray(b.rawDeps) ? b.rawDeps : []) {
+      const d = keyToId.get(k);
+      const deps = finalDeps.get(b.id);
+      if (!d || d === b.id || deps.includes(d)) continue;
+      deps.push(d);
+      if (hasCycle(graph())) deps.pop();
+    }
+  }
+
+  const proposed = blocks
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      existing: b.existing,
+      depends_on: finalDeps.get(b.id) ?? [],
+      card_ids: b.cards.map((c) => c.id),
+      cards: b.cards.map(snapshot),
+    }));
+  if (proposed.length > 0) {
+    await addProposal(job, "blocks", [], {
+      blocks: proposed,
+      before: current.map((b) => ({ id: b.id, name: b.name, depends_on: b.depends_on })),
+      note: note(out.note),
+    });
+  }
+  await progress(job, 1, ctx.cards.length - usedCards.size);
 }
 
 async function runKnowledge(job, ctx) {
@@ -483,5 +687,6 @@ const RUNNERS = {
   split: runSplit,
   merge: runMerge,
   dependencies: runDependencies,
+  blocks: runBlocks,
   knowledge: runKnowledge,
 };

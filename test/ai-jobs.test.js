@@ -10,7 +10,7 @@ import { waitForJob } from "../src/ai/jobs.js";
 import { purgeTombstones } from "../src/jobs/purgeTombstones.js";
 import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
 import {
-  tokenFor, createUser, createDeck, createCardWith, createProgressWith,
+  tokenFor, createUser, createDeck, createCardWith, createBlock, createProgressWith,
   createAcceptedShare, grantProduct, liveProgress, cleanupUser, closePool,
 } from "./helpers.js";
 
@@ -350,11 +350,13 @@ describe("generate, accept-all en reject-all", () => {
 describe("dependencies: AI stelt afhankelijkheden voor", () => {
   test("alleen binnen het deck; accepteren vult aan, een eigen keuze vervangt", async () => {
     const d = await createDeck(owner.id, "Spaans");
-    const comer = await createCardWith(d.id, "comer", "eten");
-    const pan = await createCardWith(d.id, "pan", "brood");
-    const agua = await createCardWith(d.id, "agua", "water");
-    const zin = await createCardWith(d.id, "como pan", "ik eet brood");
-    const zin2 = await createCardWith(d.id, "comes pan", "jij eet brood");
+    // Afhankelijkheden bestaan alleen binnen een blok (migratie 039).
+    const blk = await createBlock(d.id, "Spaans");
+    const comer = await createCardWith(d.id, "comer", "eten", { blockId: blk });
+    const pan = await createCardWith(d.id, "pan", "brood", { blockId: blk });
+    const agua = await createCardWith(d.id, "agua", "water", { blockId: blk });
+    const zin = await createCardWith(d.id, "como pan", "ik eet brood", { blockId: blk });
+    const zin2 = await createCardWith(d.id, "comes pan", "jij eet brood", { blockId: blk });
     const elders = await createDeck(owner.id, "Woorden");
     const vreemd = await createCardWith(elders.id, "beber", "drinken");
 
@@ -451,7 +453,7 @@ describe("model kiezen", () => {
     // Zonder keuze: de standaard per doel, en model blijft null op de job.
     const plain = await runJob(ownerToken, { deck_id: d.id, kind: "edit", prompt: "p", card_ids: [c.id] });
     assert.equal(plain.job.model, null);
-    assert.equal(fakeCalls.at(-1).model, "claude-sonnet-5-5");
+    assert.equal(fakeCalls.at(-1).model, "claude-haiku-5-5");
   });
 });
 

@@ -12,7 +12,7 @@
 // Schaduwkosten: zet de prijs van het model in src/config/aiPricing.js.
 const TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 10 * 60 * 1000;
 
-export async function complete({ model, system, input, schema }) {
+export async function complete({ model, system, input, schema, images = [] }) {
   const base = (process.env.AI_BASE_URL || "").replace(/\/+$/, "");
   if (!base) throw new Error("openai-compatible: AI_BASE_URL ontbreekt");
 
@@ -26,7 +26,18 @@ export async function complete({ model, system, input, schema }) {
       model,
       messages: [
         { role: "system", content: system },
-        { role: "user", content: input },
+        {
+          role: "user",
+          content: images.length === 0
+            ? input
+            : [
+                ...images.map((img) => ({
+                  type: "image_url",
+                  image_url: { url: `data:${img.mediaType};base64,${img.data}` },
+                })),
+                { type: "text", text: input },
+              ],
+        },
       ],
       response_format: {
         type: "json_schema",

@@ -77,14 +77,16 @@ export async function removeEdgesOfCards(client, cardIds) {
   return touchCards(client, affected);
 }
 
-// Alleen de ids uit `ids` die levende kaarten zijn in hetzelfde deck als
-// `cardId`, in de volgorde van `ids`. Afhankelijkheden gaan nooit over decks
-// heen (besluit 2026-11-14; migratie 031 bewaakt het ook in de database).
+// Alleen de ids uit `ids` die levende kaarten zijn in hetzelfde deck én
+// hetzelfde blok als `cardId`, in de volgorde van `ids`. Een losse kaart
+// (geen blok) heeft geen afhankelijkheden. Besluiten 2026-11-14 (deck) en
+// 2026-11-18 (blok); de trigger uit 031/038/039 bewaakt het ook.
 export async function sameDeckCards(client, cardId, ids) {
   if (ids.length === 0) return [];
   const { rows } = await client.query(
     `SELECT c.id FROM cards c
      JOIN cards me ON me.id = $1 AND me.deck_id = c.deck_id
+                  AND me.block_id = c.block_id
      WHERE c.id = ANY($2::uuid[]) AND c.deleted_at IS NULL`,
     [cardId, ids]
   );

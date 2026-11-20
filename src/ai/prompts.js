@@ -111,6 +111,17 @@ export function insightClosing(language, rule) {
 // schema kent geen keuze tussen vormen): "single" (één goed antwoord),
 // "multiple" (meer goede antwoorden) en "match" (paren verbinden, in "pairs").
 // Velden die bij een soort niet horen blijven leeg.
+// Uitvoerschema van de antwoordcontrole. Met een taal staat "language" vast
+// (zie insightSchema): een model dat dat veld eerst invult, schrijft de
+// feedback daarna zelden in de taal van de kaart.
+export function answerCheckSchema(language) {
+  return obj({
+    language: language ? { type: "string", enum: [language] } : { type: "string" },
+    verdict: { type: "string", enum: ["correct", "wrong"] },
+    feedback: { type: "string" },
+  });
+}
+
 export const QUIZ_KINDS = ["single", "multiple", "match"];
 
 export function quizSchema(language) {
@@ -251,7 +262,9 @@ export const TASKS = {
     system: `You edit flashcards for a spaced-repetition app. Apply the user's instruction to the cards in <data>.
 ${DATA_RULES}
 
-Return a change only for cards that actually need one; leave every other card out. For a change use action "update" with the full new question and answer (repeat the part that stays the same). Use action "delete" only when the instruction asks to remove cards; question and answer are then empty strings. "note" is one short sentence saying what you changed and why.`,
+Return a change only for cards that actually need one; leave every other card out. For a change use action "update" with the full new question and answer (repeat the part that stays the same). Use action "delete" only when the instruction asks to remove cards; question and answer are then empty strings. "note" is one short sentence saying what you changed and why.
+
+When "refining" is true, this is a follow-up round: each card has "previous_suggestion", what you proposed last time ("none" = no change), and the instruction ends with one or more paragraphs starting with "↳": feedback the user gave after seeing those suggestions, the newest last. Apply the original instruction together with all feedback to the card as it is now (question/answer); start from your previous suggestion and change it as the feedback asks. Your answer replaces the previous round completely, so also return a change you would keep unchanged.`,
     schema: obj({
       changes: {
         type: "array",
@@ -270,7 +283,11 @@ Return a change only for cards that actually need one; leave every other card ou
     system: `You write new flashcards for a spaced-repetition app from the user's instruction (a description of what to make, or source text to turn into cards).
 ${DATA_RULES}
 
-One fact per card. Questions must be unambiguous on their own; answers short and exact. Do not repeat cards that already exist (see existing_questions). Match the language and style of the existing cards when there are any.`,
+One fact per card. Questions must be unambiguous on their own; answers short and exact. Do not repeat cards that already exist (see existing_questions). Match the language and style of the existing cards when there are any.
+
+When "photo_attached" is true, the user attached a photo (for example a textbook page, handwritten notes, a slide, a diagram or a sign). Make the cards from what the photo shows, following the instruction if there is one. Use only what is legible in the photo; never guess at text you cannot read. Questions must make sense without the photo: never refer to "the photo", "the picture" or "the image".
+
+When "refining" is true, this is a follow-up round: "previous_suggestions" are the cards you proposed last time, and the instruction ends with one or more paragraphs starting with "↳": feedback the user gave after seeing them, the newest last. Return a complete new set that follows the original instruction and all feedback; it replaces the previous suggestions, so also include the ones you would keep.`,
     schema: obj({ cards: { type: "array", items: card } }),
   },
 
@@ -322,6 +339,37 @@ For each card in "cards", list the refs from "candidates" it directly depends on
           depends_on: { type: "array", items: { type: "string" } },
         }),
       },
+    }),
+  },
+
+  blocks: {
+    system: `You divide a flashcard deck into blocks for a spaced-repetition app. A block is a group of cards that a learner masters as a whole before moving on, for example in geological time first the eons, then the eras, then the periods. A block can depend on other blocks: its new cards only appear once those blocks are known. Prefer a tree over one long chain when parts can be learned independently (e.g. all of one era down to its stages before the next era).
+${DATA_RULES}
+
+"blocks" in the data are the blocks the deck already has, with a "ref" (b1, b2 …) and "example_cards": cards already in that block that are not part of this division. "cards" are the cards to divide, each with the ref of its current block (null = none).
+
+Existing blocks come first. For every card, check whether it fits one of the existing blocks (judge by the block's name and example cards) and put it there; only create a new block for cards that fit none of them. Keep the existing blocks, their names and dependencies as they are unless the instruction asks otherwise, and do not move a card out of its current block without a clear reason. Existing blocks you do not mention, and the cards in them that are not in "cards", stay where they are.
+
+Return the complete division you propose:
+- every block gets a "key": the ref of an existing block when you keep it (you may rename it), or a new short key such as "n1" for a new block;
+- "name" is short (at most a few words), in the language of the deck;
+- "depends_on" lists the keys of blocks that must be known first: only direct prerequisites, never a loop;
+- "cards" lists the refs of the cards that belong in the block; each card in at most one block;
+- order the blocks the way a learner would take them.
+"note" is one or two short sentences explaining the division.
+
+When "refining" is true, this is a follow-up round: "previous_division" is what you proposed last time (block keys, names and card refs), "rejected_placements" are cards whose proposed place the user rejected (put them somewhere else, or leave them out so they stay where they are), and the instruction ends with one or more paragraphs starting with "↳": feedback the user gave after seeing your proposal, the newest last. Return a complete new division that follows the original instruction and all feedback; start from your previous division and change what the feedback asks. Use the same keys for blocks you keep from it.`,
+    schema: obj({
+      blocks: {
+        type: "array",
+        items: obj({
+          key: { type: "string" },
+          name: { type: "string" },
+          depends_on: { type: "array", items: { type: "string" } },
+          cards: { type: "array", items: { type: "string" } },
+        }),
+      },
+      note: { type: "string" },
     }),
   },
 
@@ -400,7 +448,7 @@ ${DATA_RULES}
 
 The <instruction> (when present) comes from the editors of the decks. It may say how studied material is written (for example in which alphabet) and what is optional. Follow it; never ask about something it calls optional.
 
-Language: write in the language named at the very end of the message. Only words, phrases or sentences from the material being studied appear in another language.
+Language: write every question and every explanation in the language named at the very end of the message — the language the decks are set to be learned in. That holds whatever language the knowledge texts or cards are written in: when they are in another language, ask in the named language about that material and quote it (for example: What does "la mesa" mean?). Answer options and pairs may stay in the language of the material when that is what is being tested.
 
 Write exactly "count" questions. Spread them over the decks and over different parts of each knowledge text; do not ask the same fact twice, and do not repeat anything in "previous_questions".
 
@@ -436,11 +484,9 @@ There is no partial credit: the verdict is "correct" or "wrong", nothing in betw
 - "wrong": anything else — incorrect, incomplete, missing something a check point requires, empty, or answering something else.
 The check points come from the card's editor and outrank these defaults (for example "must contain the article" or "spelling counts"). Do not demand more than the card and its check points do.
 
-"feedback": one or two short sentences for the learner, in the language named at the very end of the message: what was right and what was off. For a correct answer with nothing to add, keep it to a few words.`,
-    schema: obj({
-      verdict: { type: "string", enum: ["correct", "wrong"] },
-      feedback: { type: "string" },
-    }),
+"feedback": one or two short sentences for the learner, in the language named at the very end of the message: what was right and what was off. For a correct answer with nothing to add, keep it to a few words.
+That named language is the one the deck is set to be learned in, and it holds whatever language the card, the expected answer or the learner's answer are in. Quote material in another language between quotation marks and write everything around it in the named language. Set "language" first.`,
+    schema: answerCheckSchema(null),
   },
 
   check_suggest: {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import "../src/config/env.js";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
@@ -141,12 +142,23 @@ export async function closePool() {
 
 // ── AI (AI_PLAN.md) ──────────────────────────────────────────────────────────
 
-export async function createCardWith(deckId, question, answer) {
+export async function createCardWith(deckId, question, answer, { blockId = null } = {}) {
   const result = await pool.query(
-    `INSERT INTO cards (deck_id, question, answer) VALUES ($1, $2, $3) RETURNING *`,
-    [deckId, question, answer]
+    `INSERT INTO cards (deck_id, question, answer, block_id) VALUES ($1, $2, $3, $4) RETURNING *`,
+    [deckId, question, answer, blockId]
   );
   return result.rows[0];
+}
+
+// Voegt een blok toe aan decks.blocks (AI_PLAN §1b) en geeft zijn id terug.
+// Kaartafhankelijkheden bestaan alleen binnen een blok (migratie 039).
+export async function createBlock(deckId, name = "Blok", dependsOn = []) {
+  const id = randomUUID();
+  await pool.query(
+    `UPDATE decks SET blocks = blocks || $2::jsonb WHERE id = $1`,
+    [deckId, JSON.stringify([{ id, name, depends_on: dependsOn }])]
+  );
+  return id;
 }
 
 // Voortgangsrij met gekozen scores (voor de scorekopie bij split/merge).

@@ -35,9 +35,9 @@ import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
 import { canReadDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
-import { TASKS, buildInput } from "../ai/prompts.js";
-import { completeInLanguage } from "../ai/inLanguage.js";
-import { languageRule, resolveLanguage } from "../ai/language.js";
+import { TASKS, buildInput, answerCheckSchema } from "../ai/prompts.js";
+import { complete } from "../utils/aiProvider.js";
+import { aiLanguage, languageRule } from "../ai/language.js";
 import {
   ANSWER_CHECK_LIMITS, cleanAnswerCheck, invalidAnswerCheck, matchesAccepted,
 } from "../utils/answerCheck.js";
@@ -65,24 +65,20 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERDICTS = ["correct", "wrong"];
 
-// Taal: die waarin het deck geleerd wordt (deckinstelling), anders die van
-// de app.
+// Taal: die waarin het deck geleerd wordt (deckinstelling); heeft het deck
+// er geen, die van de app (appLanguage). null als het deck niet bestaat of
+// niet leesbaar is.
 async function languageFor({ deckId, userId, appLanguage }) {
-  let deckLanguage = null;
-  if (deckId) {
-    const { rows } = await pool.query(
-      `SELECT d.language FROM decks d
-       WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
-      [deckId, userId]
-    );
-    deckLanguage = rows[0]?.language ?? null;
-  }
-  return resolveLanguage({ explicit: [deckLanguage], appLanguage });
+  const { rows } = await pool.query(
+    `SELECT d.language FROM decks d
+     WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
+    [deckId, userId]
+  );
+  return rows[0] ? aiLanguage([rows[0].language], appLanguage) : null;
 }
 
 function invalidCommon({ deck_id, model }) {
-  if (deck_id !== undefined && deck_id !== null
-      && (typeof deck_id !== "string" || !UUID_RE.test(deck_id))) {
+  if (typeof deck_id !== "string" || !UUID_RE.test(deck_id)) {
     return "deck_id must be a deck id";
   }
   if (model !== undefined && model !== null && !isModelChoice(model)) return "Unknown model";
@@ -96,7 +92,7 @@ router.post(
   requireEntitlement(ENTITLEMENTS.AI_ANSWER_CHECK),
   aiLimiter,
   async (req, res) => {
-    const { question, expected, answer, answer_check, deck_id, language, model } = req.body ?? {};
+    const { question, expected, answer, answer_check, deck_id, model, language } = req.body ?? {};
     const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
     for (const [value, name] of [[question, "question"], [expected, "expected"], [answer, "answer"]]) {
       const invalid = invalidString(value, name, max, { required: true });
@@ -119,27 +115,27 @@ router.post(
         return res.json({ verdict: "correct", feedback: "", matched: true, model: null, language: null, cost: null });
       }
 
-      const lang = await languageFor({
-        deckId: deck_id, userId: req.user.id, appLanguage: language,
-      });
+      const lang = await languageFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
+      if (!lang) return res.status(404).json({ error: "Deck not found" });
       await assertWithinCap(req.user.id, PURPOSES.ANSWER_CHECK);
-      const result = await completeInLanguage({
+      const result = await complete({
         purpose: PURPOSES.ANSWER_CHECK,
         system: TASKS.answer_check.system,
         input: buildInput("answer_check", {
           question, expected, answer,
           ...(rules?.notes ? { check_points: rules.notes } : {}),
         }, "", languageRule("feedback", lang)),
-        schema: TASKS.answer_check.schema,
+        schema: answerCheckSchema(lang),
         userId: req.user.id,
         model: model ?? null,
-      }, lang, (j) => j?.feedback ?? "");
+      });
 
       const verdict = VERDICTS.includes(result.json?.verdict) ? result.json.verdict : null;
       if (!verdict) {
         return res.status(502).json({ error: "AI returned no verdict", code: "ai_bad_output" });
       }
-      const feedback = typeof result.json.feedback === "string" ? result.json.feedback.slice(0, 1000) : "";
+      const feedback = typeof result.json.feedback === "string"
+        ? result.json.feedback.slice(0, 1000) : "";
       res.json({ verdict, feedback, matched: false, model: result.model, language: lang, cost: costOf(result) });
     } catch (err) {
       sendAiError(res, err);
@@ -154,7 +150,7 @@ router.post(
   requireEntitlement(ENTITLEMENTS.AI_AUTHORING),
   aiLimiter,
   async (req, res) => {
-    const { question, answer, deck_id, language, model } = req.body ?? {};
+    const { question, answer, deck_id, model, language } = req.body ?? {};
     const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
     for (const [value, name] of [[question, "question"], [answer, "answer"]]) {
       const invalid = invalidString(value, name, max, { required: true });
@@ -168,11 +164,10 @@ router.post(
     }
 
     try {
-      const lang = await languageFor({
-        deckId: deck_id, userId: req.user.id, appLanguage: language,
-      });
+      const lang = await languageFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
+      if (!lang) return res.status(404).json({ error: "Deck not found" });
       await assertWithinCap(req.user.id, PURPOSES.CHECK_SUGGEST);
-      const result = await completeInLanguage({
+      const result = await complete({
         purpose: PURPOSES.CHECK_SUGGEST,
         system: TASKS.check_suggest.system,
         input: buildInput("check_suggest", { question, answer }, "",
@@ -180,7 +175,7 @@ router.post(
         schema: TASKS.check_suggest.schema,
         userId: req.user.id,
         model: model ?? null,
-      }, lang, (j) => j?.notes ?? "");
+      });
 
       const notes = typeof result.json?.notes === "string"
         ? result.json.notes.slice(0, ANSWER_CHECK_LIMITS.NOTES_MAX) : "";

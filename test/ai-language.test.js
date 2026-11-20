@@ -1,40 +1,21 @@
-// Taalherkenning en taalregels voor AI-uitvoer (src/ai/language.js) en de
+// Taalkeuze en taalregels voor AI-uitvoer (src/ai/language.js) en de
 // opbouw van de invoer (prompts.js). Zonder database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  detectLanguage, isWrongLanguage, resolveLanguage, languageRule,
-} from "../src/ai/language.js";
+import { aiLanguage, languageRule } from "../src/ai/language.js";
 import { buildInput, insightClosing, insightSchema } from "../src/ai/prompts.js";
 
-const NL = "Waarom is het belangrijk dat een plant licht krijgt, en wat gebeurt er als dat niet zo is? Leg uit hoe dit werkt bij de bladeren.";
-const EN = "Why is it important that a plant gets light, and what happens when it does not? Explain how this works for the leaves of the plant.";
-const DE = "Warum ist es wichtig, dass eine Pflanze Licht bekommt, und was passiert, wenn das nicht so ist? Erkläre, wie das bei den Blättern funktioniert.";
-
-test("herkent Nederlands, Engels en Duits", () => {
-  assert.equal(detectLanguage(NL), "nl");
-  assert.equal(detectLanguage(EN), "en");
-  assert.equal(detectLanguage(DE), "de");
-  assert.equal(detectLanguage("kuća, pas, mačka"), null);
-});
-
-test("verkeerde taal alleen bij een duidelijke meerderheid", () => {
-  assert.equal(isWrongLanguage(EN, "nl"), true);
-  assert.equal(isWrongLanguage(NL, "nl"), false);
-  // Nederlandse vraag met een Engelse zin als lesstof: geen herkansing.
-  assert.equal(isWrongLanguage(`${NL} Vertaal: "the cat is on the table".`, "nl"), false);
-});
-
-test("decktaal gaat voor app-taal; geen herkenning uit de lesstof", () => {
-  assert.equal(resolveLanguage({ explicit: ["nl"], appLanguage: "en" }), "nl");
-  // Een deck zonder keuze telt als de app-taal, ook naast een gekozen taal.
-  assert.equal(resolveLanguage({ explicit: [null], appLanguage: "en" }), "en");
-  assert.equal(resolveLanguage({ explicit: ["es", null], appLanguage: "nl" }), "nl");
-  assert.equal(resolveLanguage({ explicit: ["es", "es", null], appLanguage: "nl" }), "es");
-  // Spaanse lesstof in de tekst maakt de vragen niet Spaans: tekst telt niet.
-  assert.equal(resolveLanguage({ explicit: [null], texts: [EN], appLanguage: "nl" }), "nl");
-  assert.equal(resolveLanguage({ appLanguage: "de" }), "de");
-  assert.equal(resolveLanguage({}), "nl");
+test("één deck: decktaal; meerdere decks: app-taal; nooit zelf raden", () => {
+  assert.equal(aiLanguage(["es"], "nl"), "es");
+  assert.equal(aiLanguage(["en"], undefined), "en");
+  // Deck zonder taal: die van de app; zonder app-taal: Nederlands.
+  assert.equal(aiLanguage([null], "de"), "de");
+  assert.equal(aiLanguage([null], undefined), "nl");
+  // Meerdere decks: altijd de app-taal, ook als de decks het eens zijn.
+  assert.equal(aiLanguage(["es", "es"], "en"), "en");
+  assert.equal(aiLanguage(["es", "nl"], "fr"), "fr");
+  assert.equal(aiLanguage(["es", "nl"], undefined), "nl");
+  assert.equal(aiLanguage(["en"], "xx"), "en");
 });
 
 test("taalregel en voorbeeld staan als laatste, in de doeltaal", () => {

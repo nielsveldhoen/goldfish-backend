@@ -1,21 +1,13 @@
 // Taal van AI-uitvoer (inzichtvragen, beoordeling, antwoordcontrole, nieuwe
 // kaarten). Kleinere modellen (Haiku) vallen snel terug op het Engels van de
-// systeemprompt; daarom bepaalt de server zelf de taal, zet hij de regel in
-// die taal als laatste in de opdracht, en controleert hij de uitvoer.
+// systeemprompt; daarom zet de server de regel in de doeltaal als laatste in
+// de opdracht.
 //
-// Volgorde bij het bepalen (resolveLanguage):
-//   1. de taal waarin het deck geleerd wordt (decks.language, een
-//      deckinstelling; nieuwe decks krijgen de taal van de app),
-//   2. de taal van de app — alleen nog voor decks van vóór die instelling,
-//   3. Nederlands.
-//
-// Niet meer: de taal herkennen uit de kennistekst of de kaarten. Bij een deck
-// waarmee je een taal leert staat de tekst vol lesstof in die taal, en dan
-// kwamen de vragen in de geleerde taal in plaats van in die van de leerling.
-//
-// De herkenning (detectLanguage) telt veelvoorkomende functiewoorden en dient
-// nu alleen nog voor de controle achteraf (isWrongLanguage) en voor oude
-// sessies zonder opgeslagen taal.
+// Welke taal (aiLanguage):
+// - over één deck: de taal waarin dat deck geleerd wordt (decks.language);
+// - over meerdere decks: de taal van de app (meegestuurd door de client).
+// De server raadt nooit zelf een taal: geen herkenning uit de lesstof, de
+// vragen of de uitvoer van het model.
 
 export const LANGUAGES = Object.freeze({
   nl: { name: "Dutch", native: "Nederlands" },
@@ -27,86 +19,22 @@ export const LANGUAGES = Object.freeze({
 
 export const LANGUAGE_CODES = Object.freeze(Object.keys(LANGUAGES));
 
-const STOPWORDS = {
-  nl: "de het een en van is dat niet je ik wat er op te zijn met voor als ook maar bij nog wel naar dan om hoe waarom welke wordt worden kun deze die dit heeft hebben geen uit zo",
-  en: "the a an and of is that not you i what on to are with for as also but at still then how why which this these those does do can has have no from it be was were would",
-  de: "der die das und ist nicht ich du ein eine zu mit für auf auch aber noch wie warum welche wird werden kann diese dieser hat haben kein aus sind den dem des im",
-  fr: "le la les et est que ne pas je tu un une des du de pour avec sur aussi mais encore comment pourquoi quel quelle cette ces il elle sont a ont dans au aux qui",
-  es: "el la los las y es que no yo tú un una de del para con por también pero todavía cómo por qué cuál esta este estos tiene tienen ningún son en al se lo",
-};
-
-const WORDS = Object.fromEntries(
-  Object.entries(STOPWORDS).map(([code, list]) => [code, new Set(list.split(" "))])
-);
-
 export function normalizeLanguage(code) {
   if (typeof code !== "string") return null;
   const c = code.trim().toLowerCase().slice(0, 2);
   return LANGUAGES[c] ? c : null;
 }
 
-// Telt per taal de treffers. { counts, total } — total = alle treffers samen.
-export function languageCounts(text) {
-  const counts = Object.fromEntries(LANGUAGE_CODES.map((c) => [c, 0]));
-  let total = 0;
-  const tokens = String(text ?? "").toLowerCase().match(/[\p{L}']+/gu) ?? [];
-  for (const t of tokens) {
-    let hit = false;
-    for (const c of LANGUAGE_CODES) {
-      if (WORDS[c].has(t)) {
-        counts[c] += 1;
-        hit = true;
-      }
-    }
-    if (hit) total += 1;
-  }
-  return { counts, total };
+// De taal voor een AI-opdracht over deze decks. deckLanguages: per deck
+// decks.language; appLanguage: de taal van de app, van de client. Een deck
+// zonder taal (van vóór de deckinstelling) krijgt ook die van de app; een
+// client die geen app-taal meestuurt, Nederlands.
+export function aiLanguage(deckLanguages, appLanguage) {
+  const app = normalizeLanguage(appLanguage) ?? "nl";
+  if (deckLanguages.length === 1) return normalizeLanguage(deckLanguages[0]) ?? app;
+  return app;
 }
 
-// De taal van een tekst, of null als er te weinig houvast is.
-export function detectLanguage(text, { minHits = 6 } = {}) {
-  const { counts, total } = languageCounts(text);
-  if (total < minHits) return null;
-  const [best, second] = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  // Duidelijk winnen: anders (gedeelde woorden als "de", "is") geen oordeel.
-  if (best[1] < minHits / 2 || best[1] < second[1] * 1.5) return null;
-  return best[0];
-}
-
-// Of een tekst duidelijk in een ándere taal staat dan `expected`. Voorzichtig:
-// alleen ja bij een duidelijke meerderheid voor één andere taal, zodat
-// geciteerde lesstof (bijv. Spaanse zinnen in een Nederlandse vraag) niet
-// tot een herkansing leidt.
-export function isWrongLanguage(text, expected) {
-  const { counts, total } = languageCounts(text);
-  if (total < 8) return false;
-  const own = counts[expected] ?? 0;
-  const [best, bestCount] = Object.entries(counts)
-    .filter(([c]) => c !== expected)
-    .sort((a, b) => b[1] - a[1])[0];
-  return Boolean(best) && bestCount >= 6 && bestCount > own * 2;
-}
-
-// explicit: per deck de gekozen taal (of null); appLanguage: de taal van de
-// app. Decks zonder keuze stemmen voor de app-taal: dat is ook wat een nieuw
-// deck als standaard krijgt.
-export function resolveLanguage({ explicit = [], appLanguage = null } = {}) {
-  const app = normalizeLanguage(appLanguage);
-  const votes = new Map();
-  const vote = (c) => c && votes.set(c, (votes.get(c) ?? 0) + 1);
-
-  explicit.map((c) => normalizeLanguage(c) ?? app).forEach(vote);
-  if (votes.size > 0) {
-    // Meeste stemmen; bij gelijkspel wint de app-taal, anders de eerste.
-    const max = Math.max(...votes.values());
-    const tied = [...votes.entries()].filter(([, n]) => n === max).map(([c]) => c);
-    return tied.includes(app) ? app : tied[0];
-  }
-  return normalizeLanguage(appLanguage) ?? "nl";
-}
-
-// De taalregel, in de doeltaal zelf: een model volgt een regel in de taal
-// die hij moet schrijven beter dan "write in Dutch" in een Engelse prompt.
 const RULES = {
   insight: {
     nl: "Schrijf elke vraag, elk modelantwoord en elk criterium in het Nederlands. Alleen woorden of zinnen uit de lesstof zelf mogen in een andere taal staan, met de Nederlandse vertaling erbij. Zet in elk veld \"language\" de waarde \"nl\".",
@@ -159,19 +87,7 @@ const RULES = {
   },
 };
 
-const RETRY = {
-  nl: "Je vorige antwoord stond niet in het Nederlands. Doe het opnieuw, nu volledig in het Nederlands.",
-  en: "Your previous answer was not in English. Do it again, now entirely in English.",
-  de: "Deine vorige Antwort war nicht auf Deutsch. Mach es noch einmal, jetzt vollständig auf Deutsch.",
-  fr: "Ta réponse précédente n'était pas en français. Recommence, entièrement en français cette fois.",
-  es: "Tu respuesta anterior no estaba en español. Hazlo de nuevo, ahora completamente en español.",
-};
-
 export function languageRule(kind, code) {
   const c = normalizeLanguage(code) ?? "nl";
   return RULES[kind][c];
-}
-
-export function retryRule(code) {
-  return RETRY[normalizeLanguage(code) ?? "nl"];
 }

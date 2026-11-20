@@ -327,7 +327,9 @@ Alle decks waar de ingelogde gebruiker toegang toe heeft (eigen + gedeeld), geso
 >
 > **`core_only`** (boolean, standaard `false`): de toestand "alleen kernkaarten". Puur een client-side vlag: de client laat dan alleen de core-kaarten (`is_core = true`) van dit deck meetellen en negeert de rest. `core_only` heeft **geen** effect op de core-endpoints of op welke server-aggregatie dan ook — het wordt alleen opgeslagen, geretourneerd en gesynct (spiegelt `inactive` daarin volledig). Deze toestand neemt de rol over van het oude `inactive`-gedrag (waar core-kaarten van een inactief deck bleven meetellen).
 >
-> **`language`** (`nl`, `en`, `de`, `fr`, `es`, of `null`; migratie 036): de taal waarin het deck **geleerd** wordt — niet de taal die eventueel geleerd wordt. Hierin schrijft de AI inzichtvragen, feedback, de antwoordcontrole en nieuwe kaarten. De client zet bij een nieuw deck de taal van de app; `null` komt alleen voor bij decks van daarvóór en betekent: de taal van de app (die de client bij de AI-call meestuurt). De server herkent de taal niet meer uit de kennistekst of de kaarten. Alleen de eigenaar zet hem (deckinstelling, zoals `title`/`tags`); gaat mee in de sync en in `deck_updated`.
+> **`blocks`** (array, migratie 038, AI_PLAN.md §1b): de blokken van het deck in weergavevolgorde, `[{ "id": "uuid", "name": "Eonen", "depends_on": ["uuid", …] }, …]`. Leeg = geen blokken. Gaat mee op elke deckrij (lijst, `GET /decks/:id`, `/sync/changes`, `deck_updated`); wijzigen via `PUT /decks/:id/blocks`. Welk blok een kaart heeft staat op de kaart (`block_id`).
+
+> **`language`** (`nl`, `en`, `de`, `fr`, `es`; verplicht bij een nieuw deck, migratie 036): de taal waarin het deck **geleerd** wordt — niet de taal die eventueel geleerd wordt. Hierin schrijft de AI inzichtvragen, meerkeuzevragen, feedback, de antwoordcontrole en nieuwe kaarten over dít deck. Gaat een AI-opdracht over meerdere decks, dan geldt de taal van de app (de `language` die de client meestuurt). De client zet bij een nieuw deck standaard de taal van de app. Oude decks zonder taal (`null`) krijgen bij AI ook de taal van de app. De server raadt de taal nooit zelf: niet uit de kennistekst, de kaarten of de uitvoer van het model. Alleen de eigenaar zet hem (deckinstelling, zoals `title`/`tags`); gaat mee in de sync en in `deck_updated`.
 
 ---
 
@@ -351,7 +353,7 @@ Nieuw deck aanmaken.
   "is_public": false,                 // optioneel, standaard false
   "inactive": false,                  // optioneel, standaard false
   "core_only": false,                 // optioneel, standaard false
-  "language": "nl",                   // optioneel: taal waarin geleerd wordt (nl/en/de/fr/es), standaard null
+  "language": "nl",                   // verplicht: taal waarin geleerd wordt (nl/en/de/fr/es)
   "tags": ["frans", "school"]         // optioneel, standaard [] — max 50 tags van elk max 100 tekens
 }
 ```
@@ -374,7 +376,7 @@ Nieuw deck aanmaken.
 ```
 
 **Foutcodes:**
-- `400` — titel ontbreekt, veld boven de maximale lengte, veld met een nulbyte erin, of veld van het verkeerde type (tags geen string-array, is_public/inactive/core_only geen boolean, language geen van nl/en/de/fr/es/null)
+- `400` — titel ontbreekt, veld boven de maximale lengte, veld met een nulbyte erin, of veld van het verkeerde type (tags geen string-array, is_public/inactive/core_only geen boolean, language ontbreekt of is geen van nl/en/de/fr/es)
 
 > **Nulbytes.** Geen enkel tekstveld mag een nulbyte (`\u0000`) bevatten: Postgres
 > weigert die in een text-kolom. Zulke invoer krijgt een `400`
@@ -402,7 +404,7 @@ Deck bijwerken. Alleen meegestuurde velden worden bijgewerkt — niet-meegestuur
 }
 ```
 
-`inactive`, `core_only` (boolean) en `language` worden — net als `title`/`tags` — alleen bijgewerkt als ze zijn meegestuurd; ontbreken ze, dan blijft de huidige waarde staan. De `409`-`current` bevat het volledige deck-object, inclusief `inactive` en `core_only`.
+`inactive`, `core_only` (boolean) en `language` worden — net als `title`/`tags` — alleen bijgewerkt als ze zijn meegestuurd; ontbreken ze, dan blijft de huidige waarde staan. `language: null` mag niet (`400`). De `409`-`current` bevat het volledige deck-object, inclusief `inactive` en `core_only`.
 
 **`is_public` is onomkeerbaar** (owner-only, zoals alle deck-metadata): een deck publiek maken kan (`is_public: true`, idempotent), maar een publiek deck terug privé zetten wordt geweigerd met `400` `is_public_irreversible`. Een publiek deck uit de bibliotheek halen kan alleen door het deck te verwijderen.
 
@@ -417,6 +419,25 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
   ```json
   { "error": "stale_write", "current": { /* huidig deck-object */ } }
   ```
+
+---
+
+### PUT `/decks/:id/blocks`
+Vervangt de **blokken** van een deck (AI_PLAN.md §1b, migratie 038). Een deck wordt opgedeeld in blokken die je als geheel leert (bijv. geologische tijd: eonen → era's → perioden). Een blok kan afhangen van andere blokken uit hetzelfde deck. De nieuwe kaarten van een blok komen pas in een sessie als elk blok waar het van afhangt **gekend** is (elke kaart geoefend en `recent_score ≥ 30`); die poort regelt de client. Blokken zijn inhoud, geen deckmetadata: **schrijfrecht op de kaarten** volstaat (eigenaar of editor).
+
+**Body:** `{ "blocks": [{ "id": "uuid", "name": "Eonen", "depends_on": [] }, { "id": "uuid", "name": "Era's", "depends_on": ["<id van Eonen>"] }] }` — set-replace in weergavevolgorde. De client maakt de ids (uuid). Maximaal **200** blokken; naam 1–100 tekens (getrimd); `depends_on` alleen blokken uit dezelfde lijst, zonder cyclus.
+
+Kaarten waarvan het blok uit de lijst verdwijnt komen **los** te staan (`block_id: null`, nieuwe `updated_at`, `card_updated`) en verliezen hun afhankelijkheden.
+
+**Response `200`:** het deck-object (vorm van `GET /decks/:id`) met de genormaliseerde `blocks`.
+
+**Fouten:**
+- `400` `blocks_invalid` — geen array, te veel blokken, ongeldig id, dubbel id, lege of te lange naam, `depends_on` geen array van ids
+- `400` `block_unknown` — `depends_on` noemt een blok dat niet in de lijst staat
+- `400` `block_cycle` — een blok zou (indirect) van zichzelf afhangen
+- `404` — deck niet gevonden of geen schrijfrecht
+
+**Realtime:** `deck_updated` (kale deckrij, met `blocks`), en `card_updated` voor kaarten die los kwamen te staan.
 
 ---
 
@@ -530,6 +551,8 @@ Nieuwe kaart aanmaken.
 - `403` — geen schrijfrecht op dit deck: geen eigenaar en geen `can_edit` (ook bij een malformed deck_id)
 - `403` `quota_exceeded` (`quota: "cards"`, `max`) — de **eigenaar** van het deck heeft al 100.000 levende kaarten (over al zijn decks; telt ook als een bewerker met `can_edit` toevoegt)
 
+
+**`block_id`** (optioneel, uuid, migratie 038/039): de nieuwe kaart komt meteen in dit blok. Staat het blok niet in `blocks` van het deck (bijv. intussen verwijderd), dan komt de kaart los te staan — geen fout. Geldt ook per kaart in `POST /cards/bulk`.
 ---
 
 ### POST `/cards/bulk`
@@ -593,7 +616,7 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
 ---
 
 ### PUT `/cards/:id/dependencies`
-Vervangt de set kaarten waar deze kaart van **afhangt** (AI_PLAN.md §1). Een afhankelijke kaart komt pas in een sessie als zijn voorwaarden een minimumniveau hebben, en binnen een sessie komen de voorwaarden eerst; dat regelt de client. Voorwaarden staan altijd in **hetzelfde deck** als de kaart (een kaart kan wel van meerdere kaarten afhangen, die weer van andere: per kaart een boom). Twee kaarten kunnen niet van elkaar afhangen, ook niet via andere kaarten. Schrijfrecht op het deck van de kaart is vereist.
+Vervangt de set kaarten waar deze kaart van **afhangt** (AI_PLAN.md §1). Sinds 2026-11-18 bepaalt dit alleen de **volgorde**: binnen een sessie komen de voorwaarden eerst (de client). Of een nieuwe kaart in een sessie mag, hangt af van zijn **blok** (zie `PUT /decks/:id/blocks`). Voorwaarden staan altijd in **hetzelfde deck én hetzelfde blok** als de kaart; een kaart zonder blok heeft geen voorwaarden (een kaart kan wel van meerdere kaarten afhangen, die weer van andere: per kaart een boom). Twee kaarten kunnen niet van elkaar afhangen, ook niet via andere kaarten. Schrijfrecht op het deck van de kaart is vereist.
 
 **Body:** `{ "depends_on": ["uuid", "uuid"] }` — set-replace; een lege lijst wist alle afhankelijkheden. Maximaal **50** per kaart, dubbele ids worden gededupliceerd.
 
@@ -605,10 +628,30 @@ Elk kaart-object (hier, in `GET /cards`, in `/sync/changes` en in de `card_*`-ev
 - `400` — `depends_on` is geen array van kaart-ids, of meer dan 50
 - `400` `dependency_cycle` — de kaart zou (indirect) van zichzelf afhangen
 - `400` `dependency_unknown_card` — een id is geen (levende) kaart uit hetzelfde deck
+- `400` `dependency_other_block` — een voorwaarde zit in een ander blok dan de kaart
+- `400` `dependency_no_block` — de kaart zit in geen blok (een losse kaart heeft geen afhankelijkheden; migratie 039)
 - `403` — geen schrijfrecht op het deck
 - `404` — kaart niet gevonden
 
 **Realtime:** `card_updated`.
+
+---
+
+### POST `/cards/set-block`
+Zet kaarten in een **blok** (AI_PLAN.md §1b), of maakt ze los. Elk kaart-object draagt het veld **`block_id`** (uuid of `null` = los); het blok zelf staat in `blocks` van het deck.
+
+**Body:** `{ "card_ids": ["uuid", …], "block_id": "uuid" | null }` — 1–500 kaarten, allemaal uit **één deck** waar je schrijfrecht op hebt; `block_id` moet in `blocks` van dat deck staan.
+
+Afhankelijkheden van of naar deze kaarten die daarna **over een blokgrens** lopen (of van een kaart die los komt) worden verwijderd (een afhankelijkheid ligt altijd binnen één blok; een trigger bewaakt dat ook in de database).
+
+**Response `200`:** array van gewijzigde kaartrijen (mét `depends_on`), ook van kaarten die alleen een afhankelijkheid verloren.
+
+**Fouten:**
+- `400` — `card_ids` leeg, te veel of geen ids; `block_id` geen uuid of `null`; kaarten uit meerdere decks
+- `400` `block_unknown` — het blok staat niet in het deck
+- `404` — een kaart bestaat niet of je hebt geen schrijfrecht
+
+**Realtime:** `card_updated` met de gewijzigde rijen.
 
 ---
 
@@ -1687,7 +1730,7 @@ AI-functies op vragenlijsten (AI_PLAN.md): kaarten bewerken, genereren, splitsen
   "id": "uuid",
   "user_id": "uuid",
   "deck_id": "uuid",
-  "kind": "edit",                 // edit | generate | split | merge | dependencies | knowledge
+  "kind": "edit",                 // edit | generate | split | merge | dependencies | blocks | knowledge
   "prompt": "Check op grammatica",
   "source_deck_id": null,         // vervallen: altijd null (afhankelijkheden blijven binnen het deck)
   "model": null,                  // het gekozen model; null = de standaard per doel
@@ -1792,30 +1835,32 @@ Start een job → `202` `{ "job": { … } }`.
 - `card_ids` — verplicht bij `edit`, `split`, `merge` en `dependencies`; alle kaarten moeten in `deck_id` staan. Max **500** (bij `merge` max **120**, minimaal 2). De client stuurt de uitkomst van zijn filter of selectie; de server kent geen filters.
 - `model` — optioneel: een id uit `model_choices` van `GET /ai/usage`. Geldt voor elke AI-call van deze job. Weglaten of `null` = de standaard per doel. Een ander model geeft `400` `model_not_allowed`.
 - `dependencies` zoekt voorwaarden alleen in `deck_id` zelf. Een `source_deck_id` die daarvan afwijkt geeft `400` `dependency_other_deck`.
+- `blocks` (migratie 039) stelt over de gekozen kaarten één complete blokindeling voor: één voorstel van soort `blocks` met `payload.blocks = [{ id, name, existing, depends_on: [blockId], card_ids, cards: [{id, question, answer}] }]` en `payload.before` (de blokken van toen). Accepteren zet die blokken vooraan in `decks.blocks` (bestaande blokken die niet genoemd worden blijven erachter staan), verhuist de kaarten en geeft `deck_blocks` terug (ook in `accept-all`), plus `deck_updated`/`card_updated`. Aanpassen: `payload: { blocks: [{ id, name? }] }` — alleen blokken uit het voorstel, in de gewenste volgorde; weggelaten blokken komen er niet.
 - `generate` en `knowledge` werken op het hele deck en negeren `card_ids`.
 - `rebuild` — optioneel, alleen bij `knowledge`: `true` maakt de kennistekst helemaal opnieuw uit alle kaarten in plaats van alleen bij te werken (bijv. naar een nieuw formaat). Tot het voorstel is geaccepteerd telt de tekst als verouderd.
-- `language` — optioneel: de taal van de app (`nl`, `en`, `de`, `fr`, `es`). Alleen een terugval voor nieuwe kaarten bij `generate`, voor een deck zonder `language` (deckinstelling).
+- `language` — verouderd en genegeerd: nieuwe kaarten volgen de `language` van het deck (deckinstelling).
 
 **Fouten:** `400` bij een ongeldige body, `400` `too_many_cards` (met `max`), `400` `dependency_other_deck`, `400` `model_not_allowed`, `403` zonder schrijfrecht, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_jobs_busy` (met `max`: er staan al 2 jobs van deze gebruiker in de wachtrij of lopen nog), `429` `ai_daily_cap_reached`, `503` `ai_unavailable`.
 
 ### POST `/ai/check-answer` 💰
 AI legt een getypt antwoord uit een gewone reviewsessie naast de kaart. Het oordeel is een voorstel: de gebruiker kiest zelf goed of fout. Entitlement `ai_answer_check`; telt mee in de dagcap van `ai_insight`. Er wordt niets opgeslagen behalve de verbruiksregel (tokens en kosten, geen inhoud).
 
-`{ "question": "…", "expected": "…", "answer": "…", "answer_check?": { … }, "deck_id?": "uuid", "language?": "nl", "model?": "…" }` → `200`
+`{ "question": "…", "expected": "…", "answer": "…", "answer_check?": { … }, "deck_id": "uuid", "language?": "nl", "model?": "…" }` → `200`
 ```json
 { "verdict": "wrong", "feedback": "Het lidwoord ontbreekt.", "matched": false, "model": "claude-haiku-5-5", "language": "nl" }
 ```
 - `verdict`: `correct` of `wrong` — half goed bestaat niet. Typfouten, accenten en hoofdletters tellen niet, tenzij de controlepunten iets anders zeggen.
 - `answer_check`: de controle-instellingen van de kaart (zie `PUT /cards/:id`). Komt het antwoord na normaliseren overeen met `expected` of een van de `accepted`, dan `correct` met `matched: true`, zonder AI-call (`model` en `language` zijn dan `null`). Anders gaan de `notes` als controlepunten mee naar de AI; die wegen zwaarder dan de standaardregels.
-- Taal van de feedback: de `language` van het deck (deckinstelling), anders `language` (de app).
+- `deck_id` is verplicht (`400`; een deck dat de gebruiker niet kan lezen: `404`). 
+- Taal van de feedback: de `language` van het deck (deckinstelling); heeft het deck er geen, de meegestuurde `language` (taal van de app, anders `nl`). De uitvoer wordt niet op taal gecontroleerd.
 - Leeg antwoord: meteen `wrong`, zonder AI-call. Velden max 4.000 tekens. Standaardmodel: Haiku.
 
-**Fouten:** `400` ongeldige body of `model_not_allowed`, `403` `entitlement_required`, `429` `ai_daily_cap_reached`, `502` `ai_bad_output` / `ai_wrong_language`, `503` `ai_unavailable`.
+**Fouten:** `400` ongeldige body of `model_not_allowed`, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_daily_cap_reached`, `502` `ai_bad_output`, `503` `ai_unavailable`.
 
 ### POST `/ai/suggest-check` 💰
 Stelt controlepunten en goede varianten voor één kaart voor. Alleen een voorstel: er wordt niets opgeslagen; de bewerker bewaart het zelf via `PUT /cards/:id`. Entitlement `ai_authoring`.
 
-`{ "question": "…", "answer": "…", "deck_id?": "uuid", "language?": "nl", "model?": "…" }` → `200` `{ "notes": "- …", "accepted": ["…"], "model": "…", "language": "nl" }`. Varianten die na normaliseren gelijk zijn aan `answer` vallen weg. Standaardmodel: Sonnet.
+`{ "question": "…", "answer": "…", "deck_id": "uuid", "language?": "nl", "model?": "…" }` → `200` `{ "notes": "- …", "accepted": ["…"], "model": "…", "language": "nl" }`. `deck_id` verplicht (zie `/ai/check-answer`); taal zoals daar. Varianten die na normaliseren gelijk zijn aan `answer` vallen weg. Standaardmodel: Sonnet.
 
 ### Bewaarde instructies (`/ai/instructions`)
 Instructies die de gebruiker zelf bewaarde om bij een volgende opdracht met één tik terug te zetten. Alleen op verzoek; de server bewaart hier nooit zelf iets. Gratis.
@@ -1952,7 +1997,7 @@ Een sessie starten en een antwoord laten beoordelen vereist 💰 entitlement `ai
 ```
 
 ### POST `/insight/sessions` 💰
-`{ "deck_ids": ["uuid"], "count?": 5, "model?": "claude-opus-5-5", "instructions?": "…" }` → `201`. `instructions` (max 4.000 tekens) zijn extra aanwijzingen voor deze sessie. **Meerdere decks:** eerst is een combinatietekst nodig (`POST /insight/combination`, anders `409` `combination_missing`). De vragen komen uit de kennisteksten aan elkaar, elk onder een kop `# <titel>` (zie `/insight/combined`), plus die combinatietekst; de ideeën bij de combinatie gaan als instructie mee (ook bij het beoordelen). De server kiest per vraag een **verbinding** uit de combinatietekst: steeds de minst gevraagde voor deze set decks (over eerdere sessies heen), bij gelijke stand willekeurig. De vraag moet die verbinding testen; zijn `deck_ids` zijn de decks die de verbinding bij titel noemt plus de `deck_refs` van het model. Heeft de combinatie geen verbindingen (de decks hebben niets gemeen), dan verdeelt de server de vragen om en om over de decks zoals voorheen: dat deck staat dan vooraan in de `deck_ids` van de vraag. `language` (`nl`, `en`, `de`, `fr`, `es`) is de taal van de app, alleen als terugval voor decks zonder `language` (deckinstelling); bij meerdere decks wint de meest gekozen taal, bij gelijkspel de app-taal. De kennistekst bepaalt de taal niet. Vragen, modelantwoorden en feedback komen in die taal; de sessie bewaart hem als `language`. Staat de uitvoer duidelijk in een andere taal, dan volgt één herkansing en anders `502` `ai_wrong_language`. Samen met de `insight_instructions` van de gekozen decks gaan ze naar het model bij het maken én bij het beoordelen; de sessie bewaart de samengevoegde tekst als `instructions`. Een gekozen `model` (uit `model_choices`) geldt voor de hele sessie: vragen maken én de antwoorden beoordelen; anders `400` `model_not_allowed`.
+`{ "deck_ids": ["uuid"], "count?": 5, "model?": "claude-opus-5-5", "instructions?": "…", "language?": "nl" }` → `201`. `instructions` (max 4.000 tekens) zijn extra aanwijzingen voor deze sessie. **Meerdere decks:** eerst is een combinatietekst nodig (`POST /insight/combination`, anders `409` `combination_missing`). De vragen komen uit de kennisteksten aan elkaar, elk onder een kop `# <titel>` (zie `/insight/combined`), plus die combinatietekst; de ideeën bij de combinatie gaan als instructie mee (ook bij het beoordelen). De server kiest per vraag een **verbinding** uit de combinatietekst: steeds de minst gevraagde voor deze set decks (over eerdere sessies heen), bij gelijke stand willekeurig. De vraag moet die verbinding testen; zijn `deck_ids` zijn de decks die de verbinding bij titel noemt plus de `deck_refs` van het model. Heeft de combinatie geen verbindingen (de decks hebben niets gemeen), dan verdeelt de server de vragen om en om over de decks zoals voorheen: dat deck staat dan vooraan in de `deck_ids` van de vraag. **Taal:** bij één deck de `language` van dat deck (deckinstelling); bij meerdere decks, of een deck zonder taal, de meegestuurde `language` (de taal van de app; zonder: `nl`). De kennistekst bepaalt de taal niet en de uitvoer wordt niet op taal gecontroleerd. Vragen, modelantwoorden en feedback komen in die taal; de sessie bewaart hem als `language`. Samen met de `insight_instructions` van de gekozen decks gaan ze naar het model bij het maken én bij het beoordelen; de sessie bewaart de samengevoegde tekst als `instructions`. Een gekozen `model` (uit `model_choices`) geldt voor de hele sessie: vragen maken én de antwoorden beoordelen; anders `400` `model_not_allowed`.
 ```json
 {
   "session": { "id": "uuid", "user_id": "uuid", "deck_ids": ["uuid"], "model": null, "instructions": "", "created_at": "…" },
@@ -1987,16 +2032,16 @@ Daarnaast `combination`: de opgeslagen combinatietekst van déze gebruiker voor 
 `stale`: een kennistekst is veranderd sinds de combinatie gemaakt (of met de hand bewaard) werd. `exists: false`: er zijn alleen ideeën bewaard.
 
 ### POST `/insight/combination` 💰
-`{ "deck_ids": ["uuid", "uuid"], "ideas?": "…", "model?": "…", "language?": "nl" }` → `201` het `combination`-object hierboven. Maakt (of vernieuwt) de combinatietekst met AI (doel `insight_combine`, standaard het grotere model, telt mee in de dagcap van `ai_insight`). De kennisteksten zelf staan er niet in — die gaan bij elke sessie letterlijk mee — alleen hoe de decks samenkomen, onder vaste koppen: `## Rollen`, `## Verbindingen` (één verbinding per `- `-regel, met de decks bij titel, de richting en een voorbeeld), `## Leemtes`, `## Produceren en herkennen` (wat de leerling zelf moet kunnen maken en wat alleen herkennen), `## Vraagrichtingen`. `ideas` (max 4.000 tekens) zijn aanwijzingen van de gebruiker voor deze combinatie; weggelaten = de bewaarde ideeën. Bestaat er al een tekst, dan gaat die mee als vorige versie (eigen bewerkingen blijven zoveel mogelijk staan). Minstens twee decks, leesrecht op elk (`404`), elk met een kennistekst (`409` `knowledge_missing`). Entitlement `ai_insight`.
+`{ "deck_ids": ["uuid", "uuid"], "ideas?": "…", "model?": "…", "language?": "nl" }` → `201` het `combination`-object hierboven. Taal: de meegestuurde `language` (de taal van de app), zoals bij `/insight/sessions` met meerdere decks. Maakt (of vernieuwt) de combinatietekst met AI (doel `insight_combine`, standaard het grotere model, telt mee in de dagcap van `ai_insight`). De kennisteksten zelf staan er niet in — die gaan bij elke sessie letterlijk mee — alleen hoe de decks samenkomen, onder vaste koppen: `## Rollen`, `## Verbindingen` (één verbinding per `- `-regel, met de decks bij titel, de richting en een voorbeeld), `## Leemtes`, `## Produceren en herkennen` (wat de leerling zelf moet kunnen maken en wat alleen herkennen), `## Vraagrichtingen`. `ideas` (max 4.000 tekens) zijn aanwijzingen van de gebruiker voor deze combinatie; weggelaten = de bewaarde ideeën. Bestaat er al een tekst, dan gaat die mee als vorige versie (eigen bewerkingen blijven zoveel mogelijk staan). Minstens twee decks, leesrecht op elk (`404`), elk met een kennistekst (`409` `knowledge_missing`). Entitlement `ai_insight`.
 
 ### PUT `/insight/combination`
 `{ "deck_ids": [...], "content?": "…", "ideas?": "…" }` → `200` het `combination`-object. Met de hand bewerken, zonder AI en zonder entitlement. Minstens één van beide; `content` mag niet leeg zijn (max 50.000 tekens). Een bewaarde tekst geldt als bij (`stale: false`) en krijgt `edited_by_user: true`.
 
 ### POST `/insight/questions/:id/answer` 💰
-`{ "answer": "…" }` (max 8.000 tekens) → `200` het vraag-object, nu met `score`, `feedback`, `model_answer`, `criteria` en `connection` (de verbinding die de vraag testte, of `null`). Een vraag kan één keer beantwoord worden: daarna `409` `already_answered`.
+`{ "answer": "…", "language?": "nl" }` (max 8.000 tekens) → `200` het vraag-object, nu met `score`, `feedback`, `model_answer`, `criteria` en `connection` (de verbinding die de vraag testte, of `null`). Een vraag kan één keer beantwoord worden: daarna `409` `already_answered`.
 
 ### POST `/insight/questions/:id/chat` 💰
-Doorpraten met de AI over een **beantwoorde** vraag (anders `409` `not_answered`). Het gesprek wordt niet bewaard: de client stuurt het tot nu toe mee, oud → nieuw.
+Doorpraten met de AI over een **beantwoorde** vraag (anders `409` `not_answered`). Beoordelen en doorpraten gebeuren in de `language` van de sessie; een oude sessie zonder taal volgt de regel van `/insight/sessions` met de meegestuurde `language` (taal van de app). Het gesprek wordt niet bewaard: de client stuurt het tot nu toe mee, oud → nieuw.
 ```json
 { "messages": [
   { "role": "learner", "text": "Waarom telde mijn tweede punt niet?" },
@@ -2009,7 +2054,7 @@ Doorpraten met de AI over een **beantwoorde** vraag (anders `409` `not_answered`
 ### POST `/insight/quiz` 💰
 Meerkeuzevragen uit de kennisteksten, puur om te oefenen. **Er wordt niets bewaard** (alleen de verbruiksregel) en geen enkele score verandert; daarom gaat het goede antwoord gewoon mee.
 
-`{ "deck_ids": ["uuid"], "count?": 5, "kinds?": ["single", "multiple", "match"], "previous_questions?": ["…"], "model?": "…", "language?": "nl" }` → `200`:
+`{ "deck_ids": ["uuid"], "count?": 5, "kinds?": ["single", "multiple", "match"], "previous_questions?": ["…"], "model?": "…" }` → `200`:
 ```json
 {
   "questions": [
@@ -2023,7 +2068,7 @@ Meerkeuzevragen uit de kennisteksten, puur om te oefenen. **Er wordt niets bewaa
   "stale_deck_ids": []
 }
 ```
-`count` 1–10. `deck_ids` tot 500 (de play-knop zonder selectie = alles wat in beeld staat): decks die de gebruiker niet kan lezen vallen weg (niets leesbaars: `404`), decks zonder kennistekst komen in `skipped_deck_ids` (geen enkel deck met tekst: `409` `knowledge_missing` met `deck_ids`). Uit de rest kiest de server per aanroep willekeurig hooguit 10 decks binnen 150.000 tekens kennistekst (`deck_ids` in het antwoord): een volgende ronde kan dus over andere decks gaan. Een combinatietekst is niet nodig. `previous_questions` (max 60, elk max 1.000 tekens) is wat de client deze sessie al vroeg; het model herhaalt die niet. `kinds` (standaard `["single"]`, voor oudere apps) zegt welke soorten de client kan tonen: `single` (één goed antwoord: het goede antwoord en drie afleiders), `multiple` (2–3 goede antwoorden en 1–3 afleiders, hooguit 5 opties; de leerling kiest ze allemaal) en `match` (3–5 paren verbinden: `left` in volgorde, `right` geschud, `matches[i]` = plek in `right` die bij `left[i]` hoort). Het model levert goede antwoorden en afleiders apart; de server schudt ze (`options`, met `correct_indices`, en bij `single` ook `correct_index`), maakt van een `multiple` met één goed antwoord een `single`, en laat onbruikbare vragen weg (een `single` met minder dan twee echte afleiders, een `match` met minder dan drie paren, een soort die niet gevraagd is) (niets over: `502` `ai_bad_output`). De `insight_instructions` van de decks gaan mee; taal zoals bij `/insight/sessions` (decktaal, anders `language`), met één herkansing en anders `502` `ai_wrong_language`. Doel `quiz_generate` (standaard het snelle model, eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`). Entitlement `ai_insight`.
+`count` 1–10. `deck_ids` tot 500 (de play-knop zonder selectie = alles wat in beeld staat): decks die de gebruiker niet kan lezen vallen weg (niets leesbaars: `404`), decks zonder kennistekst komen in `skipped_deck_ids` (geen enkel deck met tekst: `409` `knowledge_missing` met `deck_ids`). Uit de rest kiest de server per aanroep willekeurig hooguit 10 decks binnen 150.000 tekens kennistekst (`deck_ids` in het antwoord): een volgende ronde kan dus over andere decks gaan. Een combinatietekst is niet nodig. `previous_questions` (max 60, elk max 1.000 tekens) is wat de client deze sessie al vroeg; het model herhaalt die niet. `kinds` (standaard `["single"]`, voor oudere apps) zegt welke soorten de client kan tonen: `single` (één goed antwoord: het goede antwoord en drie afleiders), `multiple` (2–3 goede antwoorden en 1–3 afleiders, hooguit 5 opties; de leerling kiest ze allemaal) en `match` (3–5 paren verbinden: `left` in volgorde, `right` geschud, `matches[i]` = plek in `right` die bij `left[i]` hoort). Het model levert goede antwoorden en afleiders apart; de server schudt ze (`options`, met `correct_indices`, en bij `single` ook `correct_index`), maakt van een `multiple` met één goed antwoord een `single`, en laat onbruikbare vragen weg (een `single` met minder dan twee echte afleiders, een `match` met minder dan drie paren, een soort die niet gevraagd is) (niets over: `502` `ai_bad_output`). De `insight_instructions` van de decks gaan mee; taal zoals bij `/insight/sessions`: één deck in deze ronde → de taal van dat deck, meerdere → de meegestuurde `language` (taal van de app). Doel `quiz_generate` (standaard het snelle model, eigen regel in het verbruik, telt mee in de dagcap van `ai_insight`). Entitlement `ai_insight`.
 
 ### GET `/insight/scores`
 ```json

@@ -12,6 +12,8 @@ import {
   removeEdgesOfCards,
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
+import { blockIdsOf, removeCrossBlockEdges } from "../utils/deckBlocks.js";
+import { touchCards } from "../utils/cardDeps.js";
 
 import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
 
@@ -26,6 +28,15 @@ function invalidCardFields({ question, answer }, { required }) {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Optioneel blok voor een nieuwe kaart (AI_PLAN §1b): alleen als het blok in
+// het deck staat. Een onbekend blok (intussen verwijderd, offline gemaakte
+// kaart) is geen fout: de kaart komt dan los te staan.
+function blockFor(value, blockIds) {
+  if (typeof value !== "string" || !UUID_RE.test(value)) return null;
+  const id = value.toLowerCase();
+  return blockIds.has(id) ? id : null;
+}
 
 // Maximale batchgrootte voor /bulk en /bulk-delete.
 const MAX_BULK_CARDS = 500;
@@ -117,7 +128,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
 // CREATE CARD
 // ========================
 router.post("/", authMiddleware, async (req, res) => {
-  const { deck_id, question, answer, created_at } = req.body;
+  const { deck_id, question, answer, created_at, block_id } = req.body;
 
   if (!deck_id || !question || !answer) {
     return res.status(400).json({ error: "Missing fields" });
@@ -136,7 +147,7 @@ router.post("/", authMiddleware, async (req, res) => {
 
   try {
     const deckCheck = await pool.query(
-      `SELECT d.id FROM decks d
+      `SELECT d.id, d.blocks FROM decks d
        WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
       [deck_id, req.user.id]
     );
@@ -151,10 +162,11 @@ router.post("/", authMiddleware, async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO cards (deck_id, question, answer, created_at)
-       VALUES ($1, $2, $3, COALESCE($4, NOW()))
+      `INSERT INTO cards (deck_id, question, answer, created_at, block_id)
+       VALUES ($1, $2, $3, COALESCE($4, NOW()), $5)
        RETURNING *`,
-      [deck_id, question, answer, parseCreatedAt(created_at)]
+      [deck_id, question, answer, parseCreatedAt(created_at),
+        blockFor(block_id, blockIdsOf(deckCheck.rows[0]))]
     );
 
     // Een verse kaart heeft nog geen afhankelijkheden.
@@ -203,7 +215,7 @@ router.post("/bulk", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const deckCheck = await client.query(
-      `SELECT d.id FROM decks d
+      `SELECT d.id, d.blocks FROM decks d
        WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
       [deck_id, req.user.id]
     );
@@ -225,10 +237,10 @@ router.post("/bulk", authMiddleware, async (req, res) => {
     // rij; unnest WITH ORDINALITY + ORDER BY houdt de invoegvolgorde (en dus
     // de RETURNING-volgorde) gelijk aan de request-volgorde.
     const result = await client.query(
-      `INSERT INTO cards (deck_id, question, answer, created_at)
-       SELECT $1, t.question, t.answer, COALESCE(t.created_at, NOW())
-       FROM unnest($2::text[], $3::text[], $4::timestamptz[])
-         WITH ORDINALITY AS t(question, answer, created_at, ord)
+      `INSERT INTO cards (deck_id, question, answer, created_at, block_id)
+       SELECT $1, t.question, t.answer, COALESCE(t.created_at, NOW()), t.block_id
+       FROM unnest($2::text[], $3::text[], $4::timestamptz[], $5::uuid[])
+         WITH ORDINALITY AS t(question, answer, created_at, block_id, ord)
        ORDER BY t.ord
        RETURNING *`,
       [
@@ -236,6 +248,7 @@ router.post("/bulk", authMiddleware, async (req, res) => {
         cards.map((c) => c.question),
         cards.map((c) => c.answer),
         cards.map((c) => parseCreatedAt(c.created_at)),
+        cards.map((c) => blockFor(c.block_id, blockIdsOf(deckCheck.rows[0]))),
       ]
     );
     const created = result.rows.map((row) => ({ ...row, depends_on: [] }));
@@ -522,7 +535,7 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const current = await client.query(
-      `SELECT c.id, c.deck_id FROM cards c
+      `SELECT c.id, c.deck_id, c.block_id FROM cards c
        JOIN decks d ON c.deck_id = d.id
        WHERE c.id = $1 AND ${canEditDeckSql("d", "$2")}
          AND c.deleted_at IS NULL AND d.deleted_at IS NULL
@@ -540,7 +553,7 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
     // hier dus niet, ook niet om andermans kaarten af te tasten.
     if (wanted.length > 0) {
       const inDeck = await client.query(
-        `SELECT id FROM cards
+        `SELECT id, block_id FROM cards
          WHERE id = ANY($1::uuid[]) AND deck_id = $2 AND deleted_at IS NULL`,
         [wanted, current.rows[0].deck_id]
       );
@@ -549,6 +562,22 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
         return res.status(400).json({
           error: "Prerequisites must be cards in the same deck",
           code: "dependency_unknown_card",
+        });
+      }
+      // Besluit 2026-11-18: afhankelijkheden alleen binnen één blok; een
+      // losse kaart heeft er geen. Ze bepalen alleen de volgorde in een sessie.
+      if (current.rows[0].block_id === null) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Only cards in a block can have prerequisites",
+          code: "dependency_no_block",
+        });
+      }
+      if (inDeck.rows.some((r) => r.block_id !== current.rows[0].block_id)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Prerequisites must be cards in the same block",
+          code: "dependency_other_block",
         });
       }
     }
@@ -587,6 +616,82 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
     broadcastDeck(updated.deck_id, "card_updated", updated)
       .catch((err) => console.error("[cards] broadcast failed:", err));
     res.json(updated);
+
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
+
+// ========================
+// SET BLOCK (kaarten naar een blok, of los)
+// ========================
+// AI_PLAN.md §1b. Body: { card_ids: [...], block_id: uuid | null }. Alle
+// kaarten moeten uit één deck komen dat de gebruiker mag bewerken, en het
+// blok moet in decks.blocks van dat deck staan. Afhankelijkheden die daarna
+// over een blokgrens lopen verdwijnen (ze mogen alleen binnen een blok
+// liggen). Geeft de gewijzigde kaartrijen terug (mét depends_on).
+router.post("/set-block", authMiddleware, async (req, res) => {
+  const { card_ids, block_id } = req.body ?? {};
+
+  if (!Array.isArray(card_ids) || card_ids.length === 0
+      || card_ids.length > MAX_BULK_CARDS
+      || card_ids.some((d) => typeof d !== "string" || !UUID_RE.test(d))) {
+    return res.status(400).json({ error: `card_ids must be 1-${MAX_BULK_CARDS} card ids` });
+  }
+  if (block_id !== null && (typeof block_id !== "string" || !UUID_RE.test(block_id))) {
+    return res.status(400).json({ error: "block_id must be a block id or null" });
+  }
+  const ids = [...new Set(card_ids.map((d) => d.toLowerCase()))];
+  const blockId = block_id === null ? null : block_id.toLowerCase();
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const found = await client.query(
+      `SELECT c.id, c.deck_id FROM cards c
+       JOIN decks d ON c.deck_id = d.id
+       WHERE c.id = ANY($1::uuid[]) AND ${canEditDeckSql("d", "$2")}
+         AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+       FOR UPDATE OF c`,
+      [ids, req.user.id]
+    );
+    if (found.rowCount !== ids.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Card not found" });
+    }
+    const deckIds = new Set(found.rows.map((r) => r.deck_id));
+    if (deckIds.size !== 1) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "All cards must be in the same deck" });
+    }
+    const [deckId] = deckIds;
+
+    if (blockId !== null) {
+      const deck = await client.query(`SELECT blocks FROM decks WHERE id = $1`, [deckId]);
+      if (!blockIdsOf(deck.rows[0]).has(blockId)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Unknown block", code: "block_unknown" });
+      }
+    }
+
+    await client.query(
+      `UPDATE cards SET block_id = $2 WHERE id = ANY($1::uuid[])`,
+      [ids, blockId]
+    );
+
+    await lockDependencyGraph(client);
+    const changed = await removeCrossBlockEdges(client, ids);
+    const rows = await touchCards(client, [...new Set([...ids, ...changed])]);
+
+    await client.query("COMMIT");
+
+    broadcastCardRows("card_updated", rows);
+    res.json(rows);
 
   } catch (err) {
     await client.query("ROLLBACK");

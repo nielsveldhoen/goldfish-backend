@@ -31,12 +31,23 @@ const EFFORT = {
 // Modellen die de fallbacks-parameter accepteren.
 const FALLBACK_MODELS = /^claude-(fable-5|opus-5|sonnet-5-5)/;
 
-export async function complete({ model, system, input, schema, purpose }) {
+export async function complete({ model, system, input, schema, purpose, images = [] }) {
+  // Foto's vóór de tekst: zo leest het model de opdracht met de foto al
+  // in gedachten.
+  const content = images.length === 0
+    ? input
+    : [
+        ...images.map((img) => ({
+          type: "image",
+          source: { type: "base64", media_type: img.mediaType, data: img.data },
+        })),
+        { type: "text", text: input },
+      ];
   const params = {
     model,
     max_tokens: 32000,
     system,
-    messages: [{ role: "user", content: input }],
+    messages: [{ role: "user", content }],
     output_config: {
       effort: EFFORT[purpose] || "medium",
       format: { type: "json_schema", schema },

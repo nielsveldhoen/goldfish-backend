@@ -206,23 +206,76 @@ Elke migratie met `_down`, zoals de rest.
   (HiveField 13, default leeg).
 - **Routes:** `PUT /cards/:id/dependencies { depends_on: [...] }`
   (vervangt de set; via de write-queue, zoals andere kaartmutaties).
-- **Poort (client, `session_cards.dart`):** een nieuwe kaart (leeg log)
-  valt uit de pool zolang een voorwaarde niet "gekend" is. Gekend = log
-  niet leeg én laatste antwoord goed (score 1–5); één constante, later
-  te verfijnen. Een voorwaarde telt als gekend wanneer hij niet te
-  beoordelen is: verwijderd, deck inactief, of geen toegang — een
-  afhankelijkheid mag een kaart nooit permanent opsluiten.
-- **Voorwaarde in een deck dat niet lokaal staat:** het deck wordt bij de
-  sessiestart opgehaald via het bestaande eerste-opening-pad.
+- **Alleen volgorde, alleen binnen een blok (besluit Niels 2026-11-18).**
+  Kaartafhankelijkheden houden een kaart niet meer uit een sessie; dat doet
+  het blok (§1b). Een afhankelijkheid ligt altijd binnen één blok; een losse
+  kaart (geen blok) heeft er geen. De route weigert het anders
+  (`dependency_other_block`, `dependency_no_block`), de trigger (039) ook,
+  en een kaart die van blok wisselt of los komt verliest zijn randen.
+  Migratie 039 heeft alle bestaande afhankelijkheden (van vóór de blokken)
+  verwijderd. De oude poort per kaart is weg.
 - **Volgorde:** de trainingsmodus sorteert topologisch binnen de batch;
   bij gelijke rang blijft de huidige volgorde.
-- **Tallies:** ongewijzigd in v1. Geblokkeerde kaarten tellen mee als
-  "nieuw"; de deck-editor toont een slotje met "wacht op: …".
+- **Tallies:** ongewijzigd. Wachtende kaarten tellen mee als "nieuw".
 - **Bij verwijderen van een kaart** verdwijnen zijn randen mee.
 - **UI:** in de deck-editor per kaart "hangt af van" (zoeken over eigen
   decks), en bulk op een selectie.
 - **AI:** job-soort `dependencies` stelt randen voor tussen een
   selectie en een bron-deck (voorstel-soort `dependency`).
+
+## 1b — Blokken (besluit Niels 2026-11-18)
+
+Een deck wordt opgedeeld in **blokken** die je als geheel leert voordat je
+verder gaat: geologische tijd eerst de eonen, als laatste de etages. Een blok
+kan van meerdere blokken uit hetzelfde deck afhangen (graaf zonder cycli),
+zodat je één tak afmaakt (Cenozoïcum tot op de etages) voordat de rest komt.
+
+- **Opslag (migratie 038):** `decks.blocks` jsonb
+  `[{id, name, depends_on: [blockId…]}]` in weergavevolgorde — altijd als
+  geheel vervangen, reist mee op de deckrij in de sync. `cards.block_id`
+  (NULL = los), reist mee op de kaartrij. Geen eigen tabel of tombstones.
+- **Routes:** `PUT /decks/:id/blocks` (vervangt de lijst; schrijfrecht op
+  de kaarten volstaat, dus ook editors; kaarten in een verdwenen blok worden
+  los) en `POST /cards/set-block {card_ids, block_id|null}`. Beide via de
+  write-queue (`set_deck_blocks`, `set_card_block`).
+- **Gekend:** elke kaart van het blok geoefend én `recentScore ≥ 30`
+  (`kBlockKnownMinScore`). Een leeg blok is gekend. Telt over de kaarten
+  die meetellen (deckstatus: core-only telt alleen kern).
+- **Poort (client, `BlockGate` in `session_cards.dart`):** een NIEUWE kaart
+  komt pas in een sessie als elk blok waar zijn blok (direct) van afhangt
+  gekend is. Een geoefende kaart wordt nooit tegengehouden. Onbekend blok of
+  verdwenen voorwaarde = geen poort.
+- **In de sessie (training, `TrainingMode`):** de wachtende kaarten gaan mee
+  de sessie in. Zodra hun blokken gekend raken (de poort leest de scores van
+  deze sessie), komen ze vanzelf in de volgende batch: **automatisch
+  doorgaan**. Nieuwe kaarten staan per blok bij elkaar, lagere blokken
+  eerst, en een batch nieuwe kaarten mengt geen blokken.
+- **Forceren:** is alles op en wachten er nog kaarten, dan vraagt de app
+  "toch doorgaan?". Bij ja wordt één blok voor deze sessie als gekend
+  behandeld: van de blokken die een wachtende kaart tegenhouden en zelf open
+  zijn, het **hoogste niveau** (langste keten voorwaarden), daarbinnen de
+  **beste gemiddelde score**; een kandidaat die niets vrijmaakt wordt
+  overgeslagen. De kaarten die vrijkomen worden geoefend, daarna volgt de
+  vraag opnieuw. Niet na de foutengrens (dan is het pauze). Wordt niet
+  opgeslagen: de volgende sessie zijn die kaarten geoefend en dus vrij.
+- **UI:** de deckeditor groepeert de kaarten per blok, in de volgorde van
+  het deck: een gekleurde kop per blok (naam, kaarten/gekend, "wacht op …",
+  voorwaarden, + om er een kaart in te zetten), elke kaart met een streep in
+  de blokkleur, losse kaarten als laatste groep. Boven de lege kaart staat
+  in welk blok de nieuwe kaart komt (`POST /cards` met `block_id`). Menu
+  "Blokken" voor beheer (toevoegen, hernoemen, volgorde, voorwaarden,
+  verwijderen); in de selectiebalk "Naar blok". De kiezer voor
+  kaartafhankelijkheden toont alleen kaarten uit hetzelfde blok.
+- **Tellers:** wachtende kaarten tellen gewoon als nieuw (dashboard,
+  startpaneel); de poort verandert geen tallies.
+- **AI (migratie 039):** job-soort `blocks` stelt over de gekozen kaarten één
+  complete indeling voor (voorstel `blocks`): blokken met naam, voorwaarden
+  en kaarten; een bestaand blok dat het model aanhoudt behoudt zijn id, een
+  rand die een cirkel zou sluiten valt weg. Accepteren zet de voorgestelde
+  blokken vooraan in `decks.blocks` (bestaande die niet genoemd zijn
+  blijven erachter) en verhuist de kaarten; aanpassen = hernoemen of blokken
+  weglaten. Splitsen/samenvoegen erven het blok van de (eerste) bron;
+  voorgestelde kaartafhankelijkheden buiten het eigen blok vallen weg.
 
 ## 2 — AI-fundament
 
@@ -390,8 +443,8 @@ A en B kunnen naast elkaar.
 
 1. **Poort alleen voor nieuwe kaarten** (kernbeslissing 6) — of moet een
    geleerde zin ook wachten als een woord wegzakt? Voorstel: nee.
-2. **Drempel "gekend"** — voorstel: laatste antwoord goed. Strenger
-   (bijv. `stable_score` boven een grens) kan zonder schemawijziging.
+2. **Drempel "gekend"** — besloten (Niels, 2026-11-18): per blok, elke
+   kaart geoefend en `recent_score ≥ 30` (§1b).
 3. **Mag een editor van een gedeeld deck AI-jobs draaien, en op wiens
    verbruik?** Besloten (Niels, 2026-11-15): alleen wie AI in zijn eigen
    abonnement heeft, en op diens verbruik — zo werkt het al (entitlement

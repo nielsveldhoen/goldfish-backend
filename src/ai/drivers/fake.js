@@ -88,6 +88,20 @@ function defaultAnswer(task, data, instruction) {
         links: first ? (data.cards || []).map((c) => ({ ref: c.ref, depends_on: [first.ref] })) : [],
       };
     }
+    case "blocks": {
+      // Twee blokken: de eerste helft van de kaarten, en de rest die ervan
+      // afhangt. Een bestaand blok wordt hergebruikt als eerste.
+      const cards = data.cards || [];
+      const half = Math.ceil(cards.length / 2);
+      const firstKey = (data.blocks || [])[0]?.ref ?? "n1";
+      return {
+        blocks: [
+          { key: firstKey, name: "Basis", depends_on: [], cards: cards.slice(0, half).map((c) => c.ref) },
+          { key: "n2", name: "Verder", depends_on: [firstKey], cards: cards.slice(half).map((c) => c.ref) },
+        ],
+        note: "nep-indeling",
+      };
+    }
     case "knowledge_chunk":
       return { content: knowledgeText((data.cards || []).map((c) => `- ${c.question}: ${c.answer}`)) };
     case "knowledge_merge":
@@ -150,10 +164,13 @@ function defaultAnswer(task, data, instruction) {
   }
 }
 
-export async function complete({ model, system, input, purpose }) {
+export async function complete({ model, system, input, purpose, images = [] }) {
   const { data, instruction } = parseInput(input);
   const task = data.task;
-  fakeCalls.push({ task, purpose, data, instruction, system, input, model });
+  // Van een foto alleen het type en de grootte: ook de nepdriver bewaart hem
+  // niet.
+  const photos = images.map((img) => ({ mediaType: img.mediaType, base64Length: img.data.length }));
+  fakeCalls.push({ task, purpose, data, instruction, system, input, model, images: photos });
 
   let json;
   if (handler) json = await handler({ task, data, instruction, purpose, system, input });

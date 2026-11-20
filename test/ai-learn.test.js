@@ -35,7 +35,7 @@ after(async () => {
 
 describe("POST /ai/check-answer", () => {
   test("entitlement ai_answer_check vereist", async () => {
-    const res = await check(freeToken, { question: "q", expected: "a", answer: "a" });
+    const res = await check(freeToken, { deck_id: deck.id, question: "q", expected: "a", answer: "a" });
     assert.equal(res.status, 403);
     assert.equal(res.body.entitlement, "ai_answer_check");
   });
@@ -64,43 +64,73 @@ describe("POST /ai/check-answer", () => {
   });
 
   test("leeg antwoord zonder AI-call; validatie", async () => {
-    const empty = await check(token, { question: "q", expected: "a", answer: "  " });
+    const empty = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "  " });
     assert.equal(empty.status, 200);
     assert.equal(empty.body.verdict, "wrong");
     assert.equal(fakeCalls.length, 0);
-    assert.equal((await check(token, { question: "q", answer: "a" })).status, 400);
+    assert.equal((await check(token, { deck_id: deck.id, question: "q", answer: "a" })).status, 400);
     assert.equal((await check(token, { question: "q", expected: "a", answer: "a", deck_id: "x" })).status, 400);
-    assert.equal((await check(token, { question: "q", expected: "a", answer: "a", model: "gpt" })).status, 400);
+    assert.equal((await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "a", model: "gpt" })).status, 400);
+    // Zonder deck geen taal: deck_id is verplicht, en het deck moet leesbaar zijn.
+    assert.equal((await check(token, { question: "q", expected: "a", answer: "b" })).status, 400);
+    const foreign = await createDeck(other.id, "Niet van jou");
+    assert.equal((await check(token, { deck_id: foreign.id, question: "q", expected: "a", answer: "b" })).status, 404);
+    assert.equal(fakeCalls.length, 0);
   });
 
   test("goed volgens de kaart (na normaliseren) of een goed antwoord: geen AI-call", async () => {
-    const same = await check(token, { question: "q", expected: "De hond.", answer: "de  hond" });
+    const same = await check(token, { deck_id: deck.id, question: "q", expected: "De hond.", answer: "de  hond" });
     assert.equal(same.body.verdict, "correct");
     assert.equal(same.body.matched, true);
     assert.equal(same.body.cost, null);
     const alt = await check(token, {
-      question: "q", expected: "de hond", answer: "Één HOND",
+      deck_id: deck.id, question: "q", expected: "de hond", answer: "Één HOND",
       answer_check: { accepted: ["een hond"], ignore: { accents: true } },
     });
     assert.equal(alt.body.matched, true);
     // Hoofdletters tellen als de kaart dat zegt.
     const strict = await check(token, {
-      question: "q", expected: "Berlijn", answer: "berlijn", answer_check: { ignore: { case: false } },
+      deck_id: deck.id, question: "q", expected: "Berlijn", answer: "berlijn", answer_check: { ignore: { case: false } },
     });
     assert.equal(strict.body.matched, false);
     assert.equal(fakeCalls.length, 1);
-    assert.equal((await check(token, { question: "q", expected: "a", answer: "b", answer_check: { x: 1 } })).status, 400);
+    assert.equal((await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", answer_check: { x: 1 } })).status, 400);
   });
 
   test("half goed bestaat niet: alleen correct of wrong", async () => {
     setFakeHandler(() => ({ verdict: "almost", feedback: "" }));
-    const res = await check(token, { question: "q", expected: "a", answer: "b" });
+    const res = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b" });
     assert.equal(res.status, 502);
+  });
+
+  test("feedback in de taal van het deck; deck zonder taal: app-taal; geen controle achteraf", async () => {
+    await pool.query(`UPDATE decks SET language = 'es' WHERE id = $1`, [deck.id]);
+    const body = { deck_id: deck.id, question: "hond", expected: "el perro", answer: "perro", language: "en" };
+
+    // De decktaal gaat voor de app-taal; wat het model schrijft wordt niet
+    // nagekeken (één call, de feedback blijft staan).
+    resetFake();
+    setFakeHandler(({ task }) => (task !== "answer_check" ? undefined
+      : { language: "es", verdict: "wrong", feedback: "Bijna: het lidwoord ontbreekt." }));
+    const res = await check(token, body);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.language, "es");
+    assert.equal(res.body.feedback, "Bijna: het lidwoord ontbreekt.");
+    assert.equal(res.body.cost.calls, 1);
+    assert.equal(fakeCalls.length, 1);
+    assert.match(fakeCalls.at(-1).input, /en español/);
+
+    // Deck zonder taal: de meegestuurde taal van de app.
+    await pool.query(`UPDATE decks SET language = NULL WHERE id = $1`, [deck.id]);
+    const bare = await check(token, body);
+    assert.equal(bare.body.language, "en");
+    setFakeHandler(null);
+    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deck.id]);
   });
 
   test("onbruikbaar oordeel: 502", async () => {
     setFakeHandler(() => ({ verdict: "misschien", feedback: "" }));
-    const res = await check(token, { question: "q", expected: "a", answer: "b" });
+    const res = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b" });
     assert.equal(res.status, 502);
   });
 });

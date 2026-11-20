@@ -8,12 +8,12 @@ import { pool } from "../src/db.js";
 import { waitForJob } from "../src/ai/jobs.js";
 import { resetFake, setFakeHandler } from "../src/ai/drivers/fake.js";
 import {
-  tokenFor, createUser, createDeck, createCardWith, createProgressWith,
+  tokenFor, createUser, createDeck, createCardWith, createProgressWith, createBlock,
   createAcceptedShare, grantProduct, liveProgress, cleanupUser, closePool,
 } from "./helpers.js";
 
 let owner, ownerToken, reader;
-let deck;
+let deck, block;
 
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
@@ -50,6 +50,8 @@ before(async () => {
   await grantProduct(owner.id);
   reader = await createUser();
   deck = await createDeck(owner.id, "Geschiedenis");
+  // Afhankelijkheden bestaan alleen binnen een blok (migratie 039).
+  block = await createBlock(deck.id);
   await createAcceptedShare(deck.id, owner.id, reader.id);
 });
 
@@ -62,7 +64,7 @@ after(async () => {
 
 describe("splitsen 1 → N", () => {
   test("met behoud: ieders rij naar elk deel, bron krijgt een tombstone", async () => {
-    const card = await createCardWith(deck.id, "wanneer en waar?", "1648, Münster");
+    const card = await createCardWith(deck.id, "wanneer en waar?", "1648, Münster", { blockId: block });
     await createProgressWith(owner.id, card.id, { stable: 7, remote: 5, core: true, repetitions: "log-owner" });
     await createProgressWith(reader.id, card.id, { stable: 3, repetitions: "log-reader" });
 
@@ -96,7 +98,7 @@ describe("splitsen 1 → N", () => {
   });
 
   test("zonder behoud: delen beginnen nieuw", async () => {
-    const card = await createCardWith(deck.id, "wie en wat?", "x, y");
+    const card = await createCardWith(deck.id, "wie en wat?", "x, y", { blockId: block });
     await createProgressWith(owner.id, card.id);
     setFakeHandler(splitInTwo);
     const { proposals } = await runJob({ deck_id: deck.id, kind: "split", card_ids: [card.id] });
@@ -109,9 +111,9 @@ describe("splitsen 1 → N", () => {
   });
 
   test("delen erven de inkomende en uitgaande randen", async () => {
-    const base = await createCardWith(deck.id, "basis", "b");
-    const middle = await createCardWith(deck.id, "midden (twee feiten)", "m");
-    const top = await createCardWith(deck.id, "top", "t");
+    const base = await createCardWith(deck.id, "basis", "b", { blockId: block });
+    const middle = await createCardWith(deck.id, "midden (twee feiten)", "m", { blockId: block });
+    const top = await createCardWith(deck.id, "top", "t", { blockId: block });
     await setDeps(middle.id, [base.id]);
     await setDeps(top.id, [middle.id]);
 
@@ -130,7 +132,7 @@ describe("splitsen 1 → N", () => {
   });
 
   test("eigen delen meegeven bij accepteren; één deel is geen splitsing", async () => {
-    const card = await createCardWith(deck.id, "drie dingen", "a, b, c");
+    const card = await createCardWith(deck.id, "drie dingen", "a, b, c", { blockId: block });
     setFakeHandler(splitInTwo);
     const { proposals } = await runJob({ deck_id: deck.id, kind: "split", card_ids: [card.id] });
 
@@ -151,8 +153,8 @@ describe("samenvoegen N → 1", () => {
   });
 
   test("met behoud: de zwakste bron per gebruiker, alleen bij voortgang op alle bronnen", async () => {
-    const a = await createCardWith(deck.id, "a", "1");
-    const b = await createCardWith(deck.id, "b", "2");
+    const a = await createCardWith(deck.id, "a", "1", { blockId: block });
+    const b = await createCardWith(deck.id, "b", "2", { blockId: block });
     // Eigenaar: voortgang op beide; b is het zwakst en a is kern.
     await createProgressWith(owner.id, a.id, { stable: 8, core: true, repetitions: "sterk" });
     await createProgressWith(owner.id, b.id, { stable: 2, repetitions: "zwak" });
@@ -179,8 +181,8 @@ describe("samenvoegen N → 1", () => {
   });
 
   test("bij gelijke score wint de vroegste due_date; zonder behoud geen voortgang", async () => {
-    const a = await createCardWith(deck.id, "c", "1");
-    const b = await createCardWith(deck.id, "d", "2");
+    const a = await createCardWith(deck.id, "c", "1", { blockId: block });
+    const b = await createCardWith(deck.id, "d", "2", { blockId: block });
     await createProgressWith(owner.id, a.id, { stable: 4, due: "2026-03-01", repetitions: "later" });
     await createProgressWith(owner.id, b.id, { stable: 4, due: "2026-02-01", repetitions: "eerder" });
     setFakeHandler(mergeAll);
@@ -188,8 +190,8 @@ describe("samenvoegen N → 1", () => {
     let res = await accept(proposals[0].id, { keep_scores: true });
     assert.equal(res.body.cards[0].repetitions, "eerder");
 
-    const c = await createCardWith(deck.id, "e", "1");
-    const d = await createCardWith(deck.id, "f", "2");
+    const c = await createCardWith(deck.id, "e", "1", { blockId: block });
+    const d = await createCardWith(deck.id, "f", "2", { blockId: block });
     await createProgressWith(owner.id, c.id);
     await createProgressWith(owner.id, d.id);
     ({ proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [c.id, d.id] }));
@@ -198,10 +200,10 @@ describe("samenvoegen N → 1", () => {
   });
 
   test("randen: vereniging zonder zelfverwijzing, en geen cyclus", async () => {
-    const base = await createCardWith(deck.id, "basis2", "b");
-    const a = await createCardWith(deck.id, "g", "1");
-    const b = await createCardWith(deck.id, "h", "2");
-    const top = await createCardWith(deck.id, "top2", "t");
+    const base = await createCardWith(deck.id, "basis2", "b", { blockId: block });
+    const a = await createCardWith(deck.id, "g", "1", { blockId: block });
+    const b = await createCardWith(deck.id, "h", "2", { blockId: block });
+    const top = await createCardWith(deck.id, "top2", "t", { blockId: block });
     await setDeps(a.id, [base.id]);
     await setDeps(b.id, [a.id]); // onderlinge rand: mag geen zelfverwijzing worden
     await setDeps(top.id, [b.id]);
@@ -215,9 +217,9 @@ describe("samenvoegen N → 1", () => {
     assert.deepEqual(await depsOf(top.id), [merged.id]);
 
     // A→B en B→X; A en X samenvoegen zou N→B→N geven: één rand valt weg.
-    const x = await createCardWith(deck.id, "x", "1");
-    const mid = await createCardWith(deck.id, "mid", "2");
-    const y = await createCardWith(deck.id, "y", "3");
+    const x = await createCardWith(deck.id, "x", "1", { blockId: block });
+    const mid = await createCardWith(deck.id, "mid", "2", { blockId: block });
+    const y = await createCardWith(deck.id, "y", "3", { blockId: block });
     await setDeps(mid.id, [x.id]);
     await setDeps(y.id, [mid.id]);
     const second = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [x.id, y.id] });
@@ -230,9 +232,9 @@ describe("samenvoegen N → 1", () => {
   });
 
   test("een model dat een kaart in twee samenvoegingen stopt: alleen de eerste telt", async () => {
-    const a = await createCardWith(deck.id, "i", "1");
-    const b = await createCardWith(deck.id, "j", "2");
-    const c = await createCardWith(deck.id, "k", "3");
+    const a = await createCardWith(deck.id, "i", "1", { blockId: block });
+    const b = await createCardWith(deck.id, "j", "2", { blockId: block });
+    const c = await createCardWith(deck.id, "k", "3", { blockId: block });
     setFakeHandler(() => ({
       merges: [
         { refs: ["k1", "k2"], question: "ij", answer: "12", note: "" },

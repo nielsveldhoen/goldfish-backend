@@ -23,6 +23,7 @@ export const PURPOSES = Object.freeze({
   SPLIT: "split",
   MERGE: "merge",
   DEPENDENCIES: "dependencies", // afhankelijkheden voorstellen
+  BLOCKS: "blocks",             // een blokindeling voorstellen (AI_PLAN §1b)
   KNOWLEDGE: "knowledge",       // kennistekst maken of bijwerken
   INSIGHT_GENERATE: "insight_generate",
   INSIGHT_GRADE: "insight_grade",
@@ -33,11 +34,9 @@ export const PURPOSES = Object.freeze({
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
 });
 
-// Sonnet voor bewerken en de kennistekst (die maak je één keer, en alles
-// leunt erop). Haiku voor wat vaak en per vraag gebeurt: inzichtvragen maken
-// en beoordelen, en de antwoordcontrole in een reviewsessie. Per opdracht kan
-// de gebruiker altijd een ander model kiezen.
-const BULK_MODEL = "claude-sonnet-5-5";
+// Alleen Haiku, voor alle doelen en alle gebruikers (niels, 2026-11-20).
+// Sonnet/Opus/Fable zijn niet meer kiesbaar; zie DEFAULT_MODEL_CHOICES.
+const BULK_MODEL = "claude-haiku-5-5";
 const FAST_MODEL = "claude-haiku-5-5";
 
 const DEFAULT_MODELS = {
@@ -46,6 +45,7 @@ const DEFAULT_MODELS = {
   [PURPOSES.SPLIT]: BULK_MODEL,
   [PURPOSES.MERGE]: BULK_MODEL,
   [PURPOSES.DEPENDENCIES]: BULK_MODEL,
+  [PURPOSES.BLOCKS]: BULK_MODEL,
   [PURPOSES.KNOWLEDGE]: BULK_MODEL,
   [PURPOSES.INSIGHT_GENERATE]: FAST_MODEL,
   [PURPOSES.INSIGHT_GRADE]: FAST_MODEL,
@@ -81,9 +81,6 @@ export function aiIsLocal() {
 // volgorde in de app: goedkoop naar sterk.
 const DEFAULT_MODEL_CHOICES = [
   "claude-haiku-5-5",
-  "claude-sonnet-5-5",
-  "claude-opus-5-5",
-  "claude-fable-5-2",
 ];
 
 export function modelChoices() {
@@ -117,6 +114,9 @@ export const AI_LIMITS = Object.freeze({
   // Samenvoegen en afhankelijkheden hebben het overzicht nodig: één call.
   MAX_MERGE_CARDS: 120,
   MAX_DEPENDENCY_SOURCE_CARDS: 600,
+  // Blokindeling: per bestaand blok zoveel kaarten als voorbeeld van wat erin
+  // hoort.
+  BLOCK_EXAMPLE_CARDS: 12,
   // Kennistekst: kaarten per deeltekst, en vanaf hoeveel gewijzigde kaarten
   // bijwerken duurder is dan opnieuw maken.
   KNOWLEDGE_CHUNK_CARDS: 150,

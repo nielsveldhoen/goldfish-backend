@@ -29,9 +29,9 @@ after(async () => {
 describe("quota", () => {
   test("decks: de derde levende deck → 403 quota_exceeded", async () => {
     const t = auth(tokenFor(owner.id));
-    assert.equal((await request(app).post("/v2/decks").set(t).send({ title: "A" })).status, 201);
-    assert.equal((await request(app).post("/v2/decks").set(t).send({ title: "B" })).status, 201);
-    const res = await request(app).post("/v2/decks").set(t).send({ title: "C" });
+    assert.equal((await request(app).post("/v2/decks").set(t).send({ title: "A", language: "nl" })).status, 201);
+    assert.equal((await request(app).post("/v2/decks").set(t).send({ title: "B", language: "nl" })).status, 201);
+    const res = await request(app).post("/v2/decks").set(t).send({ title: "C", language: "nl" });
     assert.equal(res.status, 403);
     assert.equal(res.body.code, "quota_exceeded");
     assert.equal(res.body.quota, "decks");

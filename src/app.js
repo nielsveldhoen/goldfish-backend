@@ -83,7 +83,13 @@ app.use(cors(corsOptions));
 // Preflight (OPTIONS) voor álle routes expliciet afhandelen.
 app.options(/.*/, cors(corsOptions));
 
-app.use(express.json({ limit: "1mb" }));
+// Een AI-job mag een foto meekrijgen (base64, tot 5 MB, zie ai/jobImages.js).
+// Die body leest de route zelf, met een ruimere grens en pas ná de controle
+// van het token — zo kan niemand zonder account 8 MB laten inlezen.
+export const AI_JOBS_PATH = "/v2/ai/jobs";
+const jsonDefault = express.json({ limit: "1mb" });
+app.use((req, res, next) =>
+  req.method === "POST" && req.path === AI_JOBS_PATH ? next() : jsonDefault(req, res, next));
 // Alleen voor het wachtwoord-reset-browserformulier (POST /auth/reset-password).
 app.use(express.urlencoded({ extended: false, limit: "10kb" }));
 

@@ -43,7 +43,7 @@ describe("schaduwkosten", () => {
   });
 
   test("model per doel is per env te overschrijven", () => {
-    assert.equal(modelFor(PURPOSES.KNOWLEDGE), "claude-sonnet-5-5");
+    assert.equal(modelFor(PURPOSES.KNOWLEDGE), "claude-haiku-5-5");
     assert.equal(modelFor(PURPOSES.INSIGHT_GENERATE), "claude-haiku-5-5");
     assert.equal(modelFor(PURPOSES.INSIGHT_GRADE), "claude-haiku-5-5");
     assert.equal(modelFor(PURPOSES.ANSWER_CHECK), "claude-haiku-5-5");
@@ -145,10 +145,9 @@ describe("GET /ai/usage", () => {
     assert.ok(Math.abs(insight.used_usd - 0.0024) < 1e-9);
     assert.equal(authoring.reached, false);
 
-    // De kiesbare modellen, goedkoop naar sterk, met hun prijs.
-    assert.deepEqual(res.body.model_choices.map((m) => m.id),
-      ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
-    assert.equal(res.body.model_choices[1].output_usd_per_mtok, 10);
+    // Alleen Haiku is kiesbaar, met zijn prijs.
+    assert.deepEqual(res.body.model_choices.map((m) => m.id), ["claude-haiku-5-5"]);
+    assert.equal(res.body.model_choices[0].output_usd_per_mtok, 0.5);
   });
 
   test("ongeldige since geeft 400; zonder token 401", async () => {

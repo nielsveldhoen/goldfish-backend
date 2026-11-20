@@ -25,6 +25,7 @@ import {
   touchCards,
   MAX_DEPENDENCIES_PER_CARD,
 } from "../utils/cardDeps.js";
+import { parseBlocks, removeCrossBlockEdges, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -102,6 +103,47 @@ export function mergePayload(kind, stored, override) {
         replace: true,
       };
     }
+    case "blocks": {
+      // Aanpassen = blokken hernoemen, weglaten en herschikken, en kaarten
+      // eruit halen (card_ids: een deel van wat het voorstel in dat blok
+      // zette; de rest blijft waar hij stond). Alleen blokken uit het
+      // voorstel; wie wegvalt verdwijnt ook uit andermans depends_on.
+      if (override.blocks === undefined) return stored;
+      if (!Array.isArray(override.blocks)) fail("blocks must be an array");
+      const byId = new Map(stored.blocks.map((b) => [b.id, b]));
+      const next = [];
+      for (const o of override.blocks) {
+        const b = byId.get(o?.id);
+        if (!b || next.some((x) => x.id === b.id)) fail("blocks must name blocks of this proposal");
+        const name = o.name === undefined ? b.name : o.name;
+        if (typeof name !== "string" || name.trim() === "" || name.trim().length > MAX_BLOCK_NAME) {
+          fail(`Block name must be 1-${MAX_BLOCK_NAME} characters`);
+        }
+        let cardIds = b.card_ids ?? [];
+        if (o.card_ids !== undefined) {
+          if (!Array.isArray(o.card_ids)
+              || o.card_ids.some((id) => typeof id !== "string" || !cardIds.includes(id))) {
+            fail("card_ids must be cards this proposal put in the block");
+          }
+          const keepCards = new Set(o.card_ids);
+          cardIds = cardIds.filter((id) => keepCards.has(id));
+        }
+        next.push({
+          ...b,
+          name: name.trim(),
+          card_ids: cardIds,
+          cards: (b.cards ?? []).filter((c) => cardIds.includes(c.id)),
+        });
+      }
+      const keep = new Set(next.map((b) => b.id));
+      return {
+        ...stored,
+        blocks: next.map((b) => ({
+          ...b,
+          depends_on: b.depends_on.filter((d) => keep.has(d) || !byId.has(d)),
+        })),
+      };
+    }
     case "knowledge": {
       if (override.content === undefined) return stored;
       const err = invalidString(override.content, "content", AI_LIMITS.KNOWLEDGE_MAX, { required: true });
@@ -115,10 +157,14 @@ export function mergePayload(kind, stored, override) {
 
 // ── Bouwstenen ───────────────────────────────────────────────────────────────
 
-async function insertCard(client, deckId, { question, answer }) {
+// `blockOf`: een bronkaart waarvan de nieuwe kaart het blok erft (splitsen,
+// samenvoegen); zonder bron komt de kaart los te staan.
+async function insertCard(client, deckId, { question, answer }, blockOf = null) {
   const { rows } = await client.query(
-    `INSERT INTO cards (deck_id, question, answer) VALUES ($1, $2, $3) RETURNING id`,
-    [deckId, question, answer]
+    `INSERT INTO cards (deck_id, question, answer, block_id)
+     VALUES ($1, $2, $3, (SELECT block_id FROM cards WHERE id = $4::uuid))
+     RETURNING id`,
+    [deckId, question, answer, blockOf]
   );
   return rows[0].id;
 }
@@ -174,7 +220,7 @@ async function applyDelete(client, p) {
 async function applySplit(client, p, payload, keepScores) {
   const sourceId = p.source_card_ids[0];
   const newIds = [];
-  for (const card of payload.cards) newIds.push(await insertCard(client, p.deck_id, card));
+  for (const card of payload.cards) newIds.push(await insertCard(client, p.deck_id, card, sourceId));
 
   if (keepScores) {
     // Ieders voortgang naar elk van de delen; de kern-vlag gaat mee.
@@ -211,7 +257,9 @@ async function applySplit(client, p, payload, keepScores) {
 
 async function applyMerge(client, p, payload, keepScores) {
   const sources = p.source_card_ids;
-  const newId = await insertCard(client, p.deck_id, payload);
+  // Het blok van de eerste bron; randen naar bronnen uit een ander blok
+  // vallen verderop weg (addDependencies houdt alleen hetzelfde blok aan).
+  const newId = await insertCard(client, p.deck_id, payload, sources[0]);
 
   if (keepScores) {
     // Per gebruiker de zwakste bron (laagste stable_score, bij gelijk de
@@ -300,6 +348,53 @@ async function applyDependency(client, p, payload) {
   return { updatedIds: [id] };
 }
 
+// Een blokindeling (AI_PLAN §1b): de blokken uit het voorstel, in die
+// volgorde, gevolgd door de bestaande blokken die het voorstel niet noemt.
+// Kaarten gaan naar hun voorgestelde blok; afhankelijkheden die daarna over
+// een blokgrens lopen vervallen. Kaarten die intussen weg zijn of naar een
+// ander deck wezen worden overgeslagen.
+async function applyBlocks(client, p, payload) {
+  const deck = await client.query(
+    `SELECT blocks FROM decks WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+    [p.deck_id]
+  );
+  if (deck.rowCount === 0) throw new ProposalError(404, "proposal_not_found", "Deck not found");
+  const current = Array.isArray(deck.rows[0].blocks) ? deck.rows[0].blocks : [];
+  const proposedIds = new Set(payload.blocks.map((b) => b.id));
+  const all = [
+    ...payload.blocks.map((b) => ({ id: b.id, name: b.name, depends_on: b.depends_on })),
+    ...current.filter((b) => !proposedIds.has(b.id)),
+  ];
+  // Een voorwaarde naar een blok dat intussen verdwenen is valt weg.
+  const ids = new Set(all.map((b) => b.id));
+  const parsed = parseBlocks(all.map((b) => ({
+    ...b,
+    depends_on: (b.depends_on ?? []).filter((d) => ids.has(d)),
+  })));
+  if (parsed.error) throw new ProposalError(400, parsed.code, parsed.error);
+  const blocks = parsed.blocks;
+
+  await client.query(`UPDATE decks SET blocks = $2::jsonb WHERE id = $1`,
+    [p.deck_id, JSON.stringify(blocks)]);
+
+  const moved = [];
+  for (const b of payload.blocks) {
+    if (!Array.isArray(b.card_ids) || b.card_ids.length === 0) continue;
+    const { rows } = await client.query(
+      `UPDATE cards SET block_id = $3
+       WHERE id = ANY($1::uuid[]) AND deck_id = $2 AND deleted_at IS NULL
+         AND block_id IS DISTINCT FROM $3
+       RETURNING id`,
+      [b.card_ids, p.deck_id, b.id]
+    );
+    moved.push(...rows.map((r) => r.id));
+  }
+  await lockDependencyGraph(client);
+  const changed = await removeCrossBlockEdges(client, moved);
+  const touched = await touchCards(client, changed.filter((id) => !moved.includes(id)));
+  return { updatedIds: moved, touched, deckBlocks: true };
+}
+
 async function applyKnowledge(client, p, payload, userId, edited) {
   await client.query(
     `INSERT INTO deck_knowledge (deck_id, content, based_on_cards_at, edited_by_user)
@@ -320,7 +415,7 @@ async function applyKnowledge(client, p, payload, userId, edited) {
 async function cardsForUser(cardIds, userId) {
   if (cardIds.length === 0) return [];
   const { rows } = await pool.query(
-    `SELECT c.id, c.deck_id, c.question, c.answer, c.created_at, c.updated_at,
+    `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
             ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
             ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours,
             ucp.updated_at AS progress_updated_at,
@@ -404,6 +499,7 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
       case "split": result = await applySplit(client, p, payload, keepScores); break;
       case "merge": result = await applyMerge(client, p, payload, keepScores); break;
       case "dependency": result = await applyDependency(client, p, payload); break;
+      case "blocks": result = await applyBlocks(client, p, payload); break;
       case "knowledge":
         result = await applyKnowledge(client, p, payload, userId, override?.content !== undefined);
         break;
@@ -449,6 +545,14 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
   }
   for (const [deckId, rows] of touchedByDeck) fire(broadcastDeck(deckId, "card_updated", rows));
   for (const row of result.progressDeleted ?? []) broadcast(row.user_id, "progress_deleted", row);
+  let deckBlocks = null;
+  if (result.deckBlocks) {
+    const { rows } = await pool.query(`SELECT * FROM decks WHERE id = $1`, [p.deck_id]);
+    if (rows[0]) {
+      deckBlocks = rows[0].blocks;
+      fire(broadcastDeck(p.deck_id, "deck_updated", rows[0]));
+    }
+  }
 
   return {
     proposal_id: proposalId,
@@ -457,6 +561,8 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
     cards: await cardsForUser([...createdIds, ...updatedIds, ...touched.map((t) => t.id)], userId),
     deleted_card_ids: deleted.map((d) => d.id),
     knowledge_updated: result.knowledge === true,
+    // Bij een blokindeling: de nieuwe blokken van het deck.
+    ...(deckBlocks ? { deck_blocks: deckBlocks } : {}),
   };
 }
 

@@ -82,7 +82,10 @@ function normalizeUsage(u = {}) {
 
 // `model`: een door de gebruiker gekozen model (al gecontroleerd tegen
 // modelChoices); zonder gaat het om de standaard voor dit doel.
-export async function complete({ purpose, system, input, schema, userId, jobId = null, model: chosenModel = null }) {
+//
+// `images`: foto's bij de vraag, [{ mediaType, data (base64) }]. Gaan alleen
+// naar de driver en worden nergens bewaard of gelogd.
+export async function complete({ purpose, system, input, schema, userId, jobId = null, model: chosenModel = null, images = [] }) {
   const d = await driver();
   const provider = aiProviderName();
   const requestedModel = chosenModel || modelFor(purpose);
@@ -91,19 +94,21 @@ export async function complete({ purpose, system, input, schema, userId, jobId =
   // vrijgeven pas nadat ai_usage is geschreven.
   const release = userId
     ? await reserveAiCall(userId, purpose,
-        estimateCallUsd(requestedModel, (system?.length ?? 0) + (input?.length ?? 0)))
+        // Een foto telt grofweg als ~1600 tokens invoer (≈ 4800 tekens).
+        estimateCallUsd(requestedModel,
+          (system?.length ?? 0) + (input?.length ?? 0) + images.length * 4800))
     : () => {};
   try {
-    return await callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId });
+    return await callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId, images });
   } finally {
     release();
   }
 }
 
-async function callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId }) {
+async function callAndRecord({ d, provider, requestedModel, purpose, system, input, schema, userId, jobId, images }) {
   let result;
   try {
-    result = await d.complete({ model: requestedModel, system, input, schema, purpose });
+    result = await d.complete({ model: requestedModel, system, input, schema, purpose, images });
   } catch (err) {
     if (err instanceof AiError) throw err;
     console.error(`[ai] ${provider}/${purpose} mislukt:`, err);

@@ -33,10 +33,7 @@ import {
   quizClosing, quizSchema, QUIZ_KINDS,
 } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
-import { completeInLanguage } from "../ai/inLanguage.js";
-import {
-  detectLanguage, languageRule, normalizeLanguage, resolveLanguage,
-} from "../ai/language.js";
+import { aiLanguage, languageRule, normalizeLanguage } from "../ai/language.js";
 import { requireAi, sendAiError } from "./ai.js";
 
 const router = express.Router();
@@ -87,18 +84,19 @@ export function insightInstructions(decks, extra, ideas = "") {
   return parts.join("\n\n");
 }
 
-// De taal van een sessie: de taal waarin de decks geleerd worden
-// (deckinstelling); een deck zonder keuze telt als de taal van de app.
+// De taal van een sessie: bij één deck de taal waarin dat deck geleerd
+// wordt, bij meerdere de taal van de app (appLanguage, van de client). Zie
+// aiLanguage in language.js.
 export function sessionLanguage(decks, appLanguage) {
-  return resolveLanguage({ explicit: decks.map((d) => d.language), appLanguage });
+  return aiLanguage(decks.map((d) => d.language), appLanguage);
 }
 
-// Wat het model zelf schreef, voor de taalcontrole. Het modelantwoord blijft
-// erbuiten: daar staat de meeste geciteerde lesstof in.
-function generatedText(json) {
-  return (Array.isArray(json?.questions) ? json.questions : [])
-    .map((q) => [q?.question, ...(Array.isArray(q?.criteria) ? q.criteria : [])].join("\n"))
-    .join("\n");
+// Beoordelen en doorpraten: in de taal van de sessie. Sessies van vóór
+// migratie 034 hebben er geen; dan dezelfde regel als bij het starten, over
+// de decks van die sessie.
+function questionLanguage(question, appLanguage) {
+  return normalizeLanguage(question.session_language)
+    ?? aiLanguage(question.session_deck_languages ?? [], appLanguage);
 }
 
 function shapeQuestion(q) {
@@ -337,7 +335,7 @@ router.post("/combination", ...guards, aiLimiter, async (req, res) => {
     // Niet meegegeven = de bewaarde ideeën houden.
     const newIdeas = (ideas ?? existing?.ideas ?? "").trim();
     const lang = sessionLanguage(decks, language);
-    const { json } = await completeInLanguage({
+    const { json } = await complete({
       purpose: PURPOSES.INSIGHT_COMBINE,
       system: TASKS.insight_combine.system,
       input: buildInput("insight_combine", {
@@ -347,7 +345,7 @@ router.post("/combination", ...guards, aiLimiter, async (req, res) => {
       schema: TASKS.insight_combine.schema,
       userId: req.user.id,
       model: model ?? null,
-    }, lang, (j) => j?.content ?? "");
+    });
 
     const content = typeof json?.content === "string" ? json.content.trim() : "";
     if (!content || content.length > AI_LIMITS.COMBINATION_MAX) {
@@ -495,7 +493,7 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
     } else if (rows.length > 1) {
       plan = insightPlan(n, rows.length).map((focus) => ({ focus }));
     }
-    const { json } = await completeInLanguage({
+    const { json } = await complete({
       purpose: PURPOSES.INSIGHT_GENERATE,
       system: TASKS.insight_generate.system,
       input: buildInput("insight_generate", {
@@ -512,7 +510,7 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
       schema: insightSchema(lang),
       userId: req.user.id,
       model: model ?? null,
-    }, lang, generatedText);
+    });
 
     // Het deck uit het plan hoort bij de plek waar het model de vraag zette,
     // dus vastgelegd vóór er lege vragen afvallen.
@@ -611,7 +609,7 @@ router.get("/sessions/:id", authMiddleware, async (req, res) => {
 // ========================
 router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
   const { id } = req.params;
-  const { answer } = req.body ?? {};
+  const { answer, language } = req.body ?? {};
   if (!UUID_RE.test(id)) return res.status(404).json({ error: "Question not found" });
 
   const invalid = invalidString(answer, "answer", AI_LIMITS.INSIGHT_ANSWER_MAX, { required: true });
@@ -621,7 +619,9 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
   try {
     const found = await pool.query(
       `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
-              s.language AS session_language
+              s.language AS session_language,
+              ARRAY(SELECT d.language FROM decks d WHERE d.id = ANY(s.deck_ids))
+                AS session_deck_languages
        FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
        WHERE q.id = $1 AND q.user_id = $2`,
       [id, req.user.id]
@@ -634,11 +634,8 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
 
     await assertWithinCap(req.user.id, PURPOSES.INSIGHT_GRADE);
 
-    // Sessies van vóór migratie 034 hebben geen taal: dan de taal waarin de
-    // vraag zelf staat, anders Nederlands.
-    const lang = normalizeLanguage(question.session_language)
-      ?? detectLanguage(question.question, { minHits: 3 }) ?? "nl";
-    const { json } = await completeInLanguage({
+    const lang = questionLanguage(question, language);
+    const { json } = await complete({
       purpose: PURPOSES.INSIGHT_GRADE,
       system: TASKS.insight_grade.system,
       input: buildInput("insight_grade", {
@@ -650,7 +647,7 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
       schema: TASKS.insight_grade.schema,
       userId: req.user.id,
       model: question.session_model ?? null,
-    }, lang, (j) => j?.feedback ?? "");
+    });
 
     const raw = Number(json.score);
     if (!Number.isFinite(raw)) {
@@ -706,7 +703,7 @@ function invalidChat(messages) {
 
 router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
   const { id } = req.params;
-  const { messages } = req.body ?? {};
+  const { messages, language } = req.body ?? {};
   if (!UUID_RE.test(id)) return res.status(404).json({ error: "Question not found" });
   const invalid = invalidChat(messages);
   if (invalid) return res.status(400).json({ error: invalid });
@@ -714,7 +711,9 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
   try {
     const found = await pool.query(
       `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
-              s.language AS session_language
+              s.language AS session_language,
+              ARRAY(SELECT d.language FROM decks d WHERE d.id = ANY(s.deck_ids))
+                AS session_deck_languages
        FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
        WHERE q.id = $1 AND q.user_id = $2`,
       [id, req.user.id]
@@ -728,9 +727,8 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
 
     await assertWithinCap(req.user.id, PURPOSES.INSIGHT_CHAT);
 
-    const lang = normalizeLanguage(question.session_language)
-      ?? detectLanguage(question.question, { minHits: 3 }) ?? "nl";
-    const { json } = await completeInLanguage({
+    const lang = questionLanguage(question, language);
+    const { json } = await complete({
       purpose: PURPOSES.INSIGHT_CHAT,
       system: TASKS.insight_chat.system,
       input: buildInput("insight_chat", {
@@ -745,7 +743,7 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
       schema: TASKS.insight_chat.schema,
       userId: req.user.id,
       model: question.session_model ?? null,
-    }, lang, (j) => j?.reply ?? "");
+    });
 
     const reply = typeof json?.reply === "string" ? json.reply.trim().slice(0, 8000) : "";
     if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
@@ -860,14 +858,8 @@ export function shapeQuizQuestion(q, { random = Math.random, kinds = QUIZ_KINDS 
     : { kind, question, options, correct_indices: indices, explanation };
 }
 
-function quizText(json) {
-  return (Array.isArray(json?.questions) ? json.questions : [])
-    .map((q) => [q?.question, q?.explanation].join("\n"))
-    .join("\n");
-}
-
 router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
-  const { deck_ids, count, model, language, previous_questions, kinds } = req.body ?? {};
+  const { deck_ids, count, model, previous_questions, kinds, language } = req.body ?? {};
 
   if (!Array.isArray(deck_ids) || deck_ids.length === 0
       || deck_ids.some((id) => typeof id !== "string" || !UUID_RE.test(id))) {
@@ -935,7 +927,7 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
     const refs = new Map(decks.map((d, i) => [`d${i + 1}`, d.id]));
     const lang = sessionLanguage(decks, language);
 
-    const { json } = await completeInLanguage({
+    const { json } = await complete({
       purpose: PURPOSES.QUIZ_GENERATE,
       system: TASKS.quiz_generate.system,
       input: buildInput("quiz_generate", {
@@ -947,10 +939,10 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
       schema: quizSchema(lang),
       userId: req.user.id,
       model: model ?? null,
-    }, lang, quizText);
+    });
 
     const questions = [];
-    for (const q of Array.isArray(json?.questions) ? json.questions : []) {
+    for (const q of (Array.isArray(json?.questions) ? json.questions : [])) {
       const shaped = shapeQuizQuestion(q, { kinds: allowedKinds });
       if (!shaped) continue;
       // Onbekende verwijzingen vallen weg; zonder verwijzing telt de vraag
