@@ -372,7 +372,11 @@ fi
 # is Caddy (de tailnet-adressen) of deze machine zelf. Dan klopt het IP uit
 # X-Forwarded-For en telt de rate limiter per apparaat in plaats van alles
 # als 127.0.0.1.
-( cd "$REPO_DIR" && HOST=127.0.0.1 TRUST_PROXY=1 nohup node "$REPO_DIR/src/index.js" >"$RUN_DIR/backend.log" 2>&1 & ) \
+# APP_URL: de links in verificatie- en resetmails. Altijd het tailnet-adres van de API
+# (via Caddy), ook als src/.env nog een oud adres heeft (zoals het opgeheven
+# fedora.<tailnet>.ts.net:3000, waardoor accountactivatie stukging). dotenv
+# overschrijft een al gezette variabele niet.
+( cd "$REPO_DIR" && HOST=127.0.0.1 TRUST_PROXY=1 APP_URL="$TS_API_URL" nohup node "$REPO_DIR/src/index.js" >"$RUN_DIR/backend.log" 2>&1 & ) \
   >/dev/null 2>&1 </dev/null
 for i in $(seq 1 15); do
   curl -s --max-time 2 "http://127.0.0.1:$API_PORT/version" >/dev/null 2>&1 && break
