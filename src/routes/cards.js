@@ -1,5 +1,5 @@
 import express from "express";
-import { FILLER_MIN_CARDS } from "../content/fillerDeck.js";
+import { fillerOwners, fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
@@ -20,28 +20,6 @@ import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
 
 const router = express.Router();
 
-// Het opvuldeck houdt minstens FILLER_MIN_CARDS kaarten (migratie 040).
-// Draait ná de soft-delete binnen de transactie: geeft true als een van
-// [deckIds] een opvuldeck is dat daardoor te weinig kaarten overhoudt.
-async function fillerTooSmall(client, deckIds) {
-  const { rows } = await client.query(
-    `SELECT 1 FROM decks d
-     WHERE d.id = ANY($1::uuid[]) AND d.kind = 'filler'
-       AND (SELECT COUNT(*) FROM cards c
-            WHERE c.deck_id = d.id AND c.deleted_at IS NULL) < $2
-     LIMIT 1`,
-    [deckIds, FILLER_MIN_CARDS]
-  );
-  return rows.length > 0;
-}
-
-function fillerMinError(res) {
-  return res.status(409).json({
-    error: `The filler deck keeps at least ${FILLER_MIN_CARDS} cards`,
-    code: "filler_min_cards",
-    min: FILLER_MIN_CARDS,
-  });
-}
 
 // Gedeelde veldvalidatie voor create/update; geeft een 400-melding of null.
 function invalidCardFields({ question, answer }, { required }) {
@@ -335,9 +313,11 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
       [ids, req.user.id]
     );
 
-    if (await fillerTooSmall(client, [...new Set(result.rows.map((r) => r.deck_id))])) {
+    // Opvuldecks houden samen minstens 3 kaarten (migratie 041).
+    const owners = await fillerOwners(client, [...new Set(result.rows.map((r) => r.deck_id))]);
+    if ((await fillerViolations(client, owners)).length > 0) {
       await client.query("ROLLBACK");
-      return fillerMinError(res);
+      return fillerMinimumError(res);
     }
 
     // Cascade: voortgangsrecords van deze kaarten mee-softdeleten zodat ze
@@ -499,9 +479,11 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "Card not found" });
     }
 
-    if (await fillerTooSmall(client, [result.rows[0].deck_id])) {
+    // Opvuldecks houden samen minstens 3 kaarten (migratie 041).
+    const owners = await fillerOwners(client, [result.rows[0].deck_id]);
+    if ((await fillerViolations(client, owners)).length > 0) {
       await client.query("ROLLBACK");
-      return fillerMinError(res);
+      return fillerMinimumError(res);
     }
 
     // Cascade: voortgangsrecords van deze kaart mee-softdeleten zodat ze niet

@@ -89,6 +89,7 @@ sudo -u postgres psql -d goldfish -f 022_subscriptions.sql
 | `036_deck_language.sql` | `decks.language` (nl/en/de/fr/es, NULL = taal van de app): de taal waarin het deck geleerd wordt, een deckinstelling die meegaat in de sync. Neemt de keuze uit `deck_knowledge.language` over, die niet meer gelezen wordt. Reverse: `036_..._down.sql` | ja, idempotent |
 | `037_insight_combinations.sql` | `insight_combinations` (per gebruiker en gesorteerde set decks: AI-combinatietekst met verbindingen, ideeën van de gebruiker, `based_on` = md5 van de kennisteksten) en `insight_questions.connection` (de verbinding waar een vraag over gaat). Reverse: `037_..._down.sql` | ja, idempotent |
 | `040_filler_deck.sql` | `decks.kind` (`'normal'`/`'filler'`, default `'normal'`) + partial unique index: één opvuldeck per gebruiker. Het deck zelf maakt `POST /decks/filler` (inhoud in `src/content/fillerDeck.js`); de regels (niet verwijderen/delen/inactief, ≥ 3 kaarten) zitten in de routes. **Vereist vóór deploy van de opvuldeck-backend.** Reverse: `040_..._down.sql` | ja, idempotent |
+| `041_multiple_filler_decks.sql` | meerdere opvuldecks per gebruiker: de unieke index van 040 wordt een gewone. De regel "minstens één opvuldeck met samen ≥ 3 kaarten" zit in de routes (`src/utils/fillerDecks.js`); van een deck een opvuldeck maken gaat via `PUT /decks/:id { kind }`. Vereist 040. Reverse: `041_..._down.sql` (faalt zolang iemand meer dan één opvuldeck heeft) | ja, idempotent |
 
 **Minimale clientversie bijstellen** (geen migratie — gewoon DML):
 ```sql
