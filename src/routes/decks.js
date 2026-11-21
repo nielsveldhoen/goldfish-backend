@@ -18,7 +18,7 @@ import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
 import { broadcastCardRows } from "./cards.js";
 
 import { QUOTA, quotaError, deckCount } from "../utils/quota.js";
-import { FILLER_DECKS } from "../content/fillerDeck.js";
+import { FILLER_DECKS, GOLDFISH_USER_ID } from "../content/fillerDeck.js";
 import { fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 
 const router = express.Router();
@@ -157,58 +157,75 @@ router.post("/", authMiddleware, async (req, res) => {
 
 
 // ========================
-// OPVULDECK (migratie 040)
+// OPVULDECK (migraties 040–042)
 // ========================
-// De app vraagt het opvuldeck aan met de taal van de app. Bestaat het al, dan
-// komt het bestaande terug (de taal doet dan niets); anders maakt de server
-// het met de startset uit src/content/fillerDeck.js. Idempotent: de partial
-// unique index vangt twee gelijktijdige aanvragen op.
+// De app vraagt een opvuldeck aan met de taal van de app. Heeft de gebruiker
+// er al een (eigen of gedeeld), dan komt het oudste terug. Anders krijgt hij
+// het standaard-opvuldeck in die taal: één deck van de systeemgebruiker
+// "goldfish" dat met iedereen gedeeld wordt zonder bewerkrecht, zodat niet
+// iedereen een eigen kopie van dezelfde 100 vragen krijgt. Het deck zelf
+// maakt de server de eerste keer per taal (src/content/fillerDeck.js).
 router.post("/filler", authMiddleware, async (req, res) => {
   const { language } = req.body ?? {};
   if (!Object.hasOwn(FILLER_DECKS, language)) {
     return res.status(400).json({ error: `language must be one of: ${Object.keys(FILLER_DECKS).join(", ")}` });
   }
 
-  const existing = async (db) => (await db.query(
-    `SELECT * FROM decks
-     WHERE user_id = $1 AND kind = 'filler' AND deleted_at IS NULL
-     ORDER BY created_at LIMIT 1`,
+  // Een opvuldeck dat deze gebruiker al ziet (eigen of gedeeld), in de vorm
+  // van GET /decks/:id.
+  const accessible = async (db) => (await db.query(
+    `SELECT d.*, ${deckShareColumnsSql("d", "$1")}
+     FROM decks d
+     ${ownerJoinSql("d")}
+     WHERE d.kind = 'filler' AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
+     ORDER BY d.created_at LIMIT 1`,
     [req.user.id]
   )).rows[0];
 
   try {
-    const found = await existing(pool);
-    if (found) return res.json({ deck: found, created: false });
+    const found = await accessible(pool);
+    if (found) return res.json({ deck: shapeDeckRow(found), created: false });
 
-    const content = FILLER_DECKS[language];
     const client = await pool.connect();
-    let deck, cards;
+    let deck, createdCards = null;
     try {
       await client.query("BEGIN");
-      // Meerdere opvuldecks mogen (migratie 041), maar het eerste maakt de
-      // server maar één keer: twee gelijktijdige aanvragen wachten op elkaar.
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`filler:${req.user.id}`]);
-      const again = await existing(client);
-      if (again) {
-        await client.query("ROLLBACK");
-        return res.json({ deck: again, created: false });
+      // Het standaarddeck per taal maakt de server maar één keer.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`filler:${language}`]);
+      let system = (await client.query(
+        `SELECT id FROM decks
+         WHERE user_id = $1 AND kind = 'filler' AND language = $2 AND deleted_at IS NULL
+         ORDER BY created_at LIMIT 1`,
+        [GOLDFISH_USER_ID, language]
+      )).rows[0];
+      if (!system) {
+        const content = FILLER_DECKS[language];
+        system = (await client.query(
+          `INSERT INTO decks (user_id, title, description, language, kind)
+           VALUES ($1, $2, $3, $4, 'filler')
+           RETURNING id`,
+          [GOLDFISH_USER_ID, content.title, content.description, language]
+        )).rows[0];
+        createdCards = (await client.query(
+          `INSERT INTO cards (deck_id, question, answer)
+           SELECT $1, t.question, t.answer
+           FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(question, answer, ord)
+           ORDER BY t.ord
+           RETURNING id`,
+          [system.id, content.cards.map((c) => c[0]), content.cards.map((c) => c[1])]
+        )).rowCount;
       }
-      const ins = await client.query(
-        `INSERT INTO decks (user_id, title, description, language, kind)
-         VALUES ($1, $2, $3, $4, 'filler')
-         RETURNING *`,
-        [req.user.id, content.title, content.description, language]
+      // Gedeeld als "gevolgd" deck, zonder bewerkrecht. Een eerder ontvolgd
+      // standaarddeck komt zo ook weer terug.
+      await client.query(
+        `INSERT INTO deck_shares (deck_id, owner_id, recipient_id, kind, can_edit)
+         VALUES ($1, $2, $3, 'subscribed', false)
+         ON CONFLICT (deck_id, recipient_id) WHERE group_id IS NULL
+         DO UPDATE SET revoked_at = NULL, inactive = false, can_edit = false,
+           accepted_at = COALESCE(deck_shares.accepted_at, NOW()), updated_at = NOW()`,
+        [system.id, GOLDFISH_USER_ID, req.user.id]
       );
-      deck = ins.rows[0];
-      const cardRes = await client.query(
-        `INSERT INTO cards (deck_id, question, answer)
-         SELECT $1, t.question, t.answer
-         FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(question, answer, ord)
-         ORDER BY t.ord
-         RETURNING *`,
-        [deck.id, content.cards.map((c) => c[0]), content.cards.map((c) => c[1])]
-      );
-      cards = cardRes.rows.map((row) => ({ ...row, depends_on: [] }));
+      deck = shapeDeckRow(await accessible(client));
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -217,9 +234,8 @@ router.post("/filler", authMiddleware, async (req, res) => {
       client.release();
     }
 
+    if (createdCards) console.log(`[filler] standaard-opvuldeck ${language} gemaakt (${createdCards} kaarten)`);
     broadcast(req.user.id, "deck_created", deck);
-    broadcastDeck(deck.id, "card_created", cards)
-      .catch((err) => console.error("[decks] broadcast failed:", err));
     res.status(201).json({ deck, created: true });
   } catch (err) {
     console.error(err);

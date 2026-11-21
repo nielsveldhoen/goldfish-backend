@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import request from "supertest";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
-import { FILLER_DECKS, FILLER_MIN_CARDS } from "../src/content/fillerDeck.js";
+import { FILLER_DECKS, GOLDFISH_USER_ID } from "../src/content/fillerDeck.js";
 import {
   tokenFor, createUser, createContact, createDeck, createCardWith,
   createAcceptedShare, cleanupUser, closePool, grantProduct,
@@ -44,25 +44,41 @@ test("elke taal heeft 100 vragen met een antwoord", () => {
   }
 });
 
-test("POST /decks/filler maakt het eerste opvuldeck één keer, in de gevraagde taal", async () => {
+test("POST /decks/filler deelt het standaard-opvuldeck van goldfish, zonder kopie", async () => {
   const bad = await request(app).post("/v2/decks/filler").set(auth(token)).send({ language: "it" });
   assert.equal(bad.status, 400);
 
   const res = await request(app).post("/v2/decks/filler").set(auth(token)).send({ language: "de" });
   assert.equal(res.status, 201);
-  filler = res.body.deck;
-  assert.equal(filler.kind, "filler");
-  assert.equal(filler.language, "de");
-  assert.equal(filler.title, FILLER_DECKS.de.title);
-  assert.equal((await liveCards(filler.id)).length, 100);
+  const shared = res.body.deck;
+  assert.equal(shared.kind, "filler");
+  assert.equal(shared.language, "de");
+  assert.equal(shared.title, FILLER_DECKS.de.title);
+  assert.equal(shared.user_id, GOLDFISH_USER_ID);
+  assert.equal(shared.role, "recipient");
+  assert.equal(shared.can_edit, false);
+  assert.match(shared.owner_username, /^goldfish/);
+  assert.equal((await liveCards(shared.id)).length, 100);
 
+  // Nog een keer (ook in een andere taal): hetzelfde deck terug.
   const again = await request(app).post("/v2/decks/filler").set(auth(token)).send({ language: "nl" });
   assert.equal(again.status, 200);
-  assert.equal(again.body.created, false);
-  assert.equal(again.body.deck.id, filler.id);
+  assert.equal(again.body.deck.id, shared.id);
+
+  // Een tweede gebruiker krijgt hetzelfde deck, geen kopie.
+  const other = await createUser();
+  const t = tokenFor(other.id);
+  const theirs = await request(app).post("/v2/decks/filler").set(auth(t)).send({ language: "de" });
+  assert.equal(theirs.body.deck.id, shared.id);
+  const decks = await pool.query(
+    "SELECT COUNT(*)::int AS n FROM decks WHERE user_id = $1 AND language = 'de' AND kind = 'filler' AND deleted_at IS NULL",
+    [GOLDFISH_USER_ID]);
+  assert.equal(decks.rows[0].n, 1);
+  await cleanupUser(other.id);
 
   const list = await request(app).get("/v2/decks").set(auth(token));
-  assert.equal(list.body.find((d) => d.id === filler.id)?.kind, "filler");
+  assert.equal(list.body.find((d) => d.id === shared.id)?.kind, "filler");
+  filler = shared;
 });
 
 test("gelijktijdige aanvragen geven samen één deck", async () => {
@@ -73,42 +89,52 @@ test("gelijktijdige aanvragen geven samen één deck", async () => {
     request(app).post("/v2/decks/filler").set(auth(t)).send({ language: "en" }),
   ]);
   assert.equal(a.body.deck.id, b.body.deck.id);
-  const n = await pool.query(
-    "SELECT COUNT(*)::int AS n FROM decks WHERE user_id = $1 AND kind = 'filler' AND deleted_at IS NULL",
-    [other.id]);
-  assert.equal(n.rows[0].n, 1);
   await cleanupUser(other.id);
 });
 
-test("het enige opvuldeck kan niet weg en niet weer gewoon worden", async () => {
+test("niemand kan het standaarddeck bewerken, en inloggen als goldfish kan niet", async () => {
+  const [cardId] = await liveCards(filler.id);
+  const edit = await request(app).put(`/v2/cards/${cardId}`).set(auth(token))
+    .send({ question: "Eigen vraag?" });
+  assert.ok([403, 404].includes(edit.status), String(edit.status));
+  const add = await request(app).post("/v2/cards").set(auth(token))
+    .send({ deck_id: filler.id, question: "x", answer: "y" });
+  assert.ok([403, 404].includes(add.status), String(add.status));
   const del = await request(app).delete(`/v2/decks/${filler.id}`).set(auth(token));
-  assert.equal(del.status, 409);
-  assert.equal(del.body.code, "filler_minimum");
-  const bulk = await request(app).post("/v2/decks/bulk-delete").set(auth(token))
-    .send({ deck_ids: [filler.id] });
-  assert.equal(bulk.status, 409);
-  assert.equal(await isDeleted(filler.id), false);
+  assert.equal(del.status, 404, "verwijderen is alleen voor de eigenaar");
 
-  const normal = await put(filler.id, { kind: "normal" });
-  assert.equal(normal.status, 409);
-  assert.equal(normal.body.code, "filler_minimum");
+  const login = await request(app).post("/v2/auth/login")
+    .send({ identifier: "goldfish@system.invalid", password: "!system-account-no-login" });
+  assert.equal(login.status, 401);
 });
 
-test("een gewoon deck wordt opvuldeck; dan mag het eerste weg", async () => {
-  const deck = await createDeck(user.id, "Eigen opvul");
-  for (let i = 0; i < 3; i++) await createCardWith(deck.id, `v${i}`, `a${i}`);
-  await put(deck.id, { inactive: true, core_only: true });
+test("ontvolgen mag pas met een eigen opvuldeck van samen 3 kaarten", async () => {
+  const no = await request(app).delete(`/v2/decks/${filler.id}/follow`).set(auth(token));
+  assert.equal(no.status, 409);
+  assert.equal(no.body.code, "filler_minimum");
 
-  const res = await put(deck.id, { kind: "filler" });
+  const own = await createDeck(user.id, "Eigen opvul");
+  for (let i = 0; i < 2; i++) await createCardWith(own.id, `v${i}`, `a${i}`);
+  await put(own.id, { inactive: true, core_only: true });
+  const res = await put(own.id, { kind: "filler" });
   assert.equal(res.status, 200);
-  assert.equal(res.body.kind, "filler");
   assert.equal(res.body.inactive, false, "een opvuldeck is altijd actief");
   assert.equal(res.body.core_only, false);
 
-  // Nu zijn er twee: het startdeck mag weg.
-  const del = await request(app).delete(`/v2/decks/${filler.id}`).set(auth(token));
-  assert.equal(del.status, 200);
-  assert.equal(await isDeleted(filler.id), true);
+  // Twee eigen kaarten is te weinig.
+  assert.equal((await request(app).delete(`/v2/decks/${filler.id}/follow`).set(auth(token))).status, 409);
+  await createCardWith(own.id, "v2", "a2");
+  const yes = await request(app).delete(`/v2/decks/${filler.id}/follow`).set(auth(token));
+  assert.equal(yes.status, 204);
+
+  // Het eigen deck is nu het enige: niet weg, niet weer gewoon.
+  const del = await request(app).delete(`/v2/decks/${own.id}`).set(auth(token));
+  assert.equal(del.status, 409);
+  assert.equal((await put(own.id, { kind: "normal" })).status, 409);
+
+  // Opnieuw aanvragen geeft nu het eigen deck terug, niet het standaarddeck.
+  const again = await request(app).post("/v2/decks/filler").set(auth(token)).send({ language: "nl" });
+  assert.equal(again.body.deck.id, own.id);
   filler = res.body;
 });
 

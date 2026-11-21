@@ -3,6 +3,7 @@
 // wordt in app.js vóór het decks-router gemount zodat GET /decks/public niet
 // door GET /decks/:id wordt opgeslokt.
 import express from "express";
+import { fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { inviteLimiter, publicSearchLimiter } from "../middleware/limiters.js";
@@ -591,6 +592,14 @@ router.delete("/decks/:id/follow", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const removed = await revokeShares(client, { deckId: id, recipientId: req.user.id });
+
+    // Een gedeeld opvuldeck (het standaarddeck) ontvolgen mag pas als er
+    // daarna nog een opvuldeck met samen 3 kaarten over is (migratie 042).
+    const kind = (await client.query("SELECT kind FROM decks WHERE id = $1", [id])).rows[0]?.kind;
+    if (kind === "filler" && (await fillerViolations(client, [req.user.id])).length > 0) {
+      await client.query("ROLLBACK");
+      return fillerMinimumError(res);
+    }
 
     await client.query("COMMIT");
 

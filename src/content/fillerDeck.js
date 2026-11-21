@@ -9,6 +9,10 @@
 
 export const FILLER_MIN_CARDS = 3;
 
+// De systeemgebruiker "goldfish" (migratie 042): eigenaar van het standaard-
+// opvuldeck per taal, dat met iedereen gedeeld wordt zonder bewerkrecht.
+export const GOLDFISH_USER_ID = "00000000-0000-4000-8000-00000000f15e";
+
 const NL = {
   title: "Opvulvragen: zo werkt je geheugen",
   description: "Korte vragen over leren en onthouden. De training gebruikt ze om lege beurten op te vullen. Pas ze gerust aan of voeg vragen toe.",
