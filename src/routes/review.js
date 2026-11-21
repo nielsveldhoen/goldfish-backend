@@ -485,6 +485,7 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         d.id,
         d.title,
         d.tags,
+        d.kind,
         ${effectiveInactiveSql("d", "$1")} AS inactive,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
