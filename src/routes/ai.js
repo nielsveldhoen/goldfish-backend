@@ -78,7 +78,8 @@ export function requireAi(req, res, next) {
 async function deckAccess(deckId, userId) {
   const { rows } = await pool.query(
     `SELECT ${canReadDeckSql("d", "$2")} AS can_read,
-            ${canEditDeckSql("d", "$2")} AS can_edit
+            ${canEditDeckSql("d", "$2")} AS can_edit,
+            d.kind
      FROM decks d WHERE d.id = $1 AND d.deleted_at IS NULL`,
     [deckId, userId]
   );
@@ -269,6 +270,11 @@ router.post(
 
     try {
       if (!(await assertCanEdit(res, deck_id, req.user.id))) return;
+
+      // Op het opvuldeck alleen nieuwe vragen maken (migratie 040).
+      if (kind !== "generate" && (await deckAccess(deck_id, req.user.id))?.kind === "filler") {
+        return res.status(403).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
+      }
 
       // De voorwaarden mogen uit een ander deck komen, mits leesbaar.
       if (ids.length > 0) {

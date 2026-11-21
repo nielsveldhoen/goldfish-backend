@@ -18,6 +18,7 @@ import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
 import { broadcastCardRows } from "./cards.js";
 
 import { QUOTA, quotaError, deckCount } from "../utils/quota.js";
+import { FILLER_DECKS } from "../content/fillerDeck.js";
 
 const router = express.Router();
 
@@ -153,6 +154,74 @@ router.post("/", authMiddleware, async (req, res) => {
 
 
 // ========================
+// OPVULDECK (migratie 040)
+// ========================
+// De app vraagt het opvuldeck aan met de taal van de app. Bestaat het al, dan
+// komt het bestaande terug (de taal doet dan niets); anders maakt de server
+// het met de startset uit src/content/fillerDeck.js. Idempotent: de partial
+// unique index vangt twee gelijktijdige aanvragen op.
+router.post("/filler", authMiddleware, async (req, res) => {
+  const { language } = req.body ?? {};
+  if (!Object.hasOwn(FILLER_DECKS, language)) {
+    return res.status(400).json({ error: `language must be one of: ${Object.keys(FILLER_DECKS).join(", ")}` });
+  }
+
+  const existing = async () => (await pool.query(
+    `SELECT * FROM decks
+     WHERE user_id = $1 AND kind = 'filler' AND deleted_at IS NULL`,
+    [req.user.id]
+  )).rows[0];
+
+  try {
+    const found = await existing();
+    if (found) return res.json({ deck: found, created: false });
+
+    const content = FILLER_DECKS[language];
+    const client = await pool.connect();
+    let deck, cards;
+    try {
+      await client.query("BEGIN");
+      const ins = await client.query(
+        `INSERT INTO decks (user_id, title, description, language, kind)
+         VALUES ($1, $2, $3, $4, 'filler')
+         RETURNING *`,
+        [req.user.id, content.title, content.description, language]
+      );
+      deck = ins.rows[0];
+      const cardRes = await client.query(
+        `INSERT INTO cards (deck_id, question, answer)
+         SELECT $1, t.question, t.answer
+         FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(question, answer, ord)
+         ORDER BY t.ord
+         RETURNING *`,
+        [deck.id, content.cards.map((c) => c[0]), content.cards.map((c) => c[1])]
+      );
+      cards = cardRes.rows.map((row) => ({ ...row, depends_on: [] }));
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      // Een gelijktijdige aanvraag was ons voor: geef dat deck terug.
+      if (err.code === "23505") {
+        const other = await existing();
+        if (other) return res.json({ deck: other, created: false });
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    broadcast(req.user.id, "deck_created", deck);
+    broadcastDeck(deck.id, "card_created", cards)
+      .catch((err) => console.error("[decks] broadcast failed:", err));
+    res.status(201).json({ deck, created: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+
+// ========================
 // UPDATE DECK
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
@@ -199,6 +268,13 @@ router.put("/:id", authMiddleware, async (req, res) => {
     if (deck.is_public && is_public === false) {
       await client.query("ROLLBACK");
       return res.status(400).json({ error: "is_public_irreversible" });
+    }
+
+    // Het opvuldeck blijft privé en actief (migratie 040).
+    if (deck.kind === "filler"
+        && (is_public === true || inactive === true || core_only === true)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
     }
 
     if (client_updated_at && deck.updated_at > new Date(client_updated_at)) {
@@ -348,7 +424,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     // Rij-lock: de subscriber-telling en de orphan/delete-keuze mogen niet
     // interleaven met een gelijktijdige follow/accept.
     const deckRes = await client.query(
-      `SELECT id FROM decks
+      `SELECT id, kind FROM decks
        WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
        FOR UPDATE`,
       [id, req.user.id]
@@ -357,6 +433,12 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     if (deckRes.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
+    }
+
+    // Het opvuldeck kan niet weg (migratie 040).
+    if (deckRes.rows[0].kind === "filler") {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
     }
 
     const subs = await client.query(
@@ -453,6 +535,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
        ) AS has_subscribers
        FROM decks
        WHERE id = ANY($1::uuid[]) AND user_id = $2 AND deleted_at IS NULL
+         AND kind <> 'filler'
        FOR UPDATE OF decks`,
       [ids, req.user.id]
     );

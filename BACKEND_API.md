@@ -292,6 +292,18 @@ Annuleer een openstaande verwijderaanvraag. Vereist een geldige login van ná de
 
 Alle deck-endpoints vereisen authenticatie. Gebruikers zien hun **eigen decks én de decks die met hen gedeeld zijn** (zie [Delen](#delen--publieke-bibliotheek-🔒)). Schrijven (deck/kaarten bewerken of verwijderen) kan alleen de eigenaar.
 
+### Het opvuldeck (migratie 040)
+Elke gebruiker heeft één opvuldeck (`kind: "filler"`, anders `"normal"`; `kind` staat op elke deckrij). De training vraagt er kaarten uit als er geen echte vraag op een beurt staat.
+
+**POST `/decks/filler`** `{ "language": "nl" | "en" | "de" | "fr" | "es" }` → `201 { "deck", "created": true }` als het nu gemaakt is (met 100 vragen uit `src/content/fillerDeck.js` in die taal), `200 { "deck", "created": false }` als het al bestond (de taal doet dan niets). Idempotent, ook bij gelijktijdige aanvragen. Andere taal → `400`. **Realtime:** `deck_created` en `card_created`.
+
+Regels op een opvuldeck:
+- niet te verwijderen: `DELETE /decks/:id` → `403 { "code": "filler_deck_locked" }`; `POST /decks/bulk-delete` slaat het stil over
+- `PUT /decks/:id` met `is_public`, `inactive` of `core_only` op `true` → `400 { "code": "filler_deck_locked" }` (titel, omschrijving, tags en taal mogen)
+- niet te delen (`POST /decks/:id/share` → `403`), niet in een groepscatalogus (`404`), niet in een examen (`400 deck_not_accessible`)
+- geen kennistekst (`PUT /decks/:id/knowledge` → `403`) en dus geen inzichtvragen; AI-opdrachten alleen `kind: "generate"` (anders `403`)
+- houdt minstens 3 kaarten: een kaart verwijderen (ook in bulk) die het daaronder brengt → `409 { "code": "filler_min_cards", "min": 3 }`, en er verdwijnt niets
+
 ### GET `/decks`
 Alle decks waar de ingelogde gebruiker toegang toe heeft (eigen + gedeeld), gesorteerd op aanmaakdatum (nieuwste eerst). Soft-deleted decks worden niet teruggegeven.
 

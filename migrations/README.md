@@ -88,6 +88,7 @@ sudo -u postgres psql -d goldfish -f 022_subscriptions.sql
 | `035_card_answer_check.sql` | `cards.answer_check` (jsonb, NULL = standaard): controle-instellingen per kaart — punten voor de AI, goede antwoorden zonder AI, ongevoeligheid voor hoofdletters/spaties/enters/leestekens/accenten. Reverse: `035_..._down.sql` | ja, idempotent |
 | `036_deck_language.sql` | `decks.language` (nl/en/de/fr/es, NULL = taal van de app): de taal waarin het deck geleerd wordt, een deckinstelling die meegaat in de sync. Neemt de keuze uit `deck_knowledge.language` over, die niet meer gelezen wordt. Reverse: `036_..._down.sql` | ja, idempotent |
 | `037_insight_combinations.sql` | `insight_combinations` (per gebruiker en gesorteerde set decks: AI-combinatietekst met verbindingen, ideeën van de gebruiker, `based_on` = md5 van de kennisteksten) en `insight_questions.connection` (de verbinding waar een vraag over gaat). Reverse: `037_..._down.sql` | ja, idempotent |
+| `040_filler_deck.sql` | `decks.kind` (`'normal'`/`'filler'`, default `'normal'`) + partial unique index: één opvuldeck per gebruiker. Het deck zelf maakt `POST /decks/filler` (inhoud in `src/content/fillerDeck.js`); de regels (niet verwijderen/delen/inactief, ≥ 3 kaarten) zitten in de routes. **Vereist vóór deploy van de opvuldeck-backend.** Reverse: `040_..._down.sql` | ja, idempotent |
 
 **Minimale clientversie bijstellen** (geen migratie — gewoon DML):
 ```sql

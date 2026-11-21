@@ -47,13 +47,18 @@ router.post("/decks/:id/share", authMiddleware, inviteLimiter, async (req, res) 
 
     // Alleen de eigenaar deelt; onbekend/andermans deck → 404 (zoals PUT).
     const deckCheck = await client.query(
-      `SELECT d.id, d.title FROM decks d
+      `SELECT d.id, d.title, d.kind FROM decks d
        WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL`,
       [id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
+    }
+    // Het opvuldeck is persoonlijk (migratie 040).
+    if (deckCheck.rows[0].kind === "filler") {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
     }
 
     // Delen kan alleen met een wederzijds geaccepteerd contact — dat is de
