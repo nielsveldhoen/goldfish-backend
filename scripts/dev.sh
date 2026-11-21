@@ -439,7 +439,7 @@ sleep 1
 pgrep -f "serve_web.py $WEB_PORT" >/dev/null \
   || die "serve_web.py startte niet — bezet :$WEB_PORT? Zie $RUN_DIR/web.log en: ss -ltnp | grep $WEB_PORT"
 curl -s -o /dev/null --max-time 5 "http://127.0.0.1:$WEB_PORT/" || die "Webserver antwoordt niet."
-curl -s --max-time 5 "http://127.0.0.1:$WEB_PORT/app/" | grep -q '<base href="/app/">' \
+curl -s --max-time 5 "http://127.0.0.1:$WEB_PORT/app/" | grep '<base href="/app/">' >/dev/null \
   || die "De app antwoordt niet op /app/."
 [[ "$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 5 "http://127.0.0.1:$WEB_PORT/")" == */app/ ]] \
   || die "/ stuurt niet door naar /app/ — draait er een oude serve_web.py?"
