@@ -251,8 +251,7 @@ async function loadInsightDecks(ids, userId) {
      FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, ord)
      JOIN decks d ON d.id = t.id
      LEFT JOIN deck_knowledge k ON k.deck_id = d.id
-     WHERE d.deleted_at IS NULL AND d.kind <> 'filler'
-       AND ${canReadDeckSql("d", "$2")}
+     WHERE d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}
      ORDER BY t.ord`,
     [ids, userId]
   );

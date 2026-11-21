@@ -1,5 +1,4 @@
 import express from "express";
-import { fillerOwners, fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
@@ -19,7 +18,6 @@ import { touchCards } from "../utils/cardDeps.js";
 import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
 
 const router = express.Router();
-
 
 // Gedeelde veldvalidatie voor create/update; geeft een 400-melding of null.
 function invalidCardFields({ question, answer }, { required }) {
@@ -313,13 +311,6 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
       [ids, req.user.id]
     );
 
-    // Opvuldecks houden samen minstens 3 kaarten (migratie 041).
-    const owners = await fillerOwners(client, [...new Set(result.rows.map((r) => r.deck_id))]);
-    if ((await fillerViolations(client, owners)).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
-    }
-
     // Cascade: voortgangsrecords van deze kaarten mee-softdeleten zodat ze
     // niet als wees-records (met is_core = true) in de core-stats blijven
     // hangen — identiek aan DELETE /cards/:id.
@@ -477,13 +468,6 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     if (result.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Card not found" });
-    }
-
-    // Opvuldecks houden samen minstens 3 kaarten (migratie 041).
-    const owners = await fillerOwners(client, [result.rows[0].deck_id]);
-    if ((await fillerViolations(client, owners)).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
     }
 
     // Cascade: voortgangsrecords van deze kaart mee-softdeleten zodat ze niet

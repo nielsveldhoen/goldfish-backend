@@ -3,7 +3,6 @@
 // wordt in app.js vóór het decks-router gemount zodat GET /decks/public niet
 // door GET /decks/:id wordt opgeslokt.
 import express from "express";
-import { fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { inviteLimiter, publicSearchLimiter } from "../middleware/limiters.js";
@@ -48,18 +47,13 @@ router.post("/decks/:id/share", authMiddleware, inviteLimiter, async (req, res) 
 
     // Alleen de eigenaar deelt; onbekend/andermans deck → 404 (zoals PUT).
     const deckCheck = await client.query(
-      `SELECT d.id, d.title, d.kind FROM decks d
+      `SELECT d.id, d.title FROM decks d
        WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL`,
       [id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
-    }
-    // Het opvuldeck is persoonlijk (migratie 040).
-    if (deckCheck.rows[0].kind === "filler") {
-      await client.query("ROLLBACK");
-      return res.status(403).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
     }
 
     // Delen kan alleen met een wederzijds geaccepteerd contact — dat is de
@@ -592,14 +586,6 @@ router.delete("/decks/:id/follow", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const removed = await revokeShares(client, { deckId: id, recipientId: req.user.id });
-
-    // Een gedeeld opvuldeck (het standaarddeck) ontvolgen mag pas als er
-    // daarna nog een opvuldeck met samen 3 kaarten over is (migratie 042).
-    const kind = (await client.query("SELECT kind FROM decks WHERE id = $1", [id])).rows[0]?.kind;
-    if (kind === "filler" && (await fillerViolations(client, [req.user.id])).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
-    }
 
     await client.query("COMMIT");
 

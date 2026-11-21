@@ -292,21 +292,6 @@ Annuleer een openstaande verwijderaanvraag. Vereist een geldige login van ná de
 
 Alle deck-endpoints vereisen authenticatie. Gebruikers zien hun **eigen decks én de decks die met hen gedeeld zijn** (zie [Delen](#delen--publieke-bibliotheek-🔒)). Schrijven (deck/kaarten bewerken of verwijderen) kan alleen de eigenaar.
 
-### Opvuldecks (migraties 040–042)
-Opvuldecks zijn een eigen soort deck (`kind: "filler"`, anders `"normal"`; `kind` staat op elke deckrij). De training vraagt er kaarten uit als er geen echte vraag op een beurt staat. Een gebruiker kan er meerdere hebben (eigen en gedeeld), maar houdt er **altijd minstens één, met samen minstens 3 kaarten** — gedeelde opvuldecks tellen mee.
-
-**POST `/decks/filler`** `{ "language": "nl" | "en" | "de" | "fr" | "es" }`: heeft de gebruiker al een opvuldeck (eigen of gedeeld), dan `200 { "deck", "created": false }` met het oudste. Anders `201 { "deck", "created": true }`: het **standaard-opvuldeck** in die taal wordt met hem gedeeld. Dat is één deck van de systeemgebruiker `goldfish` (migratie 042, id `GOLDFISH_USER_ID` in `src/content/fillerDeck.js`) met 100 vragen, gedeeld als `deck_shares`-rij `kind: 'subscribed'` zonder bewerkrecht — geen kopie per gebruiker. De server maakt dat deck de eerste keer per taal. `deck` heeft de vorm van `GET /decks/:id` (`role: "recipient"`, `can_edit: false`, `owner_username: "goldfish"`). Andere taal → `400`. **Realtime:** `deck_created` naar de gebruiker.
-
-**DELETE `/decks/:id/follow`** op een gedeeld opvuldeck valt onder de minimumregel: ontvolgen kan pas als je eigen opvuldecks samen minstens 3 kaarten hebben → anders `409 { "code": "filler_minimum" }`.
-
-**PUT `/decks/:id` `{ "kind": "filler" | "normal" }`** (eigenaar): van een deck een opvuldeck maken of weer gewoon. Opvuldeck worden kan niet als het deck openbaar, gedeeld (ook een openstaande uitnodiging), in een groepscatalogus of aan een examen hangt → `409 { "code": "filler_conflict", "reason": "public" | "shared" | "group" | "exam" }`. Een deck dat opvuldeck wordt, wordt meteen actief (`inactive` en `core_only` op `false`).
-
-Regels op opvuldecks:
-- de minimumregel (minstens één opvuldeck, samen minstens 3 kaarten) geldt bij `DELETE /decks/:id`, `POST /decks/bulk-delete` (dan gaat de hele batch niet door), `PUT { kind: "normal" }` en het verwijderen van kaarten (ook in bulk) → `409 { "code": "filler_minimum", "min_decks": 1, "min_cards": 3 }`, en er verandert niets
-- `PUT /decks/:id` met `is_public`, `inactive` of `core_only` op `true` → `400 { "code": "filler_deck_locked" }` (titel, omschrijving, tags en taal mogen)
-- niet te delen (`POST /decks/:id/share` → `403`), niet in een groepscatalogus (`404`), niet in een examen (`400 deck_not_accessible`)
-- geen kennistekst (`PUT /decks/:id/knowledge` → `403`) en dus geen inzichtvragen; AI-opdrachten alleen `kind: "generate"` (anders `403`)
-
 ### GET `/decks`
 Alle decks waar de ingelogde gebruiker toegang toe heeft (eigen + gedeeld), gesorteerd op aanmaakdatum (nieuwste eerst). Soft-deleted decks worden niet teruggegeven.
 

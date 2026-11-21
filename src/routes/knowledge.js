@@ -106,11 +106,6 @@ router.put("/decks/:id/knowledge", authMiddleware, async (req, res) => {
   }
 
   try {
-    // Geen kennistekst en dus geen inzichtvragen op het opvuldeck (migratie 040).
-    const kind = await pool.query("SELECT kind FROM decks WHERE id = $1", [id]);
-    if (kind.rows[0]?.kind === "filler") {
-      return res.status(403).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
-    }
     const current = await fetchKnowledge(pool, id, req.user.id);
     if (!current) return res.status(404).json({ error: "Deck not found" });
     if (!current.can_edit) return res.status(403).json({ error: "Not allowed" });

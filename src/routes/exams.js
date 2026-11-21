@@ -196,8 +196,7 @@ function invalidDeckIds(deck_ids) {
 }
 
 // Valideert dat álle deck_ids binnen de scope van het examen vallen.
-// Persoonlijk: leesbaar voor de user (nooit het opvuldeck); groep: in de
-// groepscatalogus (waar het opvuldeck niet in kan).
+// Persoonlijk: leesbaar voor de user; groep: in de groepscatalogus.
 // Geeft een 400-melding of null.
 async function invalidDeckScope(db, deckIds, { userId, groupId }) {
   if (deckIds.length === 0) return null;
@@ -211,7 +210,6 @@ async function invalidDeckScope(db, deckIds, { userId, groupId }) {
     : await db.query(
         `SELECT COUNT(*)::int AS n FROM decks d
          WHERE d.id = ANY($2::uuid[]) AND d.deleted_at IS NULL
-           AND d.kind <> 'filler'
            AND ${canReadDeckSql("d", "$1")}`,
         [userId, deckIds]
       );

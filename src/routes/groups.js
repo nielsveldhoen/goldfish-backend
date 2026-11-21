@@ -801,11 +801,10 @@ router.post("/:id/decks", authMiddleware,
       return res.status(403).json({ error: "not_allowed_to_add_decks" });
     }
 
-    // Alleen eigen decks in de catalogus, en nooit het opvuldeck.
+    // Alleen eigen decks in de catalogus.
     const deckCheck = await client.query(
       `SELECT d.id FROM decks d
-       WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL
-         AND d.kind <> 'filler'`,
+       WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL`,
       [deck_id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {

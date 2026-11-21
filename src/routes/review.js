@@ -485,7 +485,6 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         d.id,
         d.title,
         d.tags,
-        d.kind,
         -- De blokken horen bij het deck: de app slaat deze rij over zijn
         -- lokale kopie heen, dus zonder dit veld zou hij ze kwijtraken.
         d.blocks,

@@ -18,18 +18,14 @@ import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
 import { broadcastCardRows } from "./cards.js";
 
 import { QUOTA, quotaError, deckCount } from "../utils/quota.js";
-import { FILLER_DECKS, GOLDFISH_USER_ID } from "../content/fillerDeck.js";
-import { fillerViolations, fillerMinimumError } from "../utils/fillerDecks.js";
 
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Gedeelde veldvalidatie voor POST en PUT; geeft een 400-melding of null.
-function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, kind }, { titleRequired }) {
+function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language }, { titleRequired }) {
   return firstError(
-    kind === undefined || kind === "normal" || kind === "filler"
-      ? null : "kind must be one of: normal, filler",
     invalidString(title, "title", LIMITS.TITLE_MAX, { required: titleRequired }),
     invalidString(description, "description", LIMITS.DESCRIPTION_MAX),
     invalidTags(tags),
@@ -157,118 +153,11 @@ router.post("/", authMiddleware, async (req, res) => {
 
 
 // ========================
-// OPVULDECK (migraties 040–042)
-// ========================
-// De app vraagt een opvuldeck aan met de taal van de app. Heeft de gebruiker
-// er al een (eigen of gedeeld), dan komt het oudste terug. Anders krijgt hij
-// het standaard-opvuldeck in die taal: één deck van de systeemgebruiker
-// "goldfish" dat met iedereen gedeeld wordt zonder bewerkrecht, zodat niet
-// iedereen een eigen kopie van dezelfde 100 vragen krijgt. Het deck zelf
-// maakt de server de eerste keer per taal (src/content/fillerDeck.js).
-router.post("/filler", authMiddleware, async (req, res) => {
-  const { language } = req.body ?? {};
-  if (!Object.hasOwn(FILLER_DECKS, language)) {
-    return res.status(400).json({ error: `language must be one of: ${Object.keys(FILLER_DECKS).join(", ")}` });
-  }
-
-  // Een opvuldeck dat deze gebruiker al ziet (eigen of gedeeld), in de vorm
-  // van GET /decks/:id.
-  const accessible = async (db) => (await db.query(
-    `SELECT d.*, ${deckShareColumnsSql("d", "$1")}
-     FROM decks d
-     ${ownerJoinSql("d")}
-     WHERE d.kind = 'filler' AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
-     ORDER BY d.created_at LIMIT 1`,
-    [req.user.id]
-  )).rows[0];
-
-  try {
-    const found = await accessible(pool);
-    if (found) return res.json({ deck: shapeDeckRow(found), created: false });
-
-    const client = await pool.connect();
-    let deck, createdCards = null;
-    try {
-      await client.query("BEGIN");
-      // Het standaarddeck per taal maakt de server maar één keer.
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`filler:${language}`]);
-      let system = (await client.query(
-        `SELECT id FROM decks
-         WHERE user_id = $1 AND kind = 'filler' AND language = $2 AND deleted_at IS NULL
-         ORDER BY created_at LIMIT 1`,
-        [GOLDFISH_USER_ID, language]
-      )).rows[0];
-      if (!system) {
-        const content = FILLER_DECKS[language];
-        system = (await client.query(
-          `INSERT INTO decks (user_id, title, description, language, kind)
-           VALUES ($1, $2, $3, $4, 'filler')
-           RETURNING id`,
-          [GOLDFISH_USER_ID, content.title, content.description, language]
-        )).rows[0];
-        createdCards = (await client.query(
-          `INSERT INTO cards (deck_id, question, answer)
-           SELECT $1, t.question, t.answer
-           FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(question, answer, ord)
-           ORDER BY t.ord
-           RETURNING id`,
-          [system.id, content.cards.map((c) => c[0]), content.cards.map((c) => c[1])]
-        )).rowCount;
-      }
-      // Gedeeld als "gevolgd" deck, zonder bewerkrecht. Een eerder ontvolgd
-      // standaarddeck komt zo ook weer terug.
-      await client.query(
-        `INSERT INTO deck_shares (deck_id, owner_id, recipient_id, kind, can_edit)
-         VALUES ($1, $2, $3, 'subscribed', false)
-         ON CONFLICT (deck_id, recipient_id) WHERE group_id IS NULL
-         DO UPDATE SET revoked_at = NULL, inactive = false, can_edit = false,
-           accepted_at = COALESCE(deck_shares.accepted_at, NOW()), updated_at = NOW()`,
-        [system.id, GOLDFISH_USER_ID, req.user.id]
-      );
-      deck = shapeDeckRow(await accessible(client));
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
-
-    if (createdCards) console.log(`[filler] standaard-opvuldeck ${language} gemaakt (${createdCards} kaarten)`);
-    broadcast(req.user.id, "deck_created", deck);
-    res.status(201).json({ deck, created: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Server error" });
-  }
-});
-
-
-// Waarom een deck geen opvuldeck kan worden, of null: het is openbaar,
-// gedeeld (ook een openstaande uitnodiging), zit in een groepscatalogus of
-// hangt aan een examen.
-async function fillerConflict(db, deck) {
-  if (deck.is_public) return "public";
-  const { rows } = await db.query(
-    `SELECT
-       EXISTS (SELECT 1 FROM deck_shares s WHERE s.deck_id = $1 AND s.revoked_at IS NULL) AS shared,
-       EXISTS (SELECT 1 FROM group_decks g WHERE g.deck_id = $1) AS in_group,
-       EXISTS (SELECT 1 FROM exam_decks e WHERE e.deck_id = $1) AS in_exam`,
-    [deck.id]
-  );
-  const r = rows[0];
-  if (r.shared) return "shared";
-  if (r.in_group) return "group";
-  if (r.in_exam) return "exam";
-  return null;
-}
-
-// ========================
 // UPDATE DECK
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { title, description, is_public, tags, inactive, core_only, language, kind, client_updated_at } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language, client_updated_at } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
@@ -312,23 +201,6 @@ router.put("/:id", authMiddleware, async (req, res) => {
       return res.status(400).json({ error: "is_public_irreversible" });
     }
 
-    // Een opvuldeck blijft privé en actief (migraties 040/041).
-    const nextKind = kind ?? deck.kind;
-    if (nextKind === "filler"
-        && (is_public === true || inactive === true || core_only === true)) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ error: "filler_deck_locked", code: "filler_deck_locked" });
-    }
-    // Opvuldeck worden kan alleen een deck dat van niemand anders is: niet
-    // openbaar, niet gedeeld, niet in een groep of examen.
-    if (nextKind === "filler" && deck.kind !== "filler") {
-      const reason = await fillerConflict(client, deck);
-      if (reason) {
-        await client.query("ROLLBACK");
-        return res.status(409).json({ error: "filler_conflict", code: "filler_conflict", reason });
-      }
-    }
-
     if (client_updated_at && deck.updated_at > new Date(client_updated_at)) {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "stale_write", current: shape(deck) });
@@ -342,8 +214,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
            tags = $4,
            inactive = $5,
            core_only = $6,
-           language = $9,
-           kind = $10
+           language = $9
        WHERE d.id = $7 AND ${isDeckOwnerSql("d", "$8")}
        RETURNING *`,
       [
@@ -351,22 +222,13 @@ router.put("/:id", authMiddleware, async (req, res) => {
         description !== undefined ? description : deck.description,
         is_public ?? deck.is_public,
         tags !== undefined ? tags : deck.tags,
-        nextKind === "filler" ? false : (inactive !== undefined ? inactive : deck.inactive),
-        nextKind === "filler" ? false : (core_only !== undefined ? core_only : deck.core_only),
+        inactive !== undefined ? inactive : deck.inactive,
+        core_only !== undefined ? core_only : deck.core_only,
         id,
         req.user.id,
         language !== undefined ? language : deck.language,
-        nextKind,
       ]
     );
-
-    // Weer gewoon maken mag niet als het laatste opvuldeck (of de laatste
-    // opvulkaarten) daarmee verdwijnt.
-    if (deck.kind === "filler" && nextKind !== "filler"
-        && (await fillerViolations(client, [req.user.id])).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
-    }
 
     await client.query("COMMIT");
 
@@ -486,7 +348,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     // Rij-lock: de subscriber-telling en de orphan/delete-keuze mogen niet
     // interleaven met een gelijktijdige follow/accept.
     const deckRes = await client.query(
-      `SELECT id, kind FROM decks
+      `SELECT id FROM decks
        WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
        FOR UPDATE`,
       [id, req.user.id]
@@ -496,7 +358,6 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
     }
-
 
     const subs = await client.query(
       `SELECT COUNT(*)::int AS n FROM deck_shares
@@ -521,13 +382,6 @@ router.delete("/:id", authMiddleware, async (req, res) => {
        RETURNING id, deleted_at`,
       [id]
     );
-
-    // Er blijft minstens één opvuldeck met samen 3 kaarten (migratie 041).
-    if (deckRes.rows[0].kind === "filler"
-        && (await fillerViolations(client, [req.user.id])).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
-    }
 
     // Cascade: voortgangsrecords van alle kaarten in dit deck mee-softdeleten,
     // zodat ze niet als wees-records (met is_core = true) in de core-stats
@@ -592,7 +446,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     // subscribers worden geörphand, de rest soft-deleted. Rij-locks tegen
     // gelijktijdige follow/accept.
     const targets = await client.query(
-      `SELECT id, kind, EXISTS (
+      `SELECT id, EXISTS (
          SELECT 1 FROM deck_shares s
          WHERE s.deck_id = decks.id
            AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
@@ -627,14 +481,6 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
            AND card_id IN (SELECT id FROM cards WHERE deck_id = ANY($1::uuid[]))`,
         [deleteIds]
       );
-    }
-
-    // Er blijft minstens één opvuldeck met samen 3 kaarten (migratie 041):
-    // anders gaat de hele batch niet door.
-    if (targets.rows.some((r) => r.kind === "filler")
-        && (await fillerViolations(client, [req.user.id])).length > 0) {
-      await client.query("ROLLBACK");
-      return fillerMinimumError(res);
     }
 
     await client.query("COMMIT");
