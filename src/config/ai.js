@@ -32,6 +32,7 @@ export const PURPOSES = Object.freeze({
   QUIZ_GENERATE: "quiz_generate", // meerkeuzevragen om te oefenen, uit de kennistekst
   ANSWER_CHECK: "answer_check",  // getypt antwoord in een gewone reviewsessie
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
+  SPEECH_LAB: "speech_lab",      // spraak-testlab, alleen het developer-account
 });
 
 // Alleen Haiku, voor alle doelen en alle gebruikers (niels, 2026-11-20).
@@ -55,6 +56,7 @@ const DEFAULT_MODELS = {
   [PURPOSES.INSIGHT_COMBINE]: BULK_MODEL,
   [PURPOSES.ANSWER_CHECK]: FAST_MODEL,
   [PURPOSES.QUIZ_GENERATE]: FAST_MODEL,
+  [PURPOSES.SPEECH_LAB]: FAST_MODEL,
 };
 
 export function aiProviderName() {

@@ -22,6 +22,7 @@ import knowledgeRoutes from "./routes/knowledge.js";
 import insightRoutes from "./routes/insight.js";
 import aiInstructionRoutes from "./routes/aiInstructions.js";
 import answerCheckRoutes from "./routes/answerCheck.js";
+import speechLabRoutes from "./routes/speechLab.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
 import { apiLimiter, apiIpLimiter } from "./middleware/limiters.js";
@@ -121,6 +122,8 @@ api.use("/ai/instructions", aiInstructionRoutes);
 api.use("/ai", answerCheckRoutes);
 api.use("/ai", aiRoutes);
 api.use("/insight", insightRoutes);
+// Spraak-testlab: alleen het developer-account (404 voor de rest).
+api.use("/speech-lab", speechLabRoutes);
 
 // Open discovery-endpoint: nooit achter de client-versiegate, zodat een te oude
 // client hier kan zien dat hij moet updaten (min_client_build = vereiste

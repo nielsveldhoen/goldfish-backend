@@ -159,6 +159,15 @@ function defaultAnswer(task, data, instruction) {
     }
     case "check_suggest":
       return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
+    case "speech_mark":
+      return { segments: [{ text: data.text, lang: data.languages[0] }] };
+    case "speech_interpret":
+      return {
+        unknown_words: [], text: data.alternatives[0].transcript, segments: [],
+        logical: true, meant: "", note: "",
+      };
+    case "speech_complete":
+      return { complete: true, reason: "nep" };
     default:
       return {};
   }

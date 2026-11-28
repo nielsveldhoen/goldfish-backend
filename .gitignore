@@ -6,3 +6,6 @@ node_modules/
 src/.env
 src/.env.bak*
 .claude/
+
+# Logregels van het spraak-testlab (POST /speech-lab/log)
+logs/

@@ -2276,3 +2276,17 @@ Alle vensters zijn 15 minuten; overschrijding geeft `429`.
 **AI-calls in het algemeen:** hooguit 4 tegelijk lopende AI-calls per gebruiker (`429` `ai_busy`), en de dagcap telt lopende calls al mee met een geschatte prijs — parallelle verzoeken kunnen er dus niet samen overheen.
 
 De globale limiet van 600/15 min ligt ruim boven normaal client-gedrag (een actieve sessie doet er tientallen); een client die hem raakt, doet iets ongebruikelijks. De per-gebruiker-limiet op de uitnodigingsroutes remt zowel spam als het e-mail-orakel van `POST /contacts` af.
+
+## Spraak-testlab (`/speech-lab/*`, alleen developer-account)
+
+Losse AI-hulpjes voor het spraak-testlab in de app (Instellingen → Debug).
+Alleen voor gebruikersnamen in `SPEECH_LAB_USERS` (komma's, standaard `niels`);
+iedereen anders krijgt 404. Purpose in `ai_usage`: `speech_lab`. Talen komen
+altijd van de client (BCP-47, max. 4); de AI kiest alleen daartussen.
+
+- `POST /speech-lab/mark-languages { text, languages }` → `{ segments: [{ text, lang }] }`
+- `POST /speech-lab/interpret { alternatives: [{ transcript, confidence }], recognizer_lang, languages, context? }` → `{ text, segments, note }`
+- `POST /speech-lab/complete-check { transcript, context? }` → `{ complete, reason }`
+- `POST /speech-lab/log { section, run, lines, meta? }` → 204. Schrijft één JSON-regel naar `SPEECH_LAB_LOG_DIR` (standaard `backend/logs/speech-lab/<YYYY-MM-DD>.jsonl`, UTC). De app stuurt de logs van elk onderdeel vanzelf.
+
+Zie `src/routes/speechLab.js`.
