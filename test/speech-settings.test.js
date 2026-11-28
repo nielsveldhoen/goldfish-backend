@@ -144,3 +144,20 @@ describe("PUT /cards/:id speech", () => {
     assert.deepEqual(c.speech, { unsuitable: true });
   });
 });
+
+// De app laadt een deck via /review/deck/:id (en kaarten via /review/due,
+// /review/progress/:id en /review/core): die kaartrijen moeten speech en answer_check dragen, anders
+// valt elke kaart terug op het deck (Servische vraag met Servisch antwoord).
+describe("review-kaartrijen dragen speech en answer_check", () => {
+  test("GET /review/deck/:id", async () => {
+    await put(`/cards/${card.id}`, ownerToken, {
+      speech: { answer_language: "nl-NL" },
+      answer_check: { notes: "let op het lidwoord" },
+    });
+    const res = await request(app).get(`/v2/review/deck/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(res.status, 200);
+    const c = res.body.find((x) => x.id === card.id);
+    assert.deepEqual(c.speech, { answer_language: "nl-NL" });
+    assert.equal(c.answer_check.notes, "let op het lidwoord");
+  });
+});
