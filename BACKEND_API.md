@@ -2290,3 +2290,22 @@ altijd van de client (BCP-47, max. 4); de AI kiest alleen daartussen.
 - `POST /speech-lab/log { section, run, lines, meta? }` → 204. Schrijft één JSON-regel naar `SPEECH_LAB_LOG_DIR` (standaard `backend/logs/speech-lab/<YYYY-MM-DD>.jsonl`, UTC). De app stuurt de logs van elk onderdeel vanzelf.
 
 Zie `src/routes/speechLab.js`.
+
+## Beheer (`/admin/*`, alleen ADMIN_USERS)
+
+Alleen voor gebruikersnamen in `ADMIN_USERS` (komma's, standaard `niels`); iedereen anders krijgt 404.
+
+### GET `/admin/users`
+Alle gebruikers met hun gebruikscijfers, nieuwste activiteit eerst → `200`
+```json
+{ "server_time": "…", "users": [{
+  "id": "uuid", "username": "…", "email": "…", "created_at": "…", "email_verified": true,
+  "deletion_requested_at": null, "subscription": "pro_max",   // actief product of null
+  "decks": 3, "cards": 120, "shared_with_me": 1,              // eigen decks/kaarten (niet verwijderd)
+  "cards_studied": 80,                                        // kaarten met een herhalingslog
+  "practiced_total": 900, "practiced_7d": 40, "practiced_30d": 210, // deck_stats.cards_practiced
+  "active_days_30d": 12, "last_practice_date": "2026-11-27",
+  "ai_calls": 55, "ai_calls_30d": 20, "ai_usd": 0.42, "ai_usd_30d": 0.13, // ai_usage (shadow_cost_usd)
+  "last_active_at": "…"                                       // laatste voortgang, AI-call of oefendag
+}]}
+```
