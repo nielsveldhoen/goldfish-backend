@@ -12,6 +12,7 @@ import {
   removeEdgesOfCards,
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
+import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
 import { blockIdsOf, removeCrossBlockEdges } from "../utils/deckBlocks.js";
 import { touchCards } from "../utils/cardDeps.js";
 
@@ -360,14 +361,15 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { question, answer, client_updated_at, answer_check } = req.body;
+  const { question, answer, client_updated_at, answer_check, speech } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Card not found" });
   }
 
   const invalid = invalidCardFields(req.body, { required: false })
-    ?? invalidAnswerCheck(answer_check);
+    ?? invalidAnswerCheck(answer_check)
+    ?? invalidSpeech(speech);
   if (invalid) {
     return res.status(400).json({ error: invalid });
   }
@@ -406,7 +408,9 @@ router.put("/:id", authMiddleware, async (req, res) => {
            answer = $2,
            -- Ontbreekt answer_check in de body, dan blijft hij staan; null
            -- (of een lege controle) wist hem.
-           answer_check = CASE WHEN $5 THEN $6::jsonb ELSE c.answer_check END
+           answer_check = CASE WHEN $5 THEN $6::jsonb ELSE c.answer_check END,
+           -- Idem voor de spraakinstellingen (migratie 044).
+           speech = CASE WHEN $7 THEN $8::jsonb ELSE c.speech END
        FROM decks d
        WHERE c.id = $3
          AND c.deck_id = d.id
@@ -420,6 +424,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
         answer_check !== undefined,
         // SQL-NULL, geen JSON-null: "geen controle".
         (() => { const c = cleanAnswerCheck(answer_check); return c ? JSON.stringify(c) : null; })(),
+        speech !== undefined,
+        (() => { const c = cleanSpeech(speech); return c ? JSON.stringify(c) : null; })(),
       ]
     );
 

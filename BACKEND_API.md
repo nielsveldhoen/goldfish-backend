@@ -354,6 +354,7 @@ Nieuw deck aanmaken.
   "inactive": false,                  // optioneel, standaard false
   "core_only": false,                 // optioneel, standaard false
   "language": "nl",                   // verplicht: taal waarin geleerd wordt (nl/en/de/fr/es)
+  "speech": { "answer_language": "fr-FR" },  // optioneel — spraakinstellingen (zie onder)
   "tags": ["frans", "school"]         // optioneel, standaard [] — max 50 tags van elk max 100 tekens
 }
 ```
@@ -404,7 +405,20 @@ Deck bijwerken. Alleen meegestuurde velden worden bijgewerkt — niet-meegestuur
 }
 ```
 
-`inactive`, `core_only` (boolean) en `language` worden — net als `title`/`tags` — alleen bijgewerkt als ze zijn meegestuurd; ontbreken ze, dan blijft de huidige waarde staan. `language: null` mag niet (`400`). De `409`-`current` bevat het volledige deck-object, inclusief `inactive` en `core_only`.
+`inactive`, `core_only` (boolean), `language` en `speech` worden — net als `title`/`tags` — alleen bijgewerkt als ze zijn meegestuurd; ontbreken ze, dan blijft de huidige waarde staan. `language: null` mag niet (`400`). De `409`-`current` bevat het volledige deck-object, inclusief `inactive` en `core_only`.
+
+**Spraakinstellingen (`speech`, migratie 044)** — voorbereiding op live mode met spraak; owner-only zoals alle deck-metadata, en per kaart te overschrijven (`PUT /cards/:id`):
+
+```json
+"speech": {
+  "question_languages": ["nl-NL", "sr-RS"],  // 1–5 verschillende BCP-47-tags: talen waarin de vraag voorgelezen
+                                             //   kan worden; de AI kiest per stuk tekst de stem, alleen hieruit
+  "answer_language": "sr-RS",                // precies één BCP-47-tag: spraakherkenning en AI-controle
+  "unsuitable": true                         // niet via spraak bevragen (live mode slaat over)
+}
+```
+
+Alle velden optioneel; onbekende velden of een ongeldige tag → `400`. `null` of `{}` wist de instelling (opgeslagen als `null`). Los van `language`: dat is de taal waarin de AI uitlegt en inzichtvragen stelt. Gaat mee in elke deckrij (sync, `deck_updated`, `/review/decks/summary`).
 
 **`is_public` is onomkeerbaar** (owner-only, zoals alle deck-metadata): een deck publiek maken kan (`is_public: true`, idempotent), maar een publiek deck terug privé zetten wordt geweigerd met `400` `is_public_irreversible`. Een publiek deck uit de bibliotheek halen kan alleen door het deck te verwijderen.
 
@@ -595,11 +609,14 @@ Kaart bijwerken. Alleen meegestuurde velden worden bijgewerkt.
     "accepted": ["een hond"],                        //   goed zonder AI (max 50)
     "ignore": { "case": true, "spaces": true, "newlines": true, "punctuation": true, "accents": false }
   },
+  "speech": { "unsuitable": false },                 // optioneel — spraakinstellingen van de kaart, null wist ze
   "client_updated_at": "2024-01-01T00:00:00.000Z"   // optioneel — ISO timestamp van de lokaal bekende versie
 }
 ```
 
 `answer_check` hoort bij de kaart en gaat mee in elke kaartrij (sync, `card_updated`). Ontbreekt hij in de body, dan blijft hij staan; `null` of een controle zonder punten, antwoorden of afwijkende vlaggen wordt opgeslagen als `null`. Lege regels en dubbele antwoorden vallen weg; ontbrekende vlaggen krijgen de standaard (alles negeren behalve accenten).
+
+`speech` heeft dezelfde vorm als bij het deck (`PUT /decks/:id`) en vraagt bewerkrecht, zoals de kaart zelf. Een veld dat de kaart zet is leidend; een ontbrekend veld betekent "zoals het deck" — dus ook `"unsuitable": false` op een ongeschikt deck. Zonder vraag- of antwoordtaal (ook niet via het deck) telt de kaart als ongeschikt; er wordt nooit een taal geraden. Zelfde regels als `effectiveSpeech()` in `src/utils/speech.js` en `EffectiveSpeech` in de app. Ontbreekt `speech` in de body, dan blijft hij staan; `null` of `{}` wist hem.
 
 Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie, wordt `409` teruggegeven. De conflict-check en de update zijn atomair (rij-lock in één transactie): twee apparaten die tegelijk schrijven kunnen elkaars write niet meer stilzwijgend overschrijven.
 

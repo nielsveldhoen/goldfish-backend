@@ -3,6 +3,7 @@ import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
 import { LANGUAGE_CODES } from "../ai/language.js";
+import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
 import { LIMITS, invalidString, invalidBoolean, invalidTags, firstError } from "../utils/validate.js";
 import {
   canReadDeckSql,
@@ -24,7 +25,7 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Gedeelde veldvalidatie voor POST en PUT; geeft een 400-melding of null.
-function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language }, { titleRequired }) {
+function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, speech }, { titleRequired }) {
   return firstError(
     invalidString(title, "title", LIMITS.TITLE_MAX, { required: titleRequired }),
     invalidString(description, "description", LIMITS.DESCRIPTION_MAX),
@@ -33,6 +34,7 @@ function invalidDeckFields({ title, description, tags, is_public, inactive, core
     invalidBoolean(inactive, "inactive"),
     invalidBoolean(core_only, "core_only"),
     invalidDeckLanguage(language, { required: titleRequired }),
+    invalidSpeech(speech),
   );
 }
 
@@ -109,7 +111,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
 // CREATE DECK
 // ========================
 router.post("/", authMiddleware, async (req, res) => {
-  const { title, description, is_public, tags, inactive, core_only, language } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language, speech } = req.body;
 
   if (!title) {
     return res.status(400).json({ error: "Title is required" });
@@ -126,8 +128,8 @@ router.post("/", authMiddleware, async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO decks (user_id, title, description, is_public, tags, inactive, core_only, language)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO decks (user_id, title, description, is_public, tags, inactive, core_only, language, speech)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
        RETURNING *`,
       [
         req.user.id,
@@ -138,6 +140,8 @@ router.post("/", authMiddleware, async (req, res) => {
         inactive ?? false,
         core_only ?? false,
         language,
+        // SQL-NULL, geen JSON-null: "niets ingesteld".
+        (() => { const c = cleanSpeech(speech); return c ? JSON.stringify(c) : null; })(),
       ]
     );
 
@@ -157,7 +161,7 @@ router.post("/", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { title, description, is_public, tags, inactive, core_only, language, client_updated_at } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language, speech, client_updated_at } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
@@ -214,7 +218,10 @@ router.put("/:id", authMiddleware, async (req, res) => {
            tags = $4,
            inactive = $5,
            core_only = $6,
-           language = $9
+           language = $9,
+           -- Ontbreekt speech in de body, dan blijft hij staan; null (of
+           -- een leeg object) wist hem.
+           speech = CASE WHEN $10 THEN $11::jsonb ELSE d.speech END
        WHERE d.id = $7 AND ${isDeckOwnerSql("d", "$8")}
        RETURNING *`,
       [
@@ -227,6 +234,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
         id,
         req.user.id,
         language !== undefined ? language : deck.language,
+        speech !== undefined,
+        (() => { const c = cleanSpeech(speech); return c ? JSON.stringify(c) : null; })(),
       ]
     );
 

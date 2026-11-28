@@ -488,6 +488,9 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         -- De blokken horen bij het deck: de app slaat deze rij over zijn
         -- lokale kopie heen, dus zonder dit veld zou hij ze kwijtraken.
         d.blocks,
+        -- Idem voor de decktaal en de spraakinstellingen (migratie 044).
+        d.language,
+        d.speech,
         ${effectiveInactiveSql("d", "$1")} AS inactive,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
