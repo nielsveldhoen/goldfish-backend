@@ -7,12 +7,11 @@
 //
 // Kiest uit scripts/data/speech_test_words.js de eerste drie woorden waarvan
 // nog geen enkele vorm in de kaarten van de gebruiker staat (eigen en gedeelde
-// decks). Per vorm (7 naamvallen × enkel/meervoud) drie kaarten:
+// decks). Per vorm (7 naamvallen × enkel/meervoud) twee kaarten:
 //   1. Nederlands → Servisch        (antwoordtaal van het deck: sr-RS)
 //   2. Servisch → Nederlands        (kaart: antwoordtaal nl-NL)
-//   3. gemengd → Nederlands         (kaart: antwoordtaal nl-NL)
 // Het deck: taal nl, spraak { vraagtalen nl-NL + sr-RS, antwoord sr-RS }.
-// De AI herkent welke stukken van een vraag Servisch zijn (mark-languages).
+// De AI herkent of een vraag Servisch of Nederlands is (mark-languages).
 //
 // Dezelfde DATABASE_URL als de backend (src/.env). De app ziet het deck bij
 // de volgende sync.
@@ -85,7 +84,6 @@ try { main: {
       const label = `${f.case} ${f.plural ? "meervoud" : "enkelvoud"}`;
       cards.push({ q: f.nl, a: f.sr, speech: null, label });
       cards.push({ q: f.sr, a: f.nl, speech: NL_ANSWER, label });
-      cards.push({ q: f.mix, a: f.nl, speech: NL_ANSWER, label });
     }
   }
   console.log(`${cards.length} kaarten`);
