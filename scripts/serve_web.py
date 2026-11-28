@@ -59,6 +59,15 @@ TODO_KNOP_JS = os.environ.get("TODO_KNOP_JS") or os.path.join(
 TODO_KNOP_LOGINS = set(os.environ.get("TODO_KNOP_LOGINS", "nielsveldhoen@github").split(","))
 TODO_KNOP_TAG = b'<script src="/_home/todo-knop.js" data-app="goldfish" defer></script>\n'
 
+# De Android-app (frontend/scripts/build-android.sh), alleen voor dezelfde
+# logins als de todo-knop: /_android/goldfish.apk en /_android/goldfish.json.
+ANDROID_DIR = os.environ.get("GOLDFISH_ANDROID_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "frontend", "android-dist")
+ANDROID_FILES = {
+    "/_android/goldfish.apk": ("goldfish.apk", "application/vnd.android.package-archive"),
+    "/_android/goldfish.json": ("goldfish.json", "application/json"),
+}
+
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
     app_dir = "."
@@ -93,6 +102,8 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/_home/todo-knop.js":
             return self._send_todo_knop()
+        if path in ANDROID_FILES:
+            return self._send_android(path)
         if path.startswith("/app/"):
             if self._todo_knop_ok():
                 index = self._send_index_met_knop(self.path[len("/app"):])
@@ -137,6 +148,20 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         if not self._todo_knop_ok():
             return self._send_body(404, "text/plain; charset=utf-8", b"Not found")
         return self._send_body(200, "text/javascript; charset=utf-8", open(TODO_KNOP_JS, "rb").read())
+
+    def _send_android(self, path):
+        name, ctype = ANDROID_FILES[path]
+        fs = os.path.join(ANDROID_DIR, name)
+        if self.headers.get("Tailscale-User-Login") not in TODO_KNOP_LOGINS or not os.path.isfile(fs):
+            return self._send_body(404, "text/plain; charset=utf-8", b"Not found")
+        body = open(fs, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if name.endswith(".apk"):
+            self.send_header("Content-Disposition", 'attachment; filename="goldfish.apk"')
+        self.end_headers()
+        return BytesIO(body if self.command != "HEAD" else b"")
 
     def _send_index_met_knop(self, path):
         """index.html van de app met de todo-knop erin, als dit pad op index.html
