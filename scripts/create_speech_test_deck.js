@@ -3,6 +3,7 @@
 //   node scripts/create_speech_test_deck.js niels            # aanmaken
 //   node scripts/create_speech_test_deck.js niels --dry-run  # alleen laten zien
 //   node scripts/create_speech_test_deck.js niels --replace  # oud testdeck weg, nieuw erin
+//   node scripts/create_speech_test_deck.js niels --check    # alleen kijken wat er staat
 //
 // Kiest uit scripts/data/speech_test_words.js de eerste drie woorden waarvan
 // nog geen enkele vorm in de kaarten van de gebruiker staat (eigen en gedeelde
@@ -27,16 +28,34 @@ const args = process.argv.slice(2);
 const username = args.find((a) => !a.startsWith("--"));
 const dryRun = args.includes("--dry-run");
 const replace = args.includes("--replace");
+const check = args.includes("--check");
 if (!username) {
   console.error("gebruik: node scripts/create_speech_test_deck.js <gebruikersnaam> [--dry-run] [--replace]");
   process.exit(2);
 }
 
 const client = await pool.connect();
-try {
+try { main: {
   const u = await client.query(`SELECT id FROM users WHERE lower(username) = lower($1)`, [username]);
   if (u.rowCount === 0) throw new Error(`gebruiker "${username}" bestaat niet`);
   const userId = u.rows[0].id;
+
+  if (check) {
+    const host = (() => { try { return new URL(process.env.DATABASE_URL).host; } catch { return "?"; } })();
+    console.log(`database: ${host}, gebruiker ${username} (${userId})`);
+    const d = await client.query(
+      `SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.inactive, d.speech,
+              (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.deleted_at IS NULL)::int AS cards
+         FROM decks d WHERE d.user_id = $1 AND d.title = $2 ORDER BY d.created_at`, [userId, TITLE]);
+    if (d.rowCount === 0) console.log(`geen deck "${TITLE}" voor deze gebruiker`);
+    for (const r of d.rows) {
+      console.log(`${r.id}  gemaakt ${r.created_at.toISOString()}  ${r.deleted_at ? "VERWIJDERD" : "actief"}` +
+        `${r.inactive ? " (gearchiveerd)" : ""}  ${r.cards} kaarten  speech=${JSON.stringify(r.speech)}`);
+    }
+    const m = await client.query(`SELECT version FROM schema_migrations WHERE version = '044_speech_settings'`);
+    console.log(`migratie 044: ${m.rowCount ? "toegepast" : "ONTBREEKT"}`);
+    break main;
+  }
 
   // Alle woorden in de kaarten die de gebruiker kan lezen.
   const text = await client.query(
@@ -106,7 +125,7 @@ try {
     await client.query("COMMIT");
     console.log(`klaar: deck ${deckId} met ${cards.length} kaarten`);
   }
-} catch (err) {
+} } catch (err) {
   await client.query("ROLLBACK").catch(() => {});
   console.error(`FOUT: ${err.message}`);
   process.exitCode = 1;
