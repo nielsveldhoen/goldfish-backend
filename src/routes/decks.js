@@ -25,15 +25,16 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Gedeelde veldvalidatie voor POST en PUT; geeft een 400-melding of null.
-function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, speech }, { titleRequired }) {
+function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, speech }, { isNew }) {
   return firstError(
-    invalidString(title, "title", LIMITS.TITLE_MAX, { required: titleRequired }),
+    // Leeg mag: een deck zonder naam (POST eist wel dat het veld er is).
+    invalidString(title, "title", LIMITS.TITLE_MAX),
     invalidString(description, "description", LIMITS.DESCRIPTION_MAX),
     invalidTags(tags),
     invalidBoolean(is_public, "is_public"),
     invalidBoolean(inactive, "inactive"),
     invalidBoolean(core_only, "core_only"),
-    invalidDeckLanguage(language, { required: titleRequired }),
+    invalidDeckLanguage(language, { required: isNew }),
     invalidSpeech(speech),
   );
 }
@@ -113,11 +114,13 @@ router.get("/:id", authMiddleware, async (req, res) => {
 router.post("/", authMiddleware, async (req, res) => {
   const { title, description, is_public, tags, inactive, core_only, language, speech } = req.body;
 
-  if (!title) {
+  // Een deck mag zonder naam bestaan: dan is title "" en toont de app
+  // "New Deck <id>" (dat komt niet in de database). Wel moet het veld er zijn.
+  if (typeof title !== "string") {
     return res.status(400).json({ error: "Title is required" });
   }
 
-  const invalid = invalidDeckFields(req.body, { titleRequired: true });
+  const invalid = invalidDeckFields(req.body, { isNew: true });
   if (invalid) {
     return res.status(400).json({ error: invalid });
   }
@@ -167,7 +170,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
     return res.status(404).json({ error: "Deck not found" });
   }
 
-  const invalid = invalidDeckFields(req.body, { titleRequired: false });
+  const invalid = invalidDeckFields(req.body, { isNew: false });
   if (invalid) {
     return res.status(400).json({ error: invalid });
   }

@@ -79,6 +79,25 @@ describe("inputbegrenzing decks", () => {
     assert.equal(noLanguage.status, 400);
   });
 
+  test("deck zonder naam: lege titel mag (aanmaken en bijwerken), zonder titelveld niet", async () => {
+    const { token } = await freshUser();
+    const created = await auth(request(app).post("/v2/decks"), token)
+      .send({ title: "", language: "nl" });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.title, "");
+
+    const named = await auth(request(app).put(`/v2/decks/${created.body.id}`), token).send({ title: "Frans" });
+    assert.equal(named.body.title, "Frans");
+    const cleared = await auth(request(app).put(`/v2/decks/${created.body.id}`), token).send({ title: "" });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.title, "");
+
+    for (const title of [undefined, null, 3]) {
+      const bad = await auth(request(app).post("/v2/decks"), token).send({ title, language: "nl" });
+      assert.equal(bad.status, 400, String(title));
+    }
+  });
+
   test("non-boolean inactive → 400 (geen 22P02 → 500)", async () => {
     const { token } = await freshUser();
     const res = await auth(request(app).post("/v2/decks"), token)
