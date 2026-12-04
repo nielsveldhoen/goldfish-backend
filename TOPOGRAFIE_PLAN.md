@@ -290,8 +290,8 @@ lijn die de OSMF zelf hanteert.
 | Fase | Wat | Zichtbaar |
 |---|---|---|
 | **0. Spike** ✅ | Kaartwidget met `examen.json`, zoom/⟲/maxBounds, deck "Provincies + steden NL" via Overpass, benoemen + aanwijzen, web + Android-build, symbol-test | nee |
-| **1. Topo-kaarten reviewen** | Migratie `cards.geo`/`decks.map`, sync, Hive-velden, `TopoCardView` met **benoemen én aanwijzen**, CSP, MapLibre-bestanden zelf hosten | ja (via geïmporteerd testdeck) |
-| **2. Deckbouwer** | Gebied zoeken/tikken/tekenen, soorten, Overpass (met wachtrij/backoff), vormen bouwen, vereenvoudigen, namen, Hive-cache, aanmaken | ja |
+| **1. Topo-kaarten reviewen** 🧪 | Migratie `cards.geo`/`decks.map`, sync, Hive-velden, `TopoCardView` met **benoemen én aanwijzen**, CSP, MapLibre-bestanden zelf hosten | ja (via geïmporteerd testdeck) |
+| **2. Deckbouwer** 🧪 | Gebied zoeken (tikken/tekenen nog niet), soorten, Overpass (met wachtrij/backoff), vormen bouwen, vereenvoudigen, namen, Hive-cache, aanmaken | ja |
 | **3. Delen & talen** | Wikidata-namen, ODbL-afhandeling (§7), openbaar delen | ja |
 | **5. Later** | Offline gebied downloaden, eigen tegels (Protomaps-bestand naast goldfishstudy.app) als OpenFreeMap ooit wegvalt | — |
 
@@ -353,3 +353,78 @@ Proef-app: `/home/claude/goldfish-topo-spike/` (los van de echte frontend).
 - Ringen knopen en vereenvoudigen is ±150 regels (Python in de proef,
   `build_deck.py`); in fase 2 naar Dart overzetten, met dezelfde
   testgevallen.
+
+## Fase 1 — gebouwd, in test (2026-12-04)
+
+Gebouwd in een **losse kopie** `~/projects/goldfish-topo/` (backend + frontend,
+branch `topografie`; eerste commit = de werkstand van main, tweede = fase 1),
+zodat main en de niet-gecommitte wijzigingen daar onaangeroerd blijven.
+Testen via de testomgeving (`dev.sh --test --db copy` vanuit de kopie).
+
+- Backend: migratie 046 (+ `_down`), `c.geo`/`d.map` in `review.js`
+  (sync gebruikt `c.*`/`d.*`), `scripts/create_topo_test_deck.js`
+  (`--replace`, `--remove`, `--check`) met `scripts/data/topo_nl_test.json`.
+  537/537 tests groen.
+- App: `FlashCard.geoJson` (HiveField 19), `Deck.mapJson` (HiveField 12),
+  `TopoMapPanel` (vaste strook kaart tussen gesprek en paneel, 45% van de
+  hoogte), aanwijzen via `ReviewController.submitLocate` (geen AI-controle
+  op een tik), MapLibre JS zelf gehost in `web/maplibre/`, teksten in alle
+  talen. 1094/1094 tests groen; met de hand doorgeklikt in een lokale build
+  (benoemen, aanwijzen, juiste antwoord + tik + doel op de kaart).
+- Nog niet: de deckbouwer (fase 2), productie-CSP (`connect-src`/`img-src`
+  voor `tiles.openfreemap.org` in `nginx/goldfish-app-csp.conf`),
+  `.mjs`-MIME in nginx, Android op een echt toestel.
+
+## Fase 2 — topo-editor, gebouwd, in test (2026-12-04)
+
+In dezelfde kopie `~/projects/goldfish-topo` (branch `topografie`).
+
+**Gebruik.** Plusknop → "Topografie", of in een topodeck het menu →
+"Topografie bewerken". Eerst een gebied: zoeken (Nominatim, op de knop) of
+Wereld/werelddeel. Dan per soort een uitklaplijst (laadt bij openen): landen,
+hoofdsteden, provincies, steden, meren, rivieren, bergen, eilanden. Achter elk
+object twee vinkjes: **Naam** (kaart toont het, jij noemt het) en
+**Aanwijzen** (je krijgt de naam, jij tikt het aan), plus "alles" per kolom.
+Tik op een naam: de kaart vliegt erheen en toont het object fel met zijn
+klikgebied. Gekozen objecten staan licht op de kaart. "In dit deck" onderaan.
+
+**Klikgebied.** Vlak (provincie, land, meer, eiland) = het vlak zelf. Punt
+(stad, hoofdstad, berg) = cirkel van `hit_km`; lijn (rivier) = strook van
+`hit_km`. Standaard naar de breedte van het gebied (stad 1,5 %), per soort
+instelbaar met een schuif. Opgeslagen in `cards.geo.hit_km`; de overhoring
+gebruikt het (oude kaarten zonder: 3 %-regel) en toont na de tik de cirkel.
+
+**Bronnen.** Landen en hoofdsteden: Natural Earth 50m, meegeleverd
+(`assets/topo/ne_world.json`, 1,5 MB, gebouwd met `tool/build_ne_world.py`;
+namen nl/en/de/fr/es, andere talen als ook goed). De rest: Overpass vanaf het
+toestel, alleen binnen een OSM-gebied (niet bij wereld/werelddeel), met
+wachten bij "druk" (10/20/40 s) en Hive-cache `topo_cache` (30 dagen).
+Nominatim-gebieden: kader van het hoofddeel van de omtrek (Koninkrijk der
+Nederlanden zonder Caribisch deel); objecten moeten met hun midden in dat kader
+liggen. Vormen vereenvoudigd naar de gebiedsgrootte, max ±18 kB per vorm.
+
+**Server.** `POST /v2/topo/decks` (nieuw deck) en `PUT /v2/topo/decks/:id`
+(`src/routes/topo.js`, validatie `src/utils/geo.js`, body tot 8 MB): één kaart
+per object per vraagvorm, herkend aan (geo.key, geo.mode). Bestaande kaarten
+houden id en voortgang, nieuwe erbij, weggevinkte soft-deleted (met
+voortgang en afhankelijkheden). Gewone kaarten in het deck blijven staan.
+Geen nieuwe migratie (046 volstaat).
+
+**Onderweg gevonden en opgelost.** MapLibre-bestanden werden gezocht vanaf de
+pagina-URL i.p.v. de `<base href>`: na herladen op een diepe link (bv.
+`/app/decks/…`) geen kaart. Nu via `document.baseURI` (gold ook voor fase 1).
+Wereld-decks: kleinere minimale zoom, camerakader binnen ±180°/±85°. Meren en
+rivieren als doel boven de waterlaag (anders onzichtbaar).
+
+**Getest.** Backend 544/544 (7 nieuw), frontend 1109/1109 (15 nieuw). Met de
+hand (headless Chromium, lokale backend op de test-DB): Nederland zoeken →
+12 provincies via Overpass → alles op Naam + 1 Aanwijzen → opslaan = deck met
+13 kaarten; opnieuw openen toont ze; Drenthe aantikken → kaart zoomt in, fel
+blauw; steden (vanaf 50.000) met cirkel van 4 km rond Amsterdam; overhoring
+werkt nog.
+
+**Open.** Gemeenten nog niet (te zwaar voor Overpass vanaf het toestel).
+Overpass is vaak druk: eerste keer laden kan een minuut duren. Strook rond een
+rivier wordt nog niet getekend (alleen de lijn). Los hiervan gezien (ook in
+`main`): na een verse login op web toont het dashboard 0 kaarten totdat je een
+deck opent.
