@@ -446,3 +446,19 @@ deck opent.
 - Kaarten uit fase 1 (geo zonder `key`, met `osm: "r…"`) worden herkend; voortgang blijft.
 - Web: lagen met `enableInteraction: false`; tikken op knoppen boven de kaart worden genegeerd
   door de kaart (platform view krijgt de klik anders ook). Lijnen en vlakken in aparte bronnen.
+
+## Fase 2c — na de test van Niels (2026-12-04)
+
+- Opslaan faalde (400, de app zei "ben je online?"): riviersleutels met niet-ASCII-tekens en
+  stad/hoofdstad met dezelfde Wikidata-sleutel. Nu: steden `ne:city.Q…`, rivieren ASCII + uniek
+  (test controleert alle asset-sleutels tegen KEY_RE); de app toont de reden van de server.
+- Natural Earth 10m-meren + `lakes_europe` en 10m-rivieren + `rivers_europe` (asset ~4 MB); elk
+  object weet zijn land(en) (`in`). Werelddeel-filter via het land, niet het kader. Kleine objecten
+  vallen niet meer weg bij het vereenvoudigen.
+- Omtrek ook voor Natural Earth-steden en -hoofdsteden (via Wikidata-id → bestuursgrens). Klikgebied
+  blijft als de stad op de deckkaart te klein is (< 4% van de breedte): goed = in de stad of binnen
+  hit_km. Opslaan wacht op lopend ophalen van omtrekken.
+- Lange lijsten (> 30) uitklapbaar per groep: Wereld → werelddeel, werelddeel → land, land/regio →
+  provincie (provincies uit het deck, anders Overpass). Zoeken geeft een platte lijst.
+- Wereld: camera zelf ingepast (MapLibre centreerde -180..180 op de datumgrens) en geen kamerakader
+  bij gebieden ≥ 120° breed, zodat schuiven werkt.
