@@ -58,6 +58,8 @@ describe("validatie", () => {
     assert.ok(invalidItems([{ ...prov(1, "A"), modes: [] }]));
     assert.ok(invalidItems([{ ...prov(1, "A"), modes: ["name", "spreken"] }]));
     assert.ok(invalidItems([{ ...prov(1, "A"), key: "http://x" }]));
+    assert.equal(invalidItems([{ ...prov(1, "A"), key: "osm:road.A_2" }]), null);
+    assert.ok(invalidItems([{ ...prov(1, "A"), key: "osm:road.A 2" }]));
     assert.ok(invalidItems([{ ...prov(1, "A"), q_locate: "" }]));
     assert.ok(invalidItems([{ ...city(1, "A"), hit_km: 0 }]));
     assert.equal(invalidMap(MAP), null);
@@ -138,6 +140,20 @@ describe("aanmaken en bijwerken", () => {
     assert.equal(r3.status, 400, "map verplicht bij aanmaken");
     const r4 = await send("put", `/topo/decks/${plainDeck.id}`, readerToken, { items: [] });
     assert.equal(r4.status, 404);
+  });
+
+  test("kaarten van vóór de editor (geo.osm zonder key) blijven behouden", async () => {
+    const { rows: [old] } = await pool.query(
+      `INSERT INTO cards (deck_id, question, answer, geo) VALUES ($1, 'Welke provincie?', 'Drenthe', $2::jsonb) RETURNING id`,
+      [deckId, JSON.stringify({ ...square(6, 52), mode: "name", osm: "r47540" })]);
+    const res = await send("put", `/topo/decks/${deckId}`, ownerToken, {
+      items: [prov(1, "Gelderland", ["name"]), city(2, "Utrecht"), city(3, "Zwolle", ["name", "locate"]),
+        prov(47540, "Drenthe", ["name"])],
+    });
+    assert.equal(res.status, 200);
+    const card = res.body.cards.find((c) => c.id === old.id);
+    assert.ok(card, "zelfde kaart");
+    assert.equal(card.geo.key, "osm:r47540");
   });
 
   test("grote body (> 1 MB) wordt geaccepteerd", async () => {

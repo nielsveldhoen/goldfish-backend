@@ -53,7 +53,10 @@ async function applyItems(client, deckId, items) {
       WHERE deck_id = $1 AND deleted_at IS NULL AND geo IS NOT NULL`,
     [deckId]
   );
-  const byKey = new Map(existing.map((c) => [`${c.geo.key}|${c.geo.mode}`, c]));
+  // Kaarten van vóór de editor (fase 1, scripts/create_topo_test_deck.js)
+  // hebben geen key maar wel osm: "r47381" — die tellen als "osm:r47381".
+  const keyOf = (g) => g.key ?? (typeof g.osm === "string" ? `osm:${g.osm}` : null);
+  const byKey = new Map(existing.map((c) => [`${keyOf(c.geo)}|${c.geo.mode}`, c]));
   const keep = new Set();
   let inserted = 0;
   let order = 0;

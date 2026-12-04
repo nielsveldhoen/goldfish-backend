@@ -428,3 +428,21 @@ Overpass is vaak druk: eerste keer laden kan een minuut duren. Strook rond een
 rivier wordt nog niet getekend (alleen de lijn). Los hiervan gezien (ook in
 `main`): na een verse login op web toont het dashboard 0 kaarten totdat je een
 deck opent.
+
+## Fase 2b — editor = deckpagina (2026-12-04, na feedback Niels)
+
+- Een topografie-deck openen (`/decks/:id` met `map`) toont direct de kaart + editor; de gewone
+  kaartenlijst zit achter de knop "Kaarten" (`/decks/:id/cards`). Meedelers zonder bewerkrecht
+  zien de kaart alleen-lezen.
+- Steden krijgen een omtrek: de gemeente/woonplaats-relatie van de OSM-node (`label`, of
+  `admin_centre` op admin_level 7–10 met dezelfde naam). Opgehaald bij focus en vóór opslaan,
+  per 60 tegelijk, 30 dagen in de Hive-cache. Geen omtrek gevonden → blijft een punt met cirkel.
+- Alle soorten altijd beschikbaar: landen/hoofdsteden/steden/meren/rivieren/bergen uit Natural
+  Earth voor werelddelen, Overpass per gebied (relatie) of per kader (eigen gebied, ≤ 1500 km).
+  Nieuw: snelwegen (`highway=motorway` met `ref`, per nummer samengevoegd, key `osm:road.<ref>`).
+- Scores: knop "Voortgang" op de kaart kleurt elk object rood → oranje → groen (stable score),
+  grijs = nieuw; de lijst toont een bolletje en "x% gekend". Tik op de kaart = object kiezen,
+  kaartje onderaan met Naam/Aanwijzen per vraagvorm.
+- Kaarten uit fase 1 (geo zonder `key`, met `osm: "r…"`) worden herkend; voortgang blijft.
+- Web: lagen met `enableInteraction: false`; tikken op knoppen boven de kaart worden genegeerd
+  door de kaart (platform view krijgt de klik anders ook). Lijnen en vlakken in aparte bronnen.

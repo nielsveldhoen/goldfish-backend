@@ -2,7 +2,7 @@
 // en de objecten die de topo-editor opstuurt (routes/topo.js).
 //
 // Een object uit de editor:
-//   { key: "osm:r47554" | "ne:NLD",   // herkomst, uniek binnen het deck
+//   { key: "osm:r47554" | "osm:road.A2" | "ne:NLD", // herkomst, uniek binnen het deck
 //     kind: "province",               // soort (provincie, stad, meer, …)
 //     name: "Gelderland",             // het antwoord
 //     accepted: ["Gelre"],            // ook goed (answer_check.accepted)
@@ -30,7 +30,8 @@ export const GEO_LIMITS = Object.freeze({
 export const GEO_TYPES = ["Point", "LineString", "MultiLineString", "Polygon", "MultiPolygon"];
 export const GEO_MODES = ["name", "locate"];
 const DEPTH = { Point: 0, LineString: 1, MultiLineString: 2, Polygon: 2, MultiPolygon: 3 };
-const KEY_RE = /^(osm:[nwr]\d{1,15}|ne:[A-Za-z0-9_.-]{1,60})$/;
+// osm:r47554 (relatie/weg/node), osm:road.A2 (snelweg per nummer), ne:NLD (Natural Earth).
+const KEY_RE = /^(osm:[nwr]\d{1,15}|osm:road\.[A-Za-z0-9_.-]{1,60}|ne:[A-Za-z0-9_.-]{1,60})$/;
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isStr = (v, max, min = 0) => typeof v === "string" && v.length >= min && v.length <= max;
