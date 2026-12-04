@@ -462,3 +462,60 @@ deck opent.
   provincie (provincies uit het deck, anders Overpass). Zoeken geeft een platte lijst.
 - Wereld: camera zelf ingepast (MapLibre centreerde -180..180 op de datumgrens) en geen kamerakader
   bij gebieden ≥ 120° breed, zodat schuiven werkt.
+
+## Fase 3 — topografie als eigen onderdeel (2026-12-04)
+
+Wens van Niels: geen topodecks tussen de gewone decks, maar één verzameling
+waar je vragen aan toevoegt; in de directory onder Actieve decks een map
+**Topografie** met werelddelen → landen → provincies → steden, en elk gebied
+óók als deck in de lijst. Een dorp zit zo in zijn provincie-, land-,
+werelddeel- en werelddeck. Besluiten: alleen gebieden tonen waar iets in zit;
+de boom gaat tot stad; niet delen; straten zijn een nieuwe soort.
+
+**Backend**
+- Eén verborgen verzameldeck per gebruiker: `decks.map = {collection: true,
+  bbox: wereld}`, titel "Topografie". `GET /v2/topo/collection` maakt hem zo
+  nodig aan (advisory lock); `POST /v2/topo/collection {upsert, remove}` past
+  alleen de genoemde objecten aan (POST: CORS kent geen PATCH).
+- `cards.geo.where` = plek(ken) van het object: `{continent, country (NE
+  ADM0_A3), country_rel, province ("r…"), province_name, city, city_name}`;
+  `cards.geo.frame` = kaartkader bij het oefenen. Beide gevalideerd (geo.js).
+- Delen en groepen weigeren de verzameling (`notTopoCollectionSql`).
+
+**App**
+- `DeckProvider.decks` laat de verzameling weg (`topoCollection` apart;
+  `getDeck` vindt hem wel); de router opent hem nooit als gewoon deck.
+- Plek bepalen (`topo_place.dart`): werelddeel/land uit Natural Earth (punt
+  in vlak, 25 km marge); provincie (admin_level 4→3→5) en stad (8→7→9→10) via
+  Overpass `is_in` met `make sep` tussen de punten, ~100 punten per vraag,
+  gecachet per object. Diepte per soort: land 1; stad/hoofdstad/straat 3;
+  de rest 2 (een meer hoort niet bij een gemeente). Lukt Overpass niet: alleen
+  land (niet gecachet; bij de volgende opslag opnieuw).
+- Boom (`topo_tree.dart`) uit `geo.where`; paden `Europe/c:NLD/p:r47667/m:r…`.
+  Directory: tak `topo` onder Actieve decks, klapt uit langs het gekozen pad.
+  Decklijst (`topo_deck_list.dart`): "Heel <gebied>" + één deck per deelgebied,
+  met tellingen, scorebalk, oefenen (zelfde startscherm als een examen) en
+  "toevoegen op de kaart".
+- Editor zonder deck-id = verzameling, `/decks/topo?at=<pad>&rel=<land>`: het
+  gebied uit het pad (werelddeel = preset; land = NE-vorm of OSM-relatie;
+  provincie/stad = Nominatim lookup, 30 d cache). Geen titel; "In je
+  topografie" toont wat in dat gebied ligt; opslaan stuurt alleen wat
+  veranderde, met plekken en kader.
+- Kader bij oefenen: land → zijn werelddeel; straat → de buurt (niet
+  gecentreerd, anders verraadt het kader het antwoord); de rest → het land.
+- Straten: Overpass `way[highway][name]` per naam samengevoegd, sleutel het
+  kleinste weg-id; alleen in gebieden ≤ 60 km; klikgebied in tientallen meters.
+- Overpass: overpass-api.de weigert/geeft 502 geregeld; de app gaat nu in
+  rondes langs drie servers (+ maps.mail.ru, overpass.private.coffee) en
+  onthoudt welke werkte. Een XML-foutpagina met 200 telt als mislukt.
+- Fix: landen in een werelddeel werden per land gegroepeerd (groepjes van 1).
+
+**Getest** (browser, testbackend): landen toevoegen → map Topografie →
+Europa → Duitsland/Spanje; Utrecht (stad) → Nederland → Utrecht (prov.) →
+Utrecht (stad); straat Oudegracht in het stadsdeck; oefenen per gebied met
+het juiste kader. Tests: frontend 1132, backend 551.
+
+**Nog niet / bekend**
+- Het statistiekpaneel rechts telt de topografie niet mee (toont 0 in de tak).
+- Oude topodecks uit fase 1–2 blijven gewone decks (testdata; weggooien).
+- Overpass blijft de zwakke schakel: soms minuten wachten op lijsten.

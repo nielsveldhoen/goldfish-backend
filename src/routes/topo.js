@@ -4,6 +4,18 @@
 //   POST /topo/decks      { title, language?, map, items }  → 201 { deck, cards, deleted }
 //   PUT  /topo/decks/:id  { title?, map?, items }           → 200 { deck, cards, deleted }
 //
+// Topografie-verzameling (fase 3): één verborgen deck per gebruiker
+// (decks.map.collection = true) met alles wat de gebruiker heeft
+// toegevoegd. De app toont het niet als deck maar leidt er decks per
+// werelddeel / land / provincie / stad uit af (geo.where).
+//
+//   GET   /topo/collection                         → 200 { deck }  (maakt hem zo nodig aan)
+//   POST  /topo/collection { upsert?, remove? }    → 200 { deck, cards, deleted }
+//     upsert: objecten zoals hierboven; per object precies de opgegeven
+//             vraagvormen (een vorm die er niet meer in staat gaat weg)
+//     remove: sleutels van objecten die er helemaal uit gaan
+//     cards:  alleen de kaarten van de genoemde objecten
+//
 // Per object (zie utils/geo.js) en per vraagvorm (benoemen / aanwijzen) één
 // kaart. Kaarten worden herkend aan (geo.key, geo.mode): een bestaande kaart
 // wordt bijgewerkt (voortgang blijft), een nieuwe aangemaakt, en topokaarten
@@ -18,7 +30,7 @@ import { broadcast, broadcastDeck } from "../ws.js";
 import { canEditDeckSql } from "../utils/deckAccess.js";
 import { dependsOnSql, lockDependencyGraph, removeEdgesOfCards } from "../utils/cardDeps.js";
 import { QUOTA, quotaError, deckCount, ownerCardCount } from "../utils/quota.js";
-import { invalidItems, invalidMap, cardGeo } from "../utils/geo.js";
+import { invalidItems, invalidMap, cardGeo, validKey } from "../utils/geo.js";
 import { LIMITS } from "../utils/validate.js";
 
 const router = express.Router();
@@ -46,12 +58,16 @@ const same = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon
 
 // Bestaande topokaarten bijwerken / aanvullen / weghalen. Draait in de
 // transactie van de aanroeper. Geeft { inserted, deleted } terug.
-async function applyItems(client, deckId, items) {
+// [onlyKeys]: alleen kaarten met deze geo.key bekijken (verzameling: de rest
+// blijft staan); null = alle topokaarten van het deck (een gewoon topodeck,
+// wat niet in [items] staat gaat weg).
+async function applyItems(client, deckId, items, onlyKeys = null) {
   const { rows: existing } = await client.query(
     `SELECT id, question, answer, answer_check, speech, geo
        FROM cards
-      WHERE deck_id = $1 AND deleted_at IS NULL AND geo IS NOT NULL`,
-    [deckId]
+      WHERE deck_id = $1 AND deleted_at IS NULL AND geo IS NOT NULL
+        AND ($2::text[] IS NULL OR geo->>'key' = ANY($2::text[]))`,
+    [deckId, onlyKeys]
   );
   // Kaarten van vóór de editor (fase 1, scripts/create_topo_test_deck.js)
   // hebben geen key maar wel osm: "r47381" — die tellen als "osm:r47381".
@@ -118,13 +134,14 @@ async function applyItems(client, deckId, items) {
   return { inserted, deleted };
 }
 
-async function respond(client, res, status, deckId, deleted, userId) {
+async function respond(client, res, status, deckId, deleted, userId, onlyKeys = null) {
   const { rows: [deck] } = await client.query(`SELECT * FROM decks WHERE id = $1`, [deckId]);
   const { rows: cards } = await client.query(
     `SELECT c.*, ${dependsOnSql("c")} FROM cards c
       WHERE c.deck_id = $1 AND c.deleted_at IS NULL
+        AND ($2::text[] IS NULL OR c.geo->>'key' = ANY($2::text[]))
       ORDER BY c.created_at`,
-    [deckId]
+    [deckId, onlyKeys]
   );
   res.status(status).json({ deck, cards, deleted: deleted.map((d) => d.id) });
   // Andere devices en deelnemers: het deck is veranderd; de kaarten komen
@@ -209,6 +226,88 @@ router.put("/decks/:id", authMiddleware, bigJson, async (req, res) => {
     );
     await client.query("COMMIT");
     await respond(client, res, 200, deckId, deleted, req.user.id);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
+
+// ── Verzameling ─────────────────────────────────────────────────────────────
+
+const COLLECTION_SQL = `SELECT * FROM decks
+  WHERE user_id = $1 AND deleted_at IS NULL AND (map->>'collection')::boolean IS TRUE
+  ORDER BY created_at LIMIT 1`;
+
+// Het verzameldeck van [userId]; aangemaakt als het er nog niet is. Draait in
+// een transactie (advisory lock: twee toestellen tegelijk maken er één).
+async function ensureCollection(client, userId) {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('topo-collection:' || $1))`, [userId]);
+  const { rows: [found] } = await client.query(COLLECTION_SQL, [userId]);
+  if (found) return { deck: found, created: false };
+  const { rows: [deck] } = await client.query(
+    `INSERT INTO decks (user_id, title, tags, map)
+     VALUES ($1, 'Topografie', '{}', $2::jsonb) RETURNING *`,
+    [userId, JSON.stringify({ collection: true, bbox: [-180, -60, 180, 80] })]
+  );
+  return { deck, created: true };
+}
+
+router.get("/collection", authMiddleware, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { deck, created } = await ensureCollection(client, req.user.id);
+    await client.query("COMMIT");
+    if (created) broadcast(req.user.id, "deck_created", { id: deck.id, title: deck.title, map: deck.map });
+    res.json({ deck });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
+
+function invalidPatch(body) {
+  if (!body || typeof body !== "object") return "body must be an object";
+  const { upsert = [], remove = [] } = body;
+  if (!Array.isArray(remove) || remove.length > 5000 || remove.some((k) => !validKey(k))) {
+    return "remove must be an array of keys";
+  }
+  const bad = invalidItems(upsert);
+  if (bad) return bad;
+  if (upsert.length === 0 && remove.length === 0) return "nothing to do";
+  return null;
+}
+
+router.post("/collection", authMiddleware, bigJson, async (req, res) => {
+  const invalid = invalidPatch(req.body);
+  if (invalid) return res.status(400).json({ error: invalid });
+  const upsert = req.body.upsert ?? [];
+  const remove = req.body.remove ?? [];
+  const keys = [...new Set([...upsert.map((it) => it.key), ...remove])];
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { deck } = await ensureCollection(client, req.user.id);
+    // Quotum: het hoogst denkbare aantal kaarten na deze wijziging.
+    const { rows: [{ n }] } = await client.query(
+      `SELECT COUNT(*)::int AS n FROM cards c JOIN decks d ON d.id = c.deck_id
+        WHERE d.user_id = $1 AND d.deleted_at IS NULL AND c.deleted_at IS NULL`, [req.user.id]);
+    const wanted = upsert.reduce((m, it) => m + it.modes.length, 0);
+    if (n + wanted > QUOTA.CARDS_PER_USER) {
+      await client.query("ROLLBACK");
+      return quotaError(res, "cards", QUOTA.CARDS_PER_USER);
+    }
+    const { deleted } = await applyItems(client, deck.id, upsert, keys);
+    await client.query(`UPDATE decks SET updated_at = NOW() WHERE id = $1`, [deck.id]);
+    await client.query("COMMIT");
+    await respond(client, res, 200, deck.id, deleted, req.user.id, upsert.map((it) => it.key));
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     console.error(err);

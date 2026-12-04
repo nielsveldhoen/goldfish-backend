@@ -10,7 +10,11 @@
 //     hit_km: 4,                      // klikgebied rond punt/lijn (km)
 //     modes: ["name", "locate"],      // benoemen en/of aanwijzen
 //     q_name: "Welke provincie?",     // vraag bij benoemen
-//     q_locate: "Tik aan waar Gelderland ligt" } // vraag bij aanwijzen
+//     q_locate: "Tik aan waar Gelderland ligt", // vraag bij aanwijzen
+//     where: [{ continent: "Europe", country: "NLD", country_rel: 47796,
+//               province: "r47554", province_name: "Gelderland",
+//               city: "r…", city_name: "Arnhem" }], // plek(ken) in de verzameling
+//     frame: [3.3, 50.7, 7.3, 53.6] } // verzameling: kaartkader bij het oefenen
 //
 // Kaartdata © OpenStreetMap-bijdragers (ODbL) / Natural Earth (publiek domein).
 
@@ -25,7 +29,37 @@ export const GEO_LIMITS = Object.freeze({
   KIND_MAX: 30,
   HIT_KM_MIN: 0.05,
   HIT_KM_MAX: 2_000,
+  WHERE_MAX: 30,
+  WHERE_BYTES: 6_000,
 });
+
+const WHERE_STR = ["continent", "country", "province", "province_name", "city", "city_name"];
+
+// Foutmelding of null. Waar een object ligt (werelddeel → land → provincie →
+// stad); meerdere plekken mag (een rivier door drie landen).
+export function invalidWhere(w, field = "where") {
+  if (w === undefined || w === null) return null;
+  if (!Array.isArray(w) || w.length > GEO_LIMITS.WHERE_MAX) return `${field} must be an array (max ${GEO_LIMITS.WHERE_MAX})`;
+  for (const e of w) {
+    if (!isPlainObject(e)) return `${field} entries must be objects`;
+    for (const [k, v] of Object.entries(e)) {
+      if (WHERE_STR.includes(k)) {
+        if (!isStr(v, GEO_LIMITS.NAME_MAX, 1)) return `${field}.${k} is invalid`;
+      } else if (k === "country_rel") {
+        if (!Number.isInteger(v) || v <= 0) return `${field}.country_rel is invalid`;
+      } else {
+        return `${field} has unknown field ${k}`;
+      }
+    }
+  }
+  if (JSON.stringify(w).length > GEO_LIMITS.WHERE_BYTES) return `${field} is too large`;
+  return null;
+}
+
+// De topografie-verzameling (één verborgen deck per gebruiker, routes/topo.js)
+// wordt niet gedeeld: niet met contacten en niet in een groepscatalogus.
+export const notTopoCollectionSql = (alias) =>
+  `COALESCE((${alias}.map->>'collection')::boolean, false) = false`;
 
 export const GEO_TYPES = ["Point", "LineString", "MultiLineString", "Polygon", "MultiPolygon"];
 export const GEO_MODES = ["name", "locate"];
@@ -82,6 +116,12 @@ export function invalidMap(m) {
   return null;
 }
 
+// [west, south, east, north] in graden.
+export const validBbox = (b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite)
+  && validPosition([b[0], b[1]]) && validPosition([b[2], b[3]]) && b[0] < b[2] && b[1] < b[3];
+
+export const validKey = (k) => isStr(k, GEO_LIMITS.KEY_MAX) && KEY_RE.test(k);
+
 export function invalidItem(it, i) {
   const f = `items[${i}]`;
   if (!isPlainObject(it)) return `${f} must be an object`;
@@ -104,7 +144,10 @@ export function invalidItem(it, i) {
       || it.hit_km < GEO_LIMITS.HIT_KM_MIN || it.hit_km > GEO_LIMITS.HIT_KM_MAX)) {
     return `${f}.hit_km must be between ${GEO_LIMITS.HIT_KM_MIN} and ${GEO_LIMITS.HIT_KM_MAX}`;
   }
-  return invalidGeometry(it.geometry, `${f}.geometry`);
+  if (it.frame !== undefined && it.frame !== null && !validBbox(it.frame)) {
+    return `${f}.frame must be [west, south, east, north]`;
+  }
+  return invalidWhere(it.where, `${f}.where`) ?? invalidGeometry(it.geometry, `${f}.geometry`);
 }
 
 export function invalidItems(items) {
@@ -124,5 +167,7 @@ export function invalidItems(items) {
 export function cardGeo(it, mode) {
   const g = { type: it.geometry.type, coordinates: it.geometry.coordinates, mode, key: it.key, kind: it.kind };
   if (it.hit_km !== undefined && it.hit_km !== null) g.hit_km = it.hit_km;
+  if (Array.isArray(it.where) && it.where.length) g.where = it.where;
+  if (Array.isArray(it.frame)) g.frame = it.frame;
   return g;
 }

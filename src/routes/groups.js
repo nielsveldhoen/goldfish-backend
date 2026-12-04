@@ -20,6 +20,7 @@
 // terugtrekken van je eigen deck uit de catalogus.
 import crypto from "crypto";
 import express from "express";
+import { notTopoCollectionSql } from "../utils/geo.js";
 import argon2 from "argon2";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
@@ -804,7 +805,8 @@ router.post("/:id/decks", authMiddleware,
     // Alleen eigen decks in de catalogus.
     const deckCheck = await client.query(
       `SELECT d.id FROM decks d
-       WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL`,
+       WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL
+         AND ${notTopoCollectionSql("d")}`,
       [deck_id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {

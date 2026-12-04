@@ -167,3 +167,67 @@ describe("aanmaken en bijwerken", () => {
     assert.equal(res.body.cards.filter((c) => c.geo).length, 300);
   });
 });
+
+describe("POST/GET /topo/collection", () => {
+  const where = [{ continent: "Europe", country: "NLD", country_rel: 47796,
+    province: "r47554", province_name: "Gelderland", city: "r1", city_name: "Arnhem" }];
+  let collectionId;
+
+  test("GET maakt de verzameling één keer aan", async () => {
+    const [a, b] = await Promise.all([
+      send("get", "/topo/collection", ownerToken), send("get", "/topo/collection", ownerToken)]);
+    assert.equal(a.status, 200);
+    assert.equal(a.body.deck.id, b.body.deck.id);
+    assert.equal(a.body.deck.map.collection, true);
+    collectionId = a.body.deck.id;
+  });
+
+  test("toevoegen met plek; alleen de genoemde kaarten terug", async () => {
+    const res = await send("post", "/topo/collection", ownerToken, {
+      upsert: [{ ...city(10, "Arnhem", ["name", "locate"]), where, frame: [3.3, 50.7, 7.3, 53.6] },
+        { ...prov(11, "Gelderland", ["name"]), where }],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.deck.id, collectionId);
+    assert.equal(res.body.cards.length, 3);
+    assert.deepEqual(res.body.cards[0].geo.where, where);
+    assert.deepEqual(res.body.cards[0].geo.frame, [3.3, 50.7, 7.3, 53.6]);
+    const bad = await send("post", "/topo/collection", ownerToken, {
+      upsert: [{ ...city(10, "Arnhem", ["name"]), where, frame: [7, 50, 3, 53] }] });
+    assert.equal(bad.status, 400);
+  });
+
+  test("bijwerken raakt de rest niet; een vorm uitvinken haalt alleen die kaart weg", async () => {
+    const before = await pool.query(`SELECT id FROM cards WHERE deck_id = $1 AND deleted_at IS NULL`, [collectionId]);
+    const res = await send("post", "/topo/collection", ownerToken, {
+      upsert: [{ ...city(10, "Arnhem", ["locate"]), where }],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.deleted.length, 1);
+    assert.equal(res.body.cards.length, 1);
+    const after = await pool.query(`SELECT id FROM cards WHERE deck_id = $1 AND deleted_at IS NULL`, [collectionId]);
+    assert.equal(after.rows.length, before.rows.length - 1, "Gelderland blijft staan");
+  });
+
+  test("weghalen per sleutel", async () => {
+    const res = await send("post", "/topo/collection", ownerToken, { remove: ["osm:r11"] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.deleted.length, 1);
+    assert.equal(res.body.cards.length, 0);
+  });
+
+  test("ongeldige plek of sleutel → 400", async () => {
+    let res = await send("post", "/topo/collection", ownerToken, {
+      upsert: [{ ...city(12, "X"), where: [{ planet: "Mars" }] }] });
+    assert.equal(res.status, 400);
+    res = await send("post", "/topo/collection", ownerToken, { remove: ["evil"] });
+    assert.equal(res.status, 400);
+    res = await send("post", "/topo/collection", ownerToken, {});
+    assert.equal(res.status, 400);
+  });
+
+  test("de verzameling kan niet gedeeld worden", async () => {
+    const res = await send("post", `/decks/${collectionId}/share`, ownerToken, { recipient_id: reader.id });
+    assert.equal(res.status, 404);
+  });
+});

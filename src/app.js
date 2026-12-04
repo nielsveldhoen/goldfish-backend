@@ -92,10 +92,12 @@ app.options(/.*/, cors(corsOptions));
 export const AI_JOBS_PATH = "/v2/ai/jobs";
 // Idem voor de topo-editor: een deck vol kaartvormen (routes/topo.js).
 export const TOPO_DECKS_RE = /^\/v2\/topo\/decks(\/[^/]+)?$/;
+export const TOPO_COLLECTION_PATH = "/v2/topo/collection";
 const jsonDefault = express.json({ limit: "1mb" });
 app.use((req, res, next) =>
   (req.method === "POST" && req.path === AI_JOBS_PATH)
     || ((req.method === "POST" || req.method === "PUT") && TOPO_DECKS_RE.test(req.path))
+    || (req.method === "POST" && req.path === TOPO_COLLECTION_PATH)
     ? next() : jsonDefault(req, res, next));
 // Alleen voor het wachtwoord-reset-browserformulier (POST /auth/reset-password).
 app.use(express.urlencoded({ extended: false, limit: "10kb" }));

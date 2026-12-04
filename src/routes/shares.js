@@ -3,6 +3,7 @@
 // wordt in app.js vóór het decks-router gemount zodat GET /decks/public niet
 // door GET /decks/:id wordt opgeslokt.
 import express from "express";
+import { notTopoCollectionSql } from "../utils/geo.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { inviteLimiter, publicSearchLimiter } from "../middleware/limiters.js";
@@ -48,7 +49,8 @@ router.post("/decks/:id/share", authMiddleware, inviteLimiter, async (req, res) 
     // Alleen de eigenaar deelt; onbekend/andermans deck → 404 (zoals PUT).
     const deckCheck = await client.query(
       `SELECT d.id, d.title FROM decks d
-       WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL`,
+       WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL
+         AND ${notTopoCollectionSql("d")}`,
       [id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {
