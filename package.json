@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "test": "RESEND_API_KEY=re_tests_sturen_geen_mail node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test": "RESEND_API_KEY=re_tests_sturen_geen_mail node --test --test-concurrency=1 --test-timeout=30000 \"test/**/*.test.js\"",
     "migrate": "node scripts/migrate_email_verification.js && node scripts/migrate_progress_deleted_at.js && node scripts/migrate_hash_verification_tokens.js"
   },
   "keywords": [],

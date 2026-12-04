@@ -327,7 +327,7 @@ Alle decks waar de ingelogde gebruiker toegang toe heeft (eigen + gedeeld), geso
 >
 > **`core_only`** (boolean, standaard `false`): de toestand "alleen kernkaarten". Puur een client-side vlag: de client laat dan alleen de core-kaarten (`is_core = true`) van dit deck meetellen en negeert de rest. `core_only` heeft **geen** effect op de core-endpoints of op welke server-aggregatie dan ook — het wordt alleen opgeslagen, geretourneerd en gesynct (spiegelt `inactive` daarin volledig). Deze toestand neemt de rol over van het oude `inactive`-gedrag (waar core-kaarten van een inactief deck bleven meetellen).
 >
-> **`blocks`** (array, migratie 038, AI_PLAN.md §1b): de blokken van het deck in weergavevolgorde, `[{ "id": "uuid", "name": "Eonen", "depends_on": ["uuid", …] }, …]`. Leeg = geen blokken. Gaat mee op elke deckrij (lijst, `GET /decks/:id`, `/sync/changes`, `deck_updated`); wijzigen via `PUT /decks/:id/blocks`. Welk blok een kaart heeft staat op de kaart (`block_id`).
+> **`blocks`** (array, migratie 038, AI_PLAN.md §1b, ORDER_PLAN.md): de blokken van het deck in pre-order, `[{ "id": "uuid", "name": "Eonen", "depends_on": ["uuid", …], "parent_id"?: "uuid", "sort_key"?: "V", "depends_on_cards"?: ["uuid", …] }, …]`. `parent_id` weg = het blok staat in de wortel (hooguit 3 lagen); `sort_key` weg = staart (zie hieronder); `depends_on_cards` weg = leeg. Leeg = geen blokken. Gaat mee op elke deckrij (lijst, `GET /decks/:id`, `/sync/changes`, `deck_updated`); wijzigen via `PUT /decks/:id/blocks`. Welk blok een kaart heeft staat op de kaart (`block_id`).
 
 > **`language`** (`nl`, `en`, `de`, `fr`, `es`; verplicht bij een nieuw deck, migratie 036): de taal waarin het deck **geleerd** wordt — niet de taal die eventueel geleerd wordt. Hierin schrijft de AI inzichtvragen, meerkeuzevragen, feedback, de antwoordcontrole en nieuwe kaarten over dít deck. Gaat een AI-opdracht over meerdere decks, dan geldt de taal van de app (de `language` die de client meestuurt). De client zet bij een nieuw deck standaard de taal van de app. Oude decks zonder taal (`null`) krijgen bij AI ook de taal van de app. De server raadt de taal nooit zelf: niet uit de kennistekst, de kaarten of de uitvoer van het model. Alleen de eigenaar zet hem (deckinstelling, zoals `title`/`tags`); gaat mee in de sync en in `deck_updated`.
 
@@ -439,9 +439,16 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
 ### PUT `/decks/:id/blocks`
 Vervangt de **blokken** van een deck (AI_PLAN.md §1b, migratie 038). Een deck wordt opgedeeld in blokken die je als geheel leert (bijv. geologische tijd: eonen → era's → perioden). Een blok kan afhangen van andere blokken uit hetzelfde deck. De nieuwe kaarten van een blok komen pas in een sessie als elk blok waar het van afhangt **gekend** is (elke kaart geoefend en `recent_score ≥ 30`); die poort regelt de client. Blokken zijn inhoud, geen deckmetadata: **schrijfrecht op de kaarten** volstaat (eigenaar of editor).
 
-**Body:** `{ "blocks": [{ "id": "uuid", "name": "Eonen", "depends_on": [] }, { "id": "uuid", "name": "Era's", "depends_on": ["<id van Eonen>"] }] }` — set-replace in weergavevolgorde. De client maakt de ids (uuid). Maximaal **200** blokken; naam 1–100 tekens (getrimd); `depends_on` alleen blokken uit dezelfde lijst, zonder cyclus.
+**Body:** `{ "blocks": [{ "id": "uuid", "name": "Eonen", "depends_on": [] }, { "id": "uuid", "name": "Era's", "depends_on": ["<id van Eonen>"] }] }` — set-replace. De client maakt de ids (uuid). Maximaal **200** blokken; naam 1–100 tekens (getrimd). Per blok optioneel (ORDER_PLAN.md, migratie 045):
+- `parent_id` — het blok waar dit blok in zit (`null`/weg = wortel); hooguit **3 lagen**, geen lus;
+- `sort_key` — plek tussen de broers en zussen, in dezelfde sleutelruimte als `cards.sort_key` (alfabet `0-9A-Za-z`, 1–64 tekens, eindigt niet op `0`);
+- `depends_on_cards` — kaarten waar dit blok op wacht.
 
-Kaarten waarvan het blok uit de lijst verdwijnt komen **los** te staan (`block_id: null`, nieuwe `updated_at`, `card_updated`) en verliezen hun afhankelijkheden.
+De server slaat de lijst op in **pre-order** (ouder, dan zijn kinderen) en laat lege velden weg.
+
+**Afhankelijkheden liggen altijd tussen broers en zussen**: items (kaarten en blokken) met dezelfde plek — hetzelfde ouderblok, of allebei in de wortel. Een **nieuwe** rand (die er vóór de wijziging nog niet was) die dat niet doet wordt geweigerd; een bestaande rand die door een verhuizing niet meer klopt wordt opgeruimd. Over alle soorten samen (kaart→kaart, kaart→blok, blok→blok, blok→kaart) geen cyclus. Elke afhankelijkheid is een poort (de client).
+
+Kaarten waarvan het blok uit de lijst verdwijnt komen in de **wortel** (`block_id: null`, `sort_key: null`, `card_updated`); hun randen naar wat niet meer op dezelfde plek staat vervallen.
 
 **Response `200`:** het deck-object (vorm van `GET /decks/:id`) met de genormaliseerde `blocks`.
 
@@ -449,9 +456,32 @@ Kaarten waarvan het blok uit de lijst verdwijnt komen **los** te staan (`block_i
 - `400` `blocks_invalid` — geen array, te veel blokken, ongeldig id, dubbel id, lege of te lange naam, `depends_on` geen array van ids
 - `400` `block_unknown` — `depends_on` noemt een blok dat niet in de lijst staat
 - `400` `block_cycle` — een blok zou (indirect) van zichzelf afhangen
+- `400` `block_parent_invalid` — `parent_id` onbekend, het blok zelf, of een lus in de ouderketen (ook: een ouder weggehaald terwijl zijn kind blijft)
+- `400` `block_too_deep` — meer dan 3 lagen
+- `400` `sort_key_invalid` — ongeldige sleutel
+- `400` `dependency_not_sibling` — een nieuwe rand ligt niet tussen broers en zussen
+- `400` `dependency_unknown_card` — `depends_on_cards` noemt geen levende kaart uit het deck
+- `400` `dependency_cycle` — een cyclus over kaarten en blokken samen
 - `404` — deck niet gevonden of geen schrijfrecht
 
-**Realtime:** `deck_updated` (kale deckrij, met `blocks`), en `card_updated` voor kaarten die los kwamen te staan.
+**Realtime:** `deck_updated` (kale deckrij, met `blocks`), en `card_updated` voor kaarten die verhuisden of een rand verloren.
+
+---
+
+### POST `/decks/:id/arrange`
+Verhuizen en herschikken in **één transactie** (ORDER_PLAN.md §5.2, migratie 045): de plek en sleutel van kaarten, en eventueel de hele blokkenlijst.
+
+**Body:** `{ "cards": [{ "id": "uuid", "block_id"?: "uuid" | null, "sort_key": "a0V" | null }, …], "blocks"?: [ …als bij PUT /decks/:id/blocks… ] }` — hooguit 500 kaarten, allemaal uit dit deck. `block_id` weglaten = de kaart blijft waar hij is. `sort_key: null` = staart.
+
+**Volgorde binnen een plek** (de client sorteert): eerst items mét `sort_key` op sleutel (bytevolgorde; kaarten en blokken door elkaar), dan blokken zonder sleutel in de volgorde van `blocks`, dan kaarten zonder sleutel op `created_at`, `id`.
+
+Daarna ruimt de server op zoals bij `PUT /decks/:id/blocks`: wat niet meer tussen broers en zussen ligt vervalt (alle vier de soorten), en een cyclus wordt geweigerd.
+
+**Response `200`:** `{ "deck": { …deck-object… }, "cards": [ …alle gewijzigde kaartrijen, mét depends_on en depends_on_blocks… ] }`.
+
+**Fouten:** als bij `PUT /decks/:id/blocks`, plus `400` `arrange_invalid` (geen array, dubbel of ongeldig id), `400` `block_unknown` (een `block_id` staat niet in de blokken), `404` (deck of kaart niet gevonden, of geen schrijfrecht).
+
+**Realtime:** `deck_updated` als de blokken veranderden, `card_updated` met de gewijzigde rijen.
 
 ---
 
@@ -633,20 +663,21 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
 ---
 
 ### PUT `/cards/:id/dependencies`
-Vervangt de set kaarten waar deze kaart van **afhangt** (AI_PLAN.md §1). Sinds 2026-11-18 bepaalt dit alleen de **volgorde**: binnen een sessie komen de voorwaarden eerst (de client). Of een nieuwe kaart in een sessie mag, hangt af van zijn **blok** (zie `PUT /decks/:id/blocks`). Voorwaarden staan altijd in **hetzelfde deck én hetzelfde blok** als de kaart; een kaart zonder blok heeft geen voorwaarden (een kaart kan wel van meerdere kaarten afhangen, die weer van andere: per kaart een boom). Twee kaarten kunnen niet van elkaar afhangen, ook niet via andere kaarten. Schrijfrecht op het deck van de kaart is vereist.
+Vervangt de voorwaarden van een kaart (AI_PLAN.md §1, ORDER_PLAN.md §1.4): kaarten (`depends_on`) en blokken (`depends_on_blocks`, migratie 045). Elke voorwaarde is een **poort** (besluit 2026-11-30): een nieuwe kaart komt pas in een sessie als al haar voorwaarden gekend zijn (de client). Voorwaarden zijn altijd **broers en zussen**: kaarten op dezelfde plek (hetzelfde blok, of allebei los — de wortel is ook een plek) en blokken met die plek als ouder. Geen cyclus, ook niet via blokken. Schrijfrecht op het deck van de kaart is vereist.
 
-**Body:** `{ "depends_on": ["uuid", "uuid"] }` — set-replace; een lege lijst wist alle afhankelijkheden. Maximaal **50** per kaart, dubbele ids worden gededupliceerd.
+**Body:** `{ "depends_on": ["uuid", …], "depends_on_blocks"?: ["uuid", …] }` — set-replace; een lege lijst wist. `depends_on_blocks` weglaten laat die set staan. Samen maximaal **50**, dubbele ids worden gededupliceerd.
 
 **Response `200`:** het bijgewerkte kaart-object.
 
-Elk kaart-object (hier, in `GET /cards`, in `/sync/changes` en in de `card_*`-events) draagt het veld **`depends_on`**: een array van kaart-ids, leeg als de kaart nergens van afhangt. Wordt een voorwaarde verwijderd, dan verdwijnt hij uit de `depends_on` van de kaarten die ervan afhingen; die krijgen een nieuwe `updated_at` en komen dus mee in de delta-sync.
+Elk kaart-object (hier, in `GET /cards`, in `/sync/changes` en in de `card_*`-events) draagt de velden **`depends_on`** (kaart-ids) en **`depends_on_blocks`** (blok-ids), leeg als de kaart nergens van afhangt, en **`sort_key`** (plek binnen zijn blok, `null` = staart). Wordt een voorwaarde verwijderd, dan verdwijnt hij uit de `depends_on` van de kaarten die ervan afhingen; die krijgen een nieuwe `updated_at` en komen dus mee in de delta-sync.
 
 **Fouten:**
 - `400` — `depends_on` is geen array van kaart-ids, of meer dan 50
 - `400` `dependency_cycle` — de kaart zou (indirect) van zichzelf afhangen
 - `400` `dependency_unknown_card` — een id is geen (levende) kaart uit hetzelfde deck
-- `400` `dependency_other_block` — een voorwaarde zit in een ander blok dan de kaart
-- `400` `dependency_no_block` — de kaart zit in geen blok (een losse kaart heeft geen afhankelijkheden; migratie 039)
+- `400` `dependency_other_block` — een voorwaardekaart staat op een andere plek dan de kaart
+- `400` `dependency_not_sibling` — een voorwaardeblok staat op een andere plek dan de kaart
+- `400` `block_unknown` — een voorwaardeblok bestaat niet in het deck
 - `403` — geen schrijfrecht op het deck
 - `404` — kaart niet gevonden
 
@@ -659,7 +690,7 @@ Zet kaarten in een **blok** (AI_PLAN.md §1b), of maakt ze los. Elk kaart-object
 
 **Body:** `{ "card_ids": ["uuid", …], "block_id": "uuid" | null }` — 1–500 kaarten, allemaal uit **één deck** waar je schrijfrecht op hebt; `block_id` moet in `blocks` van dat deck staan.
 
-Afhankelijkheden van of naar deze kaarten die daarna **over een blokgrens** lopen (of van een kaart die los komt) worden verwijderd (een afhankelijkheid ligt altijd binnen één blok; een trigger bewaakt dat ook in de database).
+Een kaart die echt van blok wisselt verliest zijn `sort_key` (hij komt in de staart, op aanmaakdatum). Afhankelijkheden die daarna niet meer tussen broers en zussen liggen worden verwijderd, alle soorten (een trigger bewaakt kaart→kaart ook in de database). Voor verhuizen naar een bepaalde plek: `POST /decks/:id/arrange`.
 
 **Response `200`:** array van gewijzigde kaartrijen (mét `depends_on`), ook van kaarten die alleen een afhankelijkheid verloren.
 
@@ -1873,6 +1904,19 @@ AI legt een getypt antwoord uit een gewone reviewsessie naast de kaart. Het oord
 - Leeg antwoord: meteen `wrong`, zonder AI-call. Velden max 4.000 tekens. Standaardmodel: Haiku.
 
 **Fouten:** `400` ongeldige body of `model_not_allowed`, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_daily_cap_reached`, `502` `ai_bad_output`, `503` `ai_unavailable`.
+
+### POST `/ai/check-answer/chat` 💰
+Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?", "geef een voorbeeld"). Na `/ai/check-answer` stuurt de client de kaart, het antwoord, het oordeel en het gesprek tot nu toe mee; de server bewaart niets behalve de verbruiksregel (`ai_usage`, doel `answer_chat`). Entitlement `ai_answer_check`; telt mee in de dagcap van `ai_insight`. Leesrecht op het deck zoals bij `/ai/check-answer`.
+
+`{ "question": "…", "expected": "…", "answer": "…", "verdict": "wrong", "feedback?": "…", "answer_check?": { … }, "messages": [{ "role": "learner", "text": "Waarom is dit fout?" }], "deck_id": "uuid", "language?": "nl", "model?": "…" }` → `200`
+```json
+{ "reply": "De kaart vraagt alleen het zelfstandig naamwoord …", "model": "claude-haiku-5-5", "language": "nl", "cost": { "reference_model": "claude-haiku-5-5", "reference_usd": 0.0004, "input_tokens": 512, "output_tokens": 60, "calls": 1 } }
+```
+- `verdict`: het eerdere oordeel, `correct` of `wrong`; `feedback` (optioneel) de uitleg erbij. Het gesprek verandert het oordeel niet: de gebruiker kiest zelf.
+- `messages`: oud → nieuw, `role` `learner` of `tutor`, hooguit **20** berichten van elk hooguit **2.000** tekens; het laatste is een niet-leeg `learner`-bericht. Stuur bij een langer gesprek alleen de laatste 20 mee.
+- `question`, `expected`, `answer`, `feedback`: max 4.000 tekens. `deck_id` verplicht (`400`; niet leesbaar: `404`). Taal van het antwoord zoals bij `/ai/check-answer`. `reply` max 2.000 tekens. Standaardmodel: Haiku.
+
+**Fouten:** `400` ongeldige body of `model_not_allowed`, `401` niet ingelogd, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_daily_cap_reached` / `ai_busy`, `502` `ai_bad_output`, `503` `ai_unavailable`.
 
 ### POST `/ai/suggest-check` 💰
 Stelt controlepunten en goede varianten voor één kaart voor. Alleen een voorstel: er wordt niets opgeslagen; de bewerker bewaart het zelf via `PUT /cards/:id`. Entitlement `ai_authoring`.

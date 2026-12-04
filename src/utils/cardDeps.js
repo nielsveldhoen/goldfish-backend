@@ -4,13 +4,18 @@
 //
 // Alle schrijvende helpers draaien binnen de transactie van de aanroeper.
 
+import { loadDeckGraph, deckGraphHasCycle, pruneDeck } from "./deckBlocks.js";
+
 export const MAX_DEPENDENCIES_PER_CARD = 50;
 
-// SELECT-kolom `depends_on` (uuid[]) voor kaart-alias `alias`. Stabiele
+// SELECT-kolommen `depends_on` (uuid[], kaart → kaart) en `depends_on_blocks`
+// (uuid[], kaart → blok, migratie 045) voor kaart-alias `alias`. Stabiele
 // volgorde, zodat dezelfde set altijd dezelfde array geeft.
 export function dependsOnSql(alias) {
   return `COALESCE((SELECT array_agg(_cd.depends_on_card_id ORDER BY _cd.created_at, _cd.depends_on_card_id)
-                    FROM card_dependencies _cd WHERE _cd.card_id = ${alias}.id), '{}') AS depends_on`;
+                    FROM card_dependencies _cd WHERE _cd.card_id = ${alias}.id), '{}') AS depends_on,
+          COALESCE((SELECT array_agg(_cbd.depends_on_block_id ORDER BY _cbd.created_at, _cbd.depends_on_block_id)
+                    FROM card_block_dependencies _cbd WHERE _cbd.card_id = ${alias}.id), '{}') AS depends_on_blocks`;
 }
 
 // Serialiseert schrijfacties op de afhankelijkhedengraaf binnen de
@@ -20,23 +25,19 @@ export async function lockDependencyGraph(client) {
   await client.query(`SELECT pg_advisory_xact_lock(hashtext('card_dependencies'))`);
 }
 
-// Zou `cardId → dependsOn[]` een cyclus maken? Dat is zo als cardId
-// bereikbaar is vanuit één van de nieuwe voorwaarden langs bestaande randen
-// (of er zelf tussen staat).
-export async function wouldCreateCycle(client, cardId, dependsOn) {
-  if (dependsOn.length === 0) return false;
+// Zou `cardId → dependsOn[]` (kaarten) en `→ dependsOnBlocks[]` een cyclus
+// maken in de gemengde graaf van het deck (kaarten én blokken, ORDER_PLAN
+// §1.4)? De bestaande randen van cardId tellen mee; wie ze vervangt haalt ze
+// eerst weg.
+export async function wouldCreateCycle(client, cardId, dependsOn, dependsOnBlocks = []) {
+  if (dependsOn.length === 0 && dependsOnBlocks.length === 0) return false;
   if (dependsOn.includes(cardId)) return true;
-  const { rows } = await client.query(
-    `WITH RECURSIVE reach(id) AS (
-       SELECT unnest($2::uuid[])
-       UNION
-       SELECT cd.depends_on_card_id
-       FROM card_dependencies cd JOIN reach r ON cd.card_id = r.id
-     )
-     SELECT 1 FROM reach WHERE id = $1 LIMIT 1`,
-    [cardId, dependsOn]
-  );
-  return rows.length > 0;
+  const deck = await client.query(`SELECT deck_id FROM cards WHERE id = $1`, [cardId]);
+  if (deck.rowCount === 0) return false;
+  const graph = await loadDeckGraph(client, deck.rows[0].deck_id);
+  for (const d of dependsOn) graph.cardDeps.push([cardId, d]);
+  for (const d of dependsOnBlocks) graph.cardBlockDeps.push([cardId, d]);
+  return deckGraphHasCycle(graph);
 }
 
 // Tikt cards.updated_at van de gegeven kaarten, zodat de sync-delta hun
@@ -57,11 +58,13 @@ export async function touchCards(client, cardIds) {
   return rows;
 }
 
-// Bij het (soft-)verwijderen van kaarten verdwijnen hun randen mee. De
+// Bij het (soft-)verwijderen van kaarten verdwijnen hun randen mee: kaart →
+// kaart, kaart → blok, en blok → kaart in de blok-JSON van hun decks. De
 // kaarten die ervan afhingen krijgen een nieuwe updated_at; geeft die rijen
-// terug zodat de aanroeper ze kan broadcasten.
+// terug zodat de aanroeper ze kan broadcasten, met als `.decks` de deckrijen
+// waarvan de blok-JSON veranderde (voor een deck_updated).
 export async function removeEdgesOfCards(client, cardIds) {
-  if (cardIds.length === 0) return [];
+  if (cardIds.length === 0) return Object.assign([], { decks: [] });
   const dependents = await client.query(
     `DELETE FROM card_dependencies
      WHERE depends_on_card_id = ANY($1::uuid[])
@@ -72,21 +75,43 @@ export async function removeEdgesOfCards(client, cardIds) {
     `DELETE FROM card_dependencies WHERE card_id = ANY($1::uuid[])`,
     [cardIds]
   );
+  await client.query(
+    `DELETE FROM card_block_dependencies WHERE card_id = ANY($1::uuid[])`,
+    [cardIds]
+  );
   const affected = [...new Set(dependents.rows.map((r) => r.card_id))]
     .filter((id) => !cardIds.includes(id));
-  return touchCards(client, affected);
+  const touched = await touchCards(client, affected);
+
+  // Blokken die op een van deze kaarten wachtten.
+  const decks = [];
+  const { rows } = await client.query(
+    `SELECT DISTINCT d.id FROM decks d JOIN cards c ON c.deck_id = d.id
+     WHERE c.id = ANY($1::uuid[])
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.blocks) b
+                   WHERE b ? 'depends_on_cards')`,
+    [cardIds]
+  );
+  for (const { id } of rows) {
+    const pruned = await pruneDeck(client, id);
+    if (pruned.deck) decks.push(pruned.deck);
+    for (const row of pruned.cards) {
+      if (!touched.some((t) => t.id === row.id)) touched.push(row);
+    }
+  }
+  return Object.assign(touched, { decks });
 }
 
-// Alleen de ids uit `ids` die levende kaarten zijn in hetzelfde deck én
-// hetzelfde blok als `cardId`, in de volgorde van `ids`. Een losse kaart
-// (geen blok) heeft geen afhankelijkheden. Besluiten 2026-11-14 (deck) en
-// 2026-11-18 (blok); de trigger uit 031/038/039 bewaakt het ook.
+// Alleen de ids uit `ids` die levende kaarten zijn in hetzelfde deck én op
+// dezelfde plek als `cardId` (hetzelfde blok, of allebei los: de wortel is
+// ook een plek, besluit 2026-11-30), in de volgorde van `ids`. De trigger
+// uit 031/038/045 bewaakt het ook.
 export async function sameDeckCards(client, cardId, ids) {
   if (ids.length === 0) return [];
   const { rows } = await client.query(
     `SELECT c.id FROM cards c
      JOIN cards me ON me.id = $1 AND me.deck_id = c.deck_id
-                  AND me.block_id = c.block_id
+                  AND me.block_id IS NOT DISTINCT FROM c.block_id
      WHERE c.id = ANY($2::uuid[]) AND c.deleted_at IS NULL`,
     [cardId, ids]
   );

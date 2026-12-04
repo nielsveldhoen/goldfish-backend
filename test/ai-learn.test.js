@@ -135,6 +135,115 @@ describe("POST /ai/check-answer", () => {
   });
 });
 
+describe("POST /ai/check-answer/chat", () => {
+  const chat = (t, body) => request(app).post("/v2/ai/check-answer/chat").set(auth(t)).send(body);
+  const base = () => ({
+    deck_id: deck.id, question: "kuća", expected: "huis", answer: "een huis",
+    verdict: "wrong", feedback: "Alleen het zelfstandig naamwoord.",
+    messages: [{ role: "learner", text: "Waarom is dit fout?" }],
+  });
+
+  test("inloggen vereist", async () => {
+    const res = await request(app).post("/v2/ai/check-answer/chat").send(base());
+    assert.equal(res.status, 401);
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("entitlement ai_answer_check vereist", async () => {
+    const res = await chat(freeToken, base());
+    assert.equal(res.status, 403);
+    assert.equal(res.body.entitlement, "ai_answer_check");
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("antwoord met de kaart, het oordeel en het gesprek; alleen verbruik opgeslagen", async () => {
+    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deck.id]);
+    const before = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM ai_usage WHERE user_id = $1 AND purpose = 'answer_chat'`, [user.id]);
+    setFakeHandler(({ task }) => (task === "answer_chat" ? { reply: "  Omdat de kaart alleen 'huis' vraagt.  " } : undefined));
+    const res = await chat(token, {
+      ...base(),
+      language: "en",
+      answer_check: { notes: "- alleen het zelfstandig naamwoord" },
+      messages: [
+        { role: "learner", text: "Waarom is dit fout?" },
+        { role: "tutor", text: "Het lidwoord hoort er niet bij." },
+        { role: "learner", text: "Geef een voorbeeld" },
+      ],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.reply, "Omdat de kaart alleen 'huis' vraagt.");
+    assert.equal(res.body.language, "nl");
+    assert.equal(res.body.cost.reference_model, "claude-haiku-5-5");
+    assert.ok(res.body.cost.reference_usd > 0);
+    assert.equal(res.body.cost.calls, 1);
+
+    const call = fakeCalls.at(-1);
+    assert.equal(call.purpose, "answer_chat");
+    assert.equal(call.data.question, "kuća");
+    assert.equal(call.data.expected, "huis");
+    assert.equal(call.data.answer, "een huis");
+    assert.equal(call.data.verdict, "wrong");
+    assert.equal(call.data.feedback, "Alleen het zelfstandig naamwoord.");
+    assert.equal(call.data.check_points, "- alleen het zelfstandig naamwoord");
+    assert.equal(call.data.messages.length, 3);
+    assert.equal(call.data.messages.at(-1).text, "Geef een voorbeeld");
+    assert.match(call.input, /Schrijf je antwoord in het Nederlands/);
+
+    const after = await pool.query(
+      `SELECT COUNT(*)::int AS n, SUM(shadow_cost_usd)::float AS usd
+       FROM ai_usage WHERE user_id = $1 AND purpose = 'answer_chat'`, [user.id]);
+    assert.equal(after.rows[0].n, before.rows[0].n + 1);
+    assert.ok(after.rows[0].usd >= 0);
+  });
+
+  test("validatie: velden, oordeel, berichten, deck", async () => {
+    const bad = async (patch) => (await chat(token, { ...base(), ...patch })).status;
+    assert.equal(await bad({ question: undefined }), 400);
+    assert.equal(await bad({ expected: 5 }), 400);
+    assert.equal(await bad({ verdict: "almost" }), 400);
+    assert.equal(await bad({ verdict: undefined }), 400);
+    assert.equal(await bad({ feedback: "x".repeat(4001) }), 400);
+    assert.equal(await bad({ messages: [] }), 400);
+    assert.equal(await bad({ messages: "hoi" }), 400);
+    assert.equal(await bad({ messages: [{ role: "system", text: "hoi" }] }), 400);
+    assert.equal(await bad({ messages: [{ role: "tutor", text: "hoi" }] }), 400);
+    assert.equal(await bad({ messages: [{ role: "learner", text: "   " }] }), 400);
+    assert.equal(await bad({ messages: [{ role: "learner", text: "x".repeat(2001) }] }), 400);
+    const many = Array.from({ length: 21 }, (_, i) => ({ role: i % 2 ? "tutor" : "learner", text: "m" }));
+    many[20] = { role: "learner", text: "laatste" };
+    assert.equal(await bad({ messages: many }), 400);
+    assert.equal(await bad({ answer_check: { x: 1 } }), 400);
+    assert.equal(await bad({ deck_id: "x" }), 400);
+    assert.equal(await bad({ model: "gpt" }), 400);
+    // Een deck dat de gebruiker niet kan lezen: dezelfde 404 als de controle.
+    const foreign = await createDeck(other.id, "Niet van jou");
+    assert.equal(await bad({ deck_id: foreign.id }), 404);
+    assert.equal(fakeCalls.length, 0);
+  });
+
+  test("leeg antwoord van de AI: 502", async () => {
+    setFakeHandler(() => ({ reply: "   " }));
+    const res = await chat(token, base());
+    assert.equal(res.status, 502);
+    assert.equal(res.body.code, "ai_bad_output");
+  });
+
+  test("dagcap bereikt: 429 zonder AI-call", async () => {
+    await pool.query(
+      `INSERT INTO ai_usage (user_id, purpose, provider, model, input_tokens, output_tokens, shadow_cost_usd, billed)
+       VALUES ($1, 'answer_check', 'fake', 'fake', 0, 0, 100000, false)`, [user.id]);
+    try {
+      const res = await chat(token, base());
+      assert.equal(res.status, 429);
+      assert.equal(res.body.code, "ai_daily_cap_reached");
+      assert.equal(fakeCalls.length, 0);
+    } finally {
+      await pool.query(`DELETE FROM ai_usage WHERE user_id = $1 AND shadow_cost_usd = 100000`, [user.id]);
+    }
+  });
+});
+
 describe("POST /ai/suggest-check", () => {
   const suggest = (t, body) => request(app).post("/v2/ai/suggest-check").set(auth(t)).send(body);
 

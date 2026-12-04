@@ -14,6 +14,15 @@
 // overeen met de achterkant of een van de goede antwoorden, dan is het goed
 // zonder AI-call (matched: true). Anders krijgt de AI de controlepunten mee.
 //
+//   POST /ai/check-answer/chat { question, expected, answer, verdict, feedback?,
+//                               answer_check?, messages, deck_id, language?, model? }
+//     → { reply, model, language, cost }
+//
+// Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?"). Het
+// gesprek wordt niet bewaard: de client stuurt het tot nu toe mee (oud →
+// nieuw, het laatste bericht is van de leerling). Zelfde entitlement, dagcap
+// en leesrecht op het deck als de controle zelf.
+//
 //   POST /ai/suggest-check { question, answer, deck_id?, language?, model? }
 //     → { notes, accepted }
 //
@@ -137,6 +146,85 @@ router.post(
       const feedback = typeof result.json.feedback === "string"
         ? result.json.feedback.slice(0, 1000) : "";
       res.json({ verdict, feedback, matched: false, model: result.model, language: lang, cost: costOf(result) });
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  }
+);
+
+// Doorpraten: het gesprek tot nu toe, oud → nieuw; het laatste bericht is
+// van de leerling.
+const CHAT_ROLES = new Set(["learner", "tutor"]);
+
+function invalidChat(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return "messages is required";
+  if (messages.length > AI_LIMITS.ANSWER_CHAT_MAX_MESSAGES) {
+    return `messages may hold at most ${AI_LIMITS.ANSWER_CHAT_MAX_MESSAGES} items`;
+  }
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || !CHAT_ROLES.has(m.role)) {
+      return "each message needs a role (learner or tutor)";
+    }
+    const invalid = invalidString(m.text, "text", AI_LIMITS.ANSWER_CHAT_MESSAGE_MAX, { required: true });
+    if (invalid) return invalid;
+  }
+  const last = messages[messages.length - 1];
+  if (last.role !== "learner" || last.text.trim() === "") {
+    return "the last message must be a non-empty learner message";
+  }
+  return null;
+}
+
+router.post(
+  "/check-answer/chat",
+  authMiddleware,
+  requireAi,
+  requireEntitlement(ENTITLEMENTS.AI_ANSWER_CHECK),
+  aiLimiter,
+  async (req, res) => {
+    const {
+      question, expected, answer, verdict, feedback, answer_check, messages, deck_id, model, language,
+    } = req.body ?? {};
+    const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
+    for (const [value, name] of [[question, "question"], [expected, "expected"], [answer, "answer"]]) {
+      const invalid = invalidString(value, name, max, { required: true });
+      if (invalid) return res.status(400).json({ error: invalid });
+    }
+    if (!VERDICTS.includes(verdict)) {
+      return res.status(400).json({ error: "verdict must be correct or wrong" });
+    }
+    const invalid = invalidString(feedback, "feedback", max)
+      ?? invalidChat(messages)
+      ?? invalidAnswerCheck(answer_check)
+      ?? invalidCommon(req.body ?? {});
+    if (invalid) {
+      return res.status(400).json(invalid === "Unknown model"
+        ? { error: invalid, code: "model_not_allowed" } : { error: invalid });
+    }
+    const rules = cleanAnswerCheck(answer_check);
+
+    try {
+      const lang = await languageFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
+      if (!lang) return res.status(404).json({ error: "Deck not found" });
+      await assertWithinCap(req.user.id, PURPOSES.ANSWER_CHAT);
+      const result = await complete({
+        purpose: PURPOSES.ANSWER_CHAT,
+        system: TASKS.answer_chat.system,
+        input: buildInput("answer_chat", {
+          question, expected, answer, verdict,
+          feedback: feedback ?? "",
+          ...(rules?.notes ? { check_points: rules.notes } : {}),
+          messages: messages.map((m) => ({ role: m.role, text: m.text })),
+        }, "", languageRule("chat", lang)),
+        schema: TASKS.answer_chat.schema,
+        userId: req.user.id,
+        model: model ?? null,
+      });
+
+      const reply = typeof result.json?.reply === "string"
+        ? result.json.reply.trim().slice(0, AI_LIMITS.ANSWER_CHAT_MESSAGE_MAX) : "";
+      if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
+      res.json({ reply, model: result.model, language: lang, cost: costOf(result) });
     } catch (err) {
       sendAiError(res, err);
     }

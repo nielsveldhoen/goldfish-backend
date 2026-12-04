@@ -10,6 +10,17 @@
 #   ./scripts/dev.sh --status         # wat draait er, en waar
 #   ./scripts/dev.sh --stop           # alles afsluiten
 #
+#   ./scripts/dev.sh --test           # TESTVERSIE bouwen en (her)starten, op de PRODUCTIE-DB
+#   ./scripts/dev.sh --test --db copy [--fresh]  # … op een kopie van productie
+#   ./scripts/dev.sh --test --no-build / --status / --stop
+#
+# De testversie (--test) is een tweede, losse stapel náást de gewone, alleen voor
+# Niels: https://goldfish-test.home.veldhoen.me (:8091) met een eigen backend
+# (https://goldfish-test-api.home.veldhoen.me, :3001), standaard op de PRODUCTIE-DB
+# via een eigen tunnel (:5435; met --db copy een KOPIE in container goldfish-test-db,
+# :5434) en een eigen build
+# (build/web-test). Starten, stoppen of herbouwen van de een raakt de ander niet.
+#
 # Wat het opzet:
 #   1. database   — podman-container met migrations/000_baseline.sql, OF een
 #                   SSH-tunnel naar de productie-DB op 127.0.0.1:5433, OF een
@@ -53,38 +64,77 @@ if [[ -z "$SSH_KEY" ]]; then
   done
   SSH_KEY="${SSH_KEY:-$HOME/.ssh/fedora-hetzner}"
 fi
+TUNNEL_KEY="$SSH_KEY"   # sleutel voor --db remote (tunnel + DATABASE_URL); --test kan een eigen hebben
 SSH_TARGET="${GOLDFISH_SSH_TARGET:-root@178.104.88.142}"
 REMOTE_ENV="${GOLDFISH_REMOTE_ENV:-/home/goldfish/backend/src/.env}"
 
 FLUTTER_DIR="${GOLDFISH_FLUTTER_DIR:-}"
 if [[ -z "$FLUTTER_DIR" ]]; then
-  for c in "$HOME/projects/goldfish/frontend" /mnt/c/programming/goldfish/goldfish_v1; do
-    [[ -d "$c" ]] && { FLUTTER_DIR="$c"; break; }
+  # Naast de backend-repo eerst: dat klopt ook voor een andere gebruiker (claude).
+  for c in "$REPO_DIR/../frontend" "$HOME/projects/goldfish/frontend" /mnt/c/programming/goldfish/goldfish_v1; do
+    [[ -d "$c" ]] && { FLUTTER_DIR="$(cd "$c" && pwd)"; break; }
   done
 fi
 
 RUN_DIR="${TMPDIR:-/tmp}/goldfish-dev"
-mkdir -p "$RUN_DIR"
+BUILD_DIR="$FLUTTER_DIR/build/web"
+# Extra argument achter `node src/index.js` waaraan we de backend van de
+# testversie herkennen (de backend zelf negeert het). Leeg = de gewone.
+BACKEND_TAG=""
 
 # ── ARGUMENTEN ────────────────────────────────────────────────────────────────
 DB_MODE=remote   # standaard de productie-DB; --db local of --db copy voor lokaal
+DB_GIVEN=0
+TEST_ENV=0
 DO_BUILD=1
 FRESH_COPY=0
 ACTION=start
 for arg in "$@"; do
   case "$arg" in
     --db) ;;                              # "--db remote" — de waarde volgt hieronder
-    --db=local|local)   DB_MODE=local ;;
-    --db=remote|remote) DB_MODE=remote ;;
-    --db=copy|copy)     DB_MODE=copy ;;
+    --db=local|local)   DB_MODE=local; DB_GIVEN=1 ;;
+    --db=remote|remote) DB_MODE=remote; DB_GIVEN=1 ;;
+    --db=copy|copy)     DB_MODE=copy; DB_GIVEN=1 ;;
     --fresh)     FRESH_COPY=1 ;;
     --no-build)  DO_BUILD=0 ;;
     --status)    ACTION=status ;;
     --stop)      ACTION=stop ;;
-    --help|-h)   sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --test)      TEST_ENV=1 ;;
+    --help|-h)   sed -n '2,/^set -e/{/^#/p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Onbekende optie: $arg (zie --help)" >&2; exit 2 ;;
   esac
 done
+
+# De testversie: alles op eigen poorten, een eigen container en een eigen build,
+# zodat hij naast de gewone stapel draait zonder die te raken.
+if (( TEST_ENV )); then
+  # Standaard op de productie-DB (Niels, 02-12-2026); --db copy/local kan nog.
+  DB_CONTAINER="${GOLDFISH_TEST_DB_CONTAINER:-goldfish-test-db}"
+  DB_PORT="${GOLDFISH_TEST_DB_PORT:-5434}"
+  TUNNEL_PORT="${GOLDFISH_TEST_TUNNEL_PORT:-5435}"
+  API_PORT="${GOLDFISH_TEST_API_PORT:-3001}"
+  WEB_PORT="${GOLDFISH_TEST_WEB_PORT:-8091}"
+  TS_WEB_URL="${GOLDFISH_TEST_TS_WEB_URL:-https://goldfish-test.home.veldhoen.me}"
+  TS_API_URL="${GOLDFISH_TEST_TS_API_URL:-https://goldfish-test-api.home.veldhoen.me}"
+  # Per gebruiker: Claude (Linux-gebruiker claude) deployt de testversie ook zelf,
+  # en kan niet schrijven in een map die Niels aanmaakte.
+  RUN_DIR="${TMPDIR:-/tmp}/goldfish-test-$(id -un)"
+  # De testversie bouwt uit een eigen KOPIE van de frontend: `flutter build` doet
+  # een pub get, en wie een andere Flutter/pub-cache heeft (Claude) zou anders
+  # .dart_tool/ in Niels' werkmap naar zijn eigen cache laten wijzen.
+  TEST_SRC="${GOLDFISH_TEST_SRC:-$HOME/.cache/goldfish-test/frontend}"
+  BUILD_DIR="$TEST_SRC/build/web-test"
+  # Zonder de gewone serversleutel (Claude): de sleutel die op de server alleen
+  # pg_dump mag (forced command in authorized_keys, zie DEPLOY.md doel 2c).
+  if [[ -z "${GOLDFISH_SSH_KEY:-}" && ! -f "$SSH_KEY" && -f "$HOME/.ssh/goldfish-test-dump" ]]; then
+    SSH_KEY="$HOME/.ssh/goldfish-test-dump"
+    # Voor de tunnel: een sleutel die op de server alleen naar 127.0.0.1:5432
+    # mag forwarden en als commando alleen de DATABASE_URL-regel geeft.
+    [[ -f "$HOME/.ssh/goldfish-test-tunnel" ]] && TUNNEL_KEY="$HOME/.ssh/goldfish-test-tunnel"
+  fi
+  BACKEND_TAG="--goldfish-test"
+fi
+mkdir -p "$RUN_DIR"
 
 BOLD=$'\033[1m'; RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; OFF=$'\033[0m'
 step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$OFF"; }
@@ -109,10 +159,17 @@ port_busy() { ss -tln 2>/dev/null | grep -q ":$1[[:space:]]"; }
 # De backend start als `node <REPO_DIR>/src/index.js`, maar een handmatig gestarte
 # instance heet vaak `node src/index.js`. Beide patronen dus, anders blijft er een
 # oude instance op poort 3000 zitten (zie de poortcheck bij het starten).
+# De patronen eindigen op `$`: de backend van de testversie heeft $BACKEND_TAG
+# achter zijn commandline en mag door de gewone stapel niet geraakt worden (en
+# andersom).
 kill_backend() {
   local killed=0
-  pkill -f "node $REPO_DIR/src/index.js" 2>/dev/null && killed=1
-  pkill -f 'node src/index\.js' 2>/dev/null && killed=1
+  if [[ -n "$BACKEND_TAG" ]]; then
+    pkill -f "node $REPO_DIR/src/index\.js $BACKEND_TAG\$" 2>/dev/null && killed=1
+  else
+    pkill -f "node $REPO_DIR/src/index\.js\$" 2>/dev/null && killed=1
+    pkill -f 'node src/index\.js$' 2>/dev/null && killed=1
+  fi
   (( killed )) && info "oude backend gestopt" || info "geen oude backend gevonden"
 }
 
@@ -122,6 +179,7 @@ kill_backend() {
 # wachtrij op de telefoon liep vol zonder dat iemand het zag.
 TUNNEL_PATTERN="L $TUNNEL_PORT:127.0.0.1:5432"
 KEEPER_TAG="goldfish-tunnel-keeper"
+(( TEST_ENV )) && KEEPER_TAG="goldfish-test-tunnel-keeper"   # eigen tunnel, eigen bewaker
 
 close_tunnel() {
   # Eerst de bewaker, anders start hij de tunnel meteen opnieuw.
@@ -143,7 +201,7 @@ open_tunnel() {
         rc=$?
         echo "[$(date -Is)] tunnel weg (exit $rc) — over 5 s opnieuw"
         sleep 5
-      done' "$KEEPER_TAG" "$SSH_KEY" "$TUNNEL_PORT" "$SSH_TARGET" \
+      done' "$KEEPER_TAG" "$TUNNEL_KEY" "$TUNNEL_PORT" "$SSH_TARGET" \
       >>"$RUN_DIR/tunnel.log" 2>&1 & ) >/dev/null 2>&1 </dev/null
   for i in $(seq 1 30); do port_busy "$TUNNEL_PORT" && break; sleep 0.5; done
   port_busy "$TUNNEL_PORT" || die "Kon de SSH-tunnel niet openen. Log: $RUN_DIR/tunnel.log"
@@ -169,7 +227,7 @@ stop_all() {
   pkill -f "serve_web.py $WEB_PORT" 2>/dev/null \
     || pkill -f "http.server $WEB_PORT" 2>/dev/null \
     && info "webserver gestopt" || info "webserver draaide niet"
-  close_tunnel
+  close_tunnel   # elke stapel heeft zijn eigen tunnel (andere poort en bewaker)
   if podman container exists "$DB_CONTAINER" 2>/dev/null; then
     podman stop "$DB_CONTAINER" >/dev/null && info "database gestopt (data is weg: --rm)"
   fi
@@ -184,7 +242,7 @@ local_copy_stamp() {
 }
 
 show_status() {
-  step "Status"
+  if (( TEST_ENV )); then step "Status testversie"; else step "Status"; fi
   if podman container exists "$DB_CONTAINER" 2>/dev/null; then
     local stamp; stamp="$(local_copy_stamp)"
     if [[ -n "$stamp" ]]; then
@@ -210,7 +268,7 @@ show_status() {
       info "           → PRODUCTIE-database via de tunnel ($db)"
       (( tunnel_open )) || warn "Tunnel is dicht: de backend kan zijn database niet bereiken.
     Writes uit de app krijgen een 500 en blijven in de wachtrij staan.
-    Herstel: $0 --db remote --no-build"
+    Herstel: $SELF --no-build"
     elif [[ "$db" == *":$DB_PORT" ]]; then
       info "           → lokale container ($db; kopie of baseline, zie 'database:')"
     elif [[ -n "$db" ]]; then
@@ -226,12 +284,17 @@ show_status() {
   info "logs:      $RUN_DIR"
 }
 
+# Wat je achter "$0" zet om deze stapel aan te spreken (in de hints hieronder).
+SELF="$0"; (( TEST_ENV )) && SELF="$0 --test"
+
 case "$ACTION" in
   stop)   stop_all; exit 0 ;;
   status) show_status; exit 0 ;;
 esac
 
 # ── 1. DATABASE ───────────────────────────────────────────────────────────────
+(( TEST_ENV )) && printf '\n%sTESTVERSIE%s — %s (API :%s, container %s)\n' \
+  "$BOLD" "$OFF" "$TS_WEB_URL" "$API_PORT" "$DB_CONTAINER"
 step "1/4  Database ($DB_MODE)"
 
 ensure_local_container() {
@@ -239,8 +302,9 @@ ensure_local_container() {
   if podman container exists "$DB_CONTAINER" 2>/dev/null; then
     info "container '$DB_CONTAINER' draait al"
   else
+    # Alleen op 127.0.0.1: er kan een kopie van productie in staan.
     podman run --rm -d --name "$DB_CONTAINER" \
-      -e POSTGRES_PASSWORD=postgres -p "$DB_PORT:5432" "$DB_IMAGE" >/dev/null
+      -e POSTGRES_PASSWORD=postgres -p "127.0.0.1:$DB_PORT:5432" "$DB_IMAGE" >/dev/null
     podman exec "$DB_CONTAINER" bash -c \
       'for i in $(seq 1 60); do pg_isready -U postgres -q && exit 0; sleep 1; done; exit 1' \
       || die "Postgres in de container kwam niet op."
@@ -283,16 +347,16 @@ if [[ "$DB_MODE" == local ]]; then
 
 elif [[ "$DB_MODE" == copy ]]; then
   ensure_local_container
-  # Een eventuele tunnel dicht: alles moet aantoonbaar lokaal zijn.
+  # Een eventuele tunnel (van deze stapel) dicht: alles moet aantoonbaar lokaal zijn.
   close_tunnel
   stamp="$(local_copy_stamp)"
   if [[ -n "$stamp" && "$FRESH_COPY" -eq 0 ]]; then
-    info "bestaande kopie hergebruikt (stand $stamp); verse kopie: --db copy --fresh"
+    info "bestaande kopie hergebruikt (stand $stamp); verse kopie: $SELF --db copy --fresh"
   else
     [[ -f "$SSH_KEY" ]] || die "SSH-sleutel niet gevonden: $SSH_KEY"
     DUMP="$RUN_DIR/prod-copy.dump"
     info "pg_dump van productie ophalen (alleen lezen) …"
-    ssh -i "$SSH_KEY" -o ConnectTimeout=15 "$SSH_TARGET" \
+    ssh -i "$SSH_KEY" -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "$SSH_TARGET" \
       "sudo -u postgres pg_dump -Fc --no-owner --no-privileges goldfish" > "$DUMP" \
       || die "pg_dump op $SSH_TARGET mislukte."
     [[ -s "$DUMP" ]] || die "Lege dump ontvangen."
@@ -322,13 +386,13 @@ elif [[ "$DB_MODE" == copy ]]; then
   ok "Kopie van de productie-database klaar (stand $stamp) — productie wordt niet geraakt"
 
 else
-  [[ -f "$SSH_KEY" ]] || die "SSH-sleutel niet gevonden: $SSH_KEY"
+  [[ -f "$TUNNEL_KEY" ]] || die "SSH-sleutel niet gevonden: $TUNNEL_KEY"
   warn "PRODUCTIE-database. Alles wat je in de app doet is een echte wijziging."
   # Altijd vers openen: een al openstaande tunnel kan een losse ssh zonder
   # bewaker zijn.
   open_tunnel
   # Wachtwoord uit de server-.env; komt nergens op schijf en wordt niet geprint.
-  prod_line="$(ssh -i "$SSH_KEY" -o ConnectTimeout=10 "$SSH_TARGET" \
+  prod_line="$(ssh -i "$TUNNEL_KEY" -o ConnectTimeout=10 "$SSH_TARGET" \
     "grep -m1 '^DATABASE_URL=' $REMOTE_ENV")" || die "Kan $REMOTE_ENV niet lezen."
   DATABASE_URL="$(PRODLINE="$prod_line" TP="$TUNNEL_PORT" python3 - <<'PY'
 import os, urllib.parse
@@ -364,7 +428,7 @@ for i in $(seq 1 10); do port_busy "$API_PORT" || break; sleep 1; done
 if port_busy "$API_PORT"; then
   die "Poort $API_PORT is nog bezet door:
     $(ss -tlnp 2>/dev/null | grep ":$API_PORT[[:space:]]" | sed 's/.*users://')
-    Sluit dat af (./scripts/dev.sh --stop) en probeer opnieuw."
+    Sluit dat af ($SELF --stop) en probeer opnieuw."
 fi
 # De >/dev/null op de subshell is nodig: zonder dat houdt hij de stdout van het
 # script open, en dan blijft `./dev.sh | tail` eeuwig wachten op EOF.
@@ -376,7 +440,12 @@ fi
 # (via Caddy), ook als src/.env nog een oud adres heeft (zoals het opgeheven
 # fedora.<tailnet>.ts.net:3000, waardoor accountactivatie stukging). dotenv
 # overschrijft een al gezette variabele niet.
-( cd "$REPO_DIR" && HOST=127.0.0.1 TRUST_PROXY=1 APP_URL="$TS_API_URL" nohup node "$REPO_DIR/src/index.js" >"$RUN_DIR/backend.log" 2>&1 & ) \
+# PORT en (bij de testversie) CORS_ORIGINS expliciet: src/.env is van de gewone
+# stapel (:3000, goldfish.home.veldhoen.me), en dotenv overschrijft niets.
+if (( TEST_ENV )); then export CORS_ORIGINS="$TS_WEB_URL"; fi
+# shellcheck disable=SC2086  # $BACKEND_TAG is leeg of één woord
+( cd "$REPO_DIR" && PORT="$API_PORT" HOST=127.0.0.1 TRUST_PROXY=1 APP_URL="$TS_API_URL" \
+    nohup node "$REPO_DIR/src/index.js" $BACKEND_TAG >"$RUN_DIR/backend.log" 2>&1 & ) \
   >/dev/null 2>&1 </dev/null
 for i in $(seq 1 15); do
   curl -s --max-time 2 "http://127.0.0.1:$API_PORT/version" >/dev/null 2>&1 && break
@@ -391,9 +460,18 @@ step "3/4  Webapp"
 [[ -n "$FLUTTER_DIR" && -d "$FLUTTER_DIR" ]] || die "Flutter-repo niet gevonden.
     Geef het pad mee: GOLDFISH_FLUTTER_DIR=/pad/naar/frontend $0"
 
+# Flutter: uit PATH, anders de eigen SDK in ~/flutter (zo heeft Claude het).
+FLUTTER_BIN="${GOLDFISH_FLUTTER:-$(command -v flutter || echo "$HOME/flutter/bin/flutter")}"
+[[ -x "$FLUTTER_BIN" ]] || die "flutter niet gevonden (PATH of ~/flutter). Geef het pad mee: GOLDFISH_FLUTTER=…"
+
 # Waar praat de webapp straks met de API? Antwoordt de backend via het tailnet-adres
 # (Caddy draait), dan die https-URL (werkt op je telefoon), anders localhost.
-if curl -s -o /dev/null --max-time 5 -f "$TS_API_URL/version"; then
+# De testversie altijd via Caddy: de app is alleen voor Niels' devices, en Caddy
+# laat de gebruiker claude niet door (403), dus testen vanaf hier zegt niets.
+if (( TEST_ENV )); then
+  API_BASE_URL="$TS_API_URL"
+  WEB_URL="$TS_WEB_URL"
+elif curl -s -o /dev/null --max-time 5 -f "$TS_API_URL/version"; then
   API_BASE_URL="$TS_API_URL"
   WEB_URL="$TS_WEB_URL"
 else
@@ -404,6 +482,17 @@ else
 fi
 info "API_BASE_URL in de build: $API_BASE_URL"
 
+if (( DO_BUILD && TEST_ENV )); then
+  # De werkmap zoals hij nu is, zonder builds, caches en de native platforms.
+  mkdir -p "$TEST_SRC"
+  rsync -a --delete \
+    --exclude=/build/ --exclude=/.dart_tool/ --exclude=/.git/ \
+    --exclude=/android/ --exclude=/android-dist/ --exclude=/ios/ \
+    --exclude=/linux/ --exclude=/macos/ --exclude=/windows/ \
+    "$FLUTTER_DIR/" "$TEST_SRC/"
+  info "frontend gekopieerd naar $TEST_SRC"
+fi
+
 if (( DO_BUILD )); then
   # --pwa-strategy=none: geen service worker. Die cachet index.html, en dan
   # krijg je op je telefoon of tablet een oude versie te zien terwijl je denkt
@@ -412,14 +501,19 @@ if (( DO_BUILD )); then
   # zien wat er nu gebouwd is; deploy-web.sh laat de service worker staan.
   #
   # --base-href /app/: net als productie staat de app onder /app/ en de site op /.
-  ( cd "$FLUTTER_DIR" && flutter build web --release --pwa-strategy=none \
-      --base-href /app/ --dart-define=API_BASE_URL="$API_BASE_URL" ) >"$RUN_DIR/build.log" 2>&1 \
+  # --output: de testversie bouwt naar build/web-test, zodat hij de build die
+  # :8090 serveert niet overschrijft.
+  info "flutter build web … (log: $RUN_DIR/build.log)"
+  ( cd "$( (( TEST_ENV )) && echo "$TEST_SRC" || echo "$FLUTTER_DIR")" \
+      && "$FLUTTER_BIN" build web --release --pwa-strategy=none \
+      --base-href /app/ --dart-define=API_BASE_URL="$API_BASE_URL" \
+      --output "$BUILD_DIR" ) >"$RUN_DIR/build.log" 2>&1 \
     || die "flutter build web faalde. Log: $RUN_DIR/build.log"
   info "gebouwd"
 else
-  [[ -f "$FLUTTER_DIR/build/web/main.dart.js" ]] \
-    || die "Geen bestaande build in $FLUTTER_DIR/build/web — laat --no-build weg."
-  grep -q '<base href="/app/">' "$FLUTTER_DIR/build/web/index.html" \
+  [[ -f "$BUILD_DIR/main.dart.js" ]] \
+    || die "Geen bestaande build in $BUILD_DIR — laat --no-build weg."
+  grep -q '<base href="/app/">' "$BUILD_DIR/index.html" \
     || die "De bestaande build staat niet op /app/ (oude indeling) — laat --no-build weg."
   warn "Build hergebruikt; als die met een andere API_BASE_URL is gemaakt, klopt hij niet."
 fi
@@ -431,7 +525,7 @@ pkill -f "serve_web.py $WEB_PORT" 2>/dev/null || true
 pkill -f "http.server $WEB_PORT" 2>/dev/null || true
 # --geen-site: de landingspagina hoort niet bij de testomgeving; alles buiten
 # /app/ stuurt door naar de app.
-( nohup python3 "$REPO_DIR/scripts/serve_web.py" "$WEB_PORT" "$FLUTTER_DIR/build/web" --geen-site \
+( nohup python3 "$REPO_DIR/scripts/serve_web.py" "$WEB_PORT" "$BUILD_DIR" --geen-site \
     >"$RUN_DIR/web.log" 2>&1 & ) >/dev/null 2>&1 </dev/null
 sleep 1
 # Antwoordt er iets op de poort terwijl onze server al dood is, dan zit er een
@@ -447,8 +541,11 @@ ok "App op :$WEB_PORT/app/ (/ stuurt door naar de app; geen landingspagina)"
 
 # ── 4. VERIFICATIE ────────────────────────────────────────────────────────────
 step "4/4  Verificatie"
+# De testversie direct bij de backend (Caddy laat claude niet door); de CORS-
+# beslissing neemt de backend zelf, dus dat test hetzelfde.
+CHECK_API="$API_BASE_URL"; (( TEST_ENV )) && CHECK_API="http://127.0.0.1:$API_PORT"
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-  -X OPTIONS "$API_BASE_URL/v2/auth/login" \
+  -X OPTIONS "$CHECK_API/v2/auth/login" \
   -H "Origin: $WEB_URL" -H 'Access-Control-Request-Method: POST' || echo 000)"
 if [[ "$code" == "204" ]]; then
   ok "CORS: $WEB_URL mag bij de API"
@@ -461,11 +558,11 @@ if [[ "$DB_MODE" == remote ]]; then
   printf '%sLet op:%s je werkt in de PRODUCTIE-database — echte accounts, echte data.\n' "$RED" "$OFF"
 elif [[ "$DB_MODE" == copy ]]; then
   printf 'KOPIE van productie (stand %s): je eigen account en decks, wachtwoord\n' "$(local_copy_stamp)"
-  printf 'als op productie. Niets hiervan raakt de echte database. Verse kopie: --db copy --fresh\n'
+  printf 'als op productie. Niets hiervan raakt de echte database. Verse kopie: %s --fresh\n' "$SELF --db copy"
 else
   printf 'Lokale database: leeg. Registreren kan, maar inloggen vraagt een geverifieerd\n'
   printf 'account — zonder RESEND_API_KEY doe je dat met de hand:\n'
   printf "  podman exec %s psql -U postgres -d goldfish \\\\\n" "$DB_CONTAINER"
   printf "    -c \"UPDATE users SET email_verified = true WHERE email = 'jouw@adres';\"\n"
 fi
-printf 'Stoppen: %s --stop   ·   Status: %s --status   ·   Logs: %s\n' "$0" "$0" "$RUN_DIR"
+printf 'Stoppen: %s --stop   ·   Status: %s --status   ·   Logs: %s\n' "$SELF" "$SELF" "$RUN_DIR"

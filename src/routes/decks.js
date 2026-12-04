@@ -14,7 +14,15 @@ import {
   orphanDecks,
   canEditDeckSql,
 } from "../utils/deckAccess.js";
-import { parseBlocks, removeCrossBlockEdges } from "../utils/deckBlocks.js";
+import {
+  parseBlocks,
+  blocksOf,
+  validSortKey,
+  loadDeckGraph,
+  deckGraphHasCycle,
+  newEdgeErrors,
+  pruneDeck,
+} from "../utils/deckBlocks.js";
 import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
 import { broadcastCardRows } from "./cards.js";
 
@@ -265,69 +273,70 @@ router.put("/:id", authMiddleware, async (req, res) => {
 // ========================
 // SET BLOCKS (vervangt de blokkenlijst)
 // ========================
-// AI_PLAN.md §1b. Blokken zijn inhoud, geen deckmetadata: wie de kaarten mag
-// bewerken (eigenaar of editor) mag ook de blokken indelen. Kaarten waarvan
-// het blok uit de lijst verdwijnt worden los (block_id NULL) en verliezen
-// hun afhankelijkheden: die bestaan alleen binnen een blok.
+// AI_PLAN.md §1b, ORDER_PLAN.md. Blokken zijn inhoud, geen deckmetadata: wie
+// de kaarten mag bewerken (eigenaar of editor) mag ook de blokken indelen.
+// Kaarten waarvan het blok uit de lijst verdwijnt komen in de wortel, en elke
+// afhankelijkheid die daarna niet meer tussen broers en zussen ligt
+// verdwijnt (pruneDeck).
 router.put("/:id/blocks", authMiddleware, async (req, res) => {
+  await arrangeRoute(req, res, { blocks: req.body?.blocks, cards: [] }, {
+    respond: (out) => res.json(out.deck),
+  });
+});
+
+// ========================
+// ARRANGE (verhuizen en herschikken, ORDER_PLAN.md §5.2)
+// ========================
+// Body: { cards?: [{ id, block_id?: uuid|null, sort_key: string|null }],
+//         blocks?: [...volledige blokkenlijst, als bij PUT /blocks...] }
+// Eén transactie: de kaarten krijgen hun (nieuwe) plek en sleutel, de
+// blokkenlijst wordt vervangen, en wat niet meer tussen broers en zussen
+// ligt wordt opgeruimd. block_id weglaten = de kaart blijft waar hij is.
+// Geeft { deck, cards }: de deckrij en alle gewijzigde kaartrijen.
+router.post("/:id/arrange", authMiddleware, async (req, res) => {
+  const { cards = [], blocks } = req.body ?? {};
+  await arrangeRoute(req, res, { blocks, cards }, {
+    respond: (out) => res.json(out),
+  });
+});
+
+async function arrangeRoute(req, res, { blocks, cards }, { respond }) {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
   }
 
-  const parsed = parseBlocks(req.body?.blocks);
-  if (parsed.error) {
-    return res.status(400).json({ error: parsed.error, code: parsed.code });
+  let parsed = null;
+  if (blocks !== undefined) {
+    parsed = parseBlocks(blocks);
+    if (parsed.error) {
+      return res.status(400).json({ error: parsed.error, code: parsed.code });
+    }
+  }
+  const placements = parsePlacements(cards);
+  if (placements.error) {
+    return res.status(400).json({ error: placements.error, code: placements.code });
   }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    const current = await client.query(
-      `SELECT d.id FROM decks d
-       WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL
-       FOR UPDATE OF d`,
-      [id, req.user.id]
-    );
-    if (current.rowCount === 0) {
+    const out = await arrange(client, id, req.user.id, {
+      blocks: parsed?.blocks,
+      cards: placements.cards,
+    });
+    if (out.error) {
       await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Deck not found" });
+      return res.status(out.status).json({ error: out.error, code: out.code });
     }
-
-    const bare = (await client.query(
-      `UPDATE decks SET blocks = $2::jsonb WHERE id = $1 RETURNING *`,
-      [id, JSON.stringify(parsed.blocks)]
-    )).rows[0];
-
-    const keep = parsed.blocks.map((b) => b.id);
-    const loosened = await client.query(
-      `UPDATE cards SET block_id = NULL
-       WHERE deck_id = $1 AND block_id IS NOT NULL
-         AND block_id <> ALL($2::uuid[])
-       RETURNING *`,
-      [id, keep]
-    );
-    // Los = geen afhankelijkheden meer (ook niet onderling).
-    const loosenedIds = loosened.rows.map((r) => r.id);
-    await lockDependencyGraph(client);
-    const changed = await removeCrossBlockEdges(client, loosenedIds);
-    const touched = await touchCards(client, [...new Set([...loosenedIds, ...changed])]);
-
-    const result = await client.query(
-      `SELECT d.*, ${deckShareColumnsSql("d", "$2")}
-       FROM decks d ${ownerJoinSql("d")}
-       WHERE d.id = $1`,
-      [id, req.user.id]
-    );
-
     await client.query("COMMIT");
 
-    broadcastDeck(id, "deck_updated", bare)
-      .catch((err) => console.error("[decks] broadcast failed:", err));
-    broadcastCardRows("card_updated", touched);
-    res.json(shapeDeckRow(result.rows[0]));
-
+    if (out.bareDeck) {
+      broadcastDeck(id, "deck_updated", out.bareDeck)
+        .catch((err) => console.error("[decks] broadcast failed:", err));
+    }
+    broadcastCardRows("card_updated", out.cards);
+    respond({ deck: out.deck, cards: out.cards });
   } catch (err) {
     await client.query("ROLLBACK");
     console.error(err);
@@ -335,7 +344,127 @@ router.put("/:id/blocks", authMiddleware, async (req, res) => {
   } finally {
     client.release();
   }
-});
+}
+
+const MAX_ARRANGE_CARDS = 500;
+
+function parsePlacements(raw) {
+  if (!Array.isArray(raw) || raw.length > MAX_ARRANGE_CARDS) {
+    return { error: `cards must be an array of at most ${MAX_ARRANGE_CARDS}`, code: "arrange_invalid" };
+  }
+  const seen = new Set();
+  const cards = [];
+  for (const c of raw) {
+    if (c === null || typeof c !== "object" || typeof c.id !== "string" || !UUID_RE.test(c.id)) {
+      return { error: "Each card needs an id", code: "arrange_invalid" };
+    }
+    const cardId = c.id.toLowerCase();
+    if (seen.has(cardId)) return { error: "Duplicate card id", code: "arrange_invalid" };
+    seen.add(cardId);
+    const setBlock = c.block_id !== undefined;
+    if (setBlock && c.block_id !== null
+        && (typeof c.block_id !== "string" || !UUID_RE.test(c.block_id))) {
+      return { error: "block_id must be a block id or null", code: "arrange_invalid" };
+    }
+    const sortKey = c.sort_key ?? null;
+    if (!validSortKey(sortKey)) {
+      return { error: "Invalid sort_key", code: "sort_key_invalid" };
+    }
+    cards.push({
+      id: cardId,
+      setBlock,
+      blockId: setBlock && c.block_id !== null ? c.block_id.toLowerCase() : null,
+      sortKey,
+    });
+  }
+  return { cards };
+}
+
+// De kern, binnen de transactie van de aanroeper. Geeft { error, status,
+// code } of { deck (met share-kolommen), bareDeck (voor de broadcast, of null
+// als de blokken niet veranderden), cards }.
+async function arrange(client, deckId, userId, { blocks, cards }) {
+  const current = await client.query(
+    `SELECT d.id, d.blocks FROM decks d
+     WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL
+     FOR UPDATE OF d`,
+    [deckId, userId]
+  );
+  if (current.rowCount === 0) {
+    return { error: "Deck not found", status: 404 };
+  }
+  const oldBlocks = blocksOf(current.rows[0]);
+
+  let bareDeck = null;
+  if (blocks !== undefined) {
+    bareDeck = (await client.query(
+      `UPDATE decks SET blocks = $2::jsonb WHERE id = $1 RETURNING *`,
+      [deckId, JSON.stringify(blocks)]
+    )).rows[0];
+  }
+  const blockIds = new Set((blocks ?? oldBlocks).map((b) => b.id));
+
+  if (cards.length > 0) {
+    const found = await client.query(
+      `SELECT id FROM cards
+       WHERE id = ANY($1::uuid[]) AND deck_id = $2 AND deleted_at IS NULL
+       FOR UPDATE`,
+      [cards.map((c) => c.id), deckId]
+    );
+    if (found.rowCount !== cards.length) {
+      return { error: "Card not found", status: 404 };
+    }
+    if (cards.some((c) => c.blockId !== null && !blockIds.has(c.blockId))) {
+      return { error: "Unknown block", status: 400, code: "block_unknown" };
+    }
+    await client.query(
+      `UPDATE cards c
+       SET block_id = CASE WHEN t.set_block THEN t.block_id ELSE c.block_id END,
+           sort_key = t.sort_key
+       FROM unnest($1::uuid[], $2::boolean[], $3::uuid[], $4::text[])
+         AS t(id, set_block, block_id, sort_key)
+       WHERE c.id = t.id`,
+      [
+        cards.map((c) => c.id),
+        cards.map((c) => c.setBlock),
+        cards.map((c) => c.blockId),
+        cards.map((c) => c.sortKey),
+      ]
+    );
+  }
+
+  await lockDependencyGraph(client);
+
+  if (blocks !== undefined) {
+    const graph = await loadDeckGraph(client, deckId);
+    const bad = newEdgeErrors(oldBlocks, blocks, graph.cards);
+    if (bad) return { ...bad, status: 400 };
+  }
+
+  const pruned = await pruneDeck(client, deckId);
+  if (pruned.deck) bareDeck = pruned.deck;
+
+  if (deckGraphHasCycle(await loadDeckGraph(client, deckId))) {
+    return { error: "Dependency cycle", status: 400, code: "dependency_cycle" };
+  }
+
+  // De verhuisde kaarten hebben via de trigger al een nieuwe updated_at; ze
+  // moeten wel mee in de broadcast, net als wat het opruimen raakte.
+  const prunedIds = new Set(pruned.cards.map((r) => r.id));
+  const rest = await touchCards(client, cards.map((c) => c.id).filter((cid) => !prunedIds.has(cid)));
+
+  const result = await client.query(
+    `SELECT d.*, ${deckShareColumnsSql("d", "$2")}
+     FROM decks d ${ownerJoinSql("d")}
+     WHERE d.id = $1`,
+    [deckId, userId]
+  );
+  return {
+    deck: shapeDeckRow(result.rows[0]),
+    bareDeck,
+    cards: [...pruned.cards, ...rest],
+  };
+}
 
 
 // ========================

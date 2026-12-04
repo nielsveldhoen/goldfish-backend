@@ -15,6 +15,7 @@ const INSIGHT_PURPOSES = [
   PURPOSES.INSIGHT_COMBINE,
   PURPOSES.QUIZ_GENERATE,
   PURPOSES.ANSWER_CHECK,
+  PURPOSES.ANSWER_CHAT,
 ];
 
 export function entitlementForPurpose(purpose) {

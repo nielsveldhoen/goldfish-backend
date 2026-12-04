@@ -25,7 +25,7 @@ import {
   touchCards,
   MAX_DEPENDENCIES_PER_CARD,
 } from "../utils/cardDeps.js";
-import { parseBlocks, removeCrossBlockEdges, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
+import { parseBlocks, pruneDeck, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -362,7 +362,12 @@ async function applyBlocks(client, p, payload) {
   const current = Array.isArray(deck.rows[0].blocks) ? deck.rows[0].blocks : [];
   const proposedIds = new Set(payload.blocks.map((b) => b.id));
   const all = [
-    ...payload.blocks.map((b) => ({ id: b.id, name: b.name, depends_on: b.depends_on })),
+    // Een bestaand blok dat het model aanhoudt behoudt zijn plek, sleutel en
+    // kaartvoorwaarden; alleen naam en blokvoorwaarden komen uit het voorstel.
+    ...payload.blocks.map((b) => ({
+      ...(current.find((c) => c.id === b.id) ?? {}),
+      id: b.id, name: b.name, depends_on: b.depends_on,
+    })),
     ...current.filter((b) => !proposedIds.has(b.id)),
   ];
   // Een voorwaarde naar een blok dat intussen verdwenen is valt weg.
@@ -381,7 +386,7 @@ async function applyBlocks(client, p, payload) {
   for (const b of payload.blocks) {
     if (!Array.isArray(b.card_ids) || b.card_ids.length === 0) continue;
     const { rows } = await client.query(
-      `UPDATE cards SET block_id = $3
+      `UPDATE cards SET block_id = $3, sort_key = NULL
        WHERE id = ANY($1::uuid[]) AND deck_id = $2 AND deleted_at IS NULL
          AND block_id IS DISTINCT FROM $3
        RETURNING id`,
@@ -390,8 +395,10 @@ async function applyBlocks(client, p, payload) {
     moved.push(...rows.map((r) => r.id));
   }
   await lockDependencyGraph(client);
-  const changed = await removeCrossBlockEdges(client, moved);
-  const touched = await touchCards(client, changed.filter((id) => !moved.includes(id)));
+  // Wat na de verhuizing niet meer tussen broers en zussen ligt vervalt
+  // (alle soorten afhankelijkheden, ORDER_PLAN §1.4).
+  const pruned = await pruneDeck(client, p.deck_id);
+  const touched = pruned.cards.filter((r) => !moved.includes(r.id));
   return { updatedIds: moved, touched, deckBlocks: true };
 }
 
@@ -546,7 +553,8 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
   for (const [deckId, rows] of touchedByDeck) fire(broadcastDeck(deckId, "card_updated", rows));
   for (const row of result.progressDeleted ?? []) broadcast(row.user_id, "progress_deleted", row);
   let deckBlocks = null;
-  if (result.deckBlocks) {
+  // Ook als een verwijderde kaart uit de blok-JSON viel (depends_on_cards).
+  if (result.deckBlocks || (touched.decks?.length ?? 0) > 0) {
     const { rows } = await pool.query(`SELECT * FROM decks WHERE id = $1`, [p.deck_id]);
     if (rows[0]) {
       deckBlocks = rows[0].blocks;
