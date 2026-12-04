@@ -519,3 +519,17 @@ het juiste kader. Tests: frontend 1132, backend 551.
 - Het statistiekpaneel rechts telt de topografie niet mee (toont 0 in de tak).
 - Oude topodecks uit fase 1–2 blijven gewone decks (testdata; weggooien).
 - Overpass blijft de zwakke schakel: soms minuten wachten op lijsten.
+
+### Fase 3b — toevoegen begint bij de wereld (2026-12-04)
+
+Niels: "bij toevoegen mag je ook gelijk bij de wereld beginnen, wel met een
+grote directory structuur". De verzamel-editor opent zonder gebied op de
+wereld; bovenaan een pad (Wereld › Europa › Nederland › Utrecht) en de mappen
+eronder: werelddelen → landen (Natural Earth, meteen) → provincies →
+gemeenten (Overpass `out tags bb`, alleen naam en kader, 30 d cache; buren
+vallen af doordat het midden binnen de omtrek moet liggen; niveaus 4/3/5 en
+8/7/9/10, het eerste met ≥ 2 gebieden). Een map aantikken zet kaart en
+lijsten op dat gebied (omtrek via Nominatim, anders het kader). Een land
+krijgt nu zijn OSM-relatie (`countryRelation`, gecachet), zodat Overpass
+binnen het land zoekt en niet in een kader met de buren. Vrij zoeken blijft
+via het vergrootglas.
