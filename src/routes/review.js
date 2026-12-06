@@ -22,7 +22,7 @@ router.get("/due", authMiddleware, async (req, res) => {
   try {
     let query = `
       SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech,
+             c.answer_check, c.speech, c.geo,
              ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
       FROM cards c
@@ -110,7 +110,7 @@ router.get("/deck/:deck_id", authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech,
+             c.answer_check, c.speech, c.geo,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
               ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
               ${dependsOnSql("c")}
@@ -212,7 +212,7 @@ router.get("/progress/:card_id", authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech,
+             c.answer_check, c.speech, c.geo,
               ${canReadDeckSql("d", "$1")} AS has_access,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
               ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
@@ -494,6 +494,8 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         -- Idem voor de decktaal en de spraakinstellingen (migratie 044).
         d.language,
         d.speech,
+        -- En het kaartbeeld van topodecks (migratie 046).
+        d.map,
         ${effectiveInactiveSql("d", "$1")} AS inactive,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
@@ -646,7 +648,7 @@ router.get("/core", authMiddleware, async (req, res) => {
 
     const cardsResult = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech,
+             c.answer_check, c.speech, c.geo,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
               ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
               ${dependsOnSql("c")}

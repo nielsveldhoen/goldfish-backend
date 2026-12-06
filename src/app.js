@@ -23,6 +23,7 @@ import insightRoutes from "./routes/insight.js";
 import aiInstructionRoutes from "./routes/aiInstructions.js";
 import answerCheckRoutes from "./routes/answerCheck.js";
 import speechLabRoutes from "./routes/speechLab.js";
+import topoRoutes from "./routes/topo.js";
 import adminRoutes from "./routes/admin.js";
 import srsRoutes from "./routes/srs.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
@@ -90,9 +91,15 @@ app.options(/.*/, cors(corsOptions));
 // Die body leest de route zelf, met een ruimere grens en pas ná de controle
 // van het token — zo kan niemand zonder account 8 MB laten inlezen.
 export const AI_JOBS_PATH = "/v2/ai/jobs";
+// Idem voor de topo-editor: een deck vol kaartvormen (routes/topo.js).
+export const TOPO_DECKS_RE = /^\/v2\/topo\/decks(\/[^/]+)?$/;
+export const TOPO_COLLECTION_PATH = "/v2/topo/collection";
 const jsonDefault = express.json({ limit: "1mb" });
 app.use((req, res, next) =>
-  req.method === "POST" && req.path === AI_JOBS_PATH ? next() : jsonDefault(req, res, next));
+  (req.method === "POST" && req.path === AI_JOBS_PATH)
+    || ((req.method === "POST" || req.method === "PUT") && TOPO_DECKS_RE.test(req.path))
+    || (req.method === "POST" && req.path === TOPO_COLLECTION_PATH)
+    ? next() : jsonDefault(req, res, next));
 // Alleen voor het wachtwoord-reset-browserformulier (POST /auth/reset-password).
 app.use(express.urlencoded({ extended: false, limit: "10kb" }));
 
@@ -128,6 +135,8 @@ api.use("/insight", insightRoutes);
 api.use("/srs", srsRoutes);
 // Spraak-testlab: alleen het developer-account (404 voor de rest).
 api.use("/speech-lab", speechLabRoutes);
+// Topo-editor: topografie-decks in één keer opslaan (TOPOGRAFIE_PLAN.md).
+api.use("/topo", topoRoutes);
 // Beheer: alleen ADMIN_USERS (standaard niels), 404 voor de rest.
 api.use("/admin", adminRoutes);
 
