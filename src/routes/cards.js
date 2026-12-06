@@ -13,7 +13,7 @@ import {
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
-import { blockIdsOf, removeCrossBlockEdges } from "../utils/deckBlocks.js";
+import { blockIdsOf, parentMap, blocksOf, pruneDeck } from "../utils/deckBlocks.js";
 import { touchCards } from "../utils/cardDeps.js";
 
 import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
@@ -171,7 +171,7 @@ router.post("/", authMiddleware, async (req, res) => {
     );
 
     // Een verse kaart heeft nog geen afhankelijkheden.
-    const card = { ...result.rows[0], depends_on: [] };
+    const card = { ...result.rows[0], depends_on: [], depends_on_blocks: [] };
     broadcastDeck(deck_id, "card_created", card)
       .catch((err) => console.error("[cards] broadcast failed:", err));
     res.status(201).json(card);
@@ -252,7 +252,7 @@ router.post("/bulk", authMiddleware, async (req, res) => {
         cards.map((c) => blockFor(c.block_id, blockIdsOf(deckCheck.rows[0]))),
       ]
     );
-    const created = result.rows.map((row) => ({ ...row, depends_on: [] }));
+    const created = result.rows.map((row) => ({ ...row, depends_on: [], depends_on_blocks: [] }));
 
     await client.query("COMMIT");
 
@@ -344,6 +344,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
         .catch((err) => console.error("[cards] broadcast failed:", err));
     }
     broadcastCardRows("card_updated", dependents);
+    broadcastDeckRows(dependents.decks);
     res.json({ deleted: result.rowCount, ids: result.rows.map((r) => r.id) });
 
   } catch (err) {
@@ -490,6 +491,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     await client.query("COMMIT");
 
     broadcastCardRows("card_updated", dependents);
+    broadcastDeckRows(dependents.decks);
 
     // deleted_at mee in de payload: broadcast() gebruikt de DB-timestamp als
     // server_time, zodat WS- en REST-sync dezelfde klokbron delen.
@@ -517,7 +519,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
 // wordt geweigerd. De poort en de volgorde zelf zitten in de client.
 router.put("/:id/dependencies", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { depends_on } = req.body ?? {};
+  const { depends_on, depends_on_blocks } = req.body ?? {};
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Card not found" });
@@ -527,9 +529,18 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
       || depends_on.some((d) => typeof d !== "string" || !UUID_RE.test(d))) {
     return res.status(400).json({ error: "depends_on must be an array of card ids" });
   }
+  // Kaart → blok (migratie 045). Weglaten = de bestaande set blijft staan
+  // (een oudere client kent het veld niet).
+  if (depends_on_blocks !== undefined && (!Array.isArray(depends_on_blocks)
+      || depends_on_blocks.some((d) => typeof d !== "string" || !UUID_RE.test(d)))) {
+    return res.status(400).json({ error: "depends_on_blocks must be an array of block ids" });
+  }
 
   const wanted = [...new Set(depends_on.map((d) => d.toLowerCase()))];
-  if (wanted.length > MAX_DEPENDENCIES_PER_CARD) {
+  const wantedBlocks = depends_on_blocks === undefined
+    ? null
+    : [...new Set(depends_on_blocks.map((d) => d.toLowerCase()))];
+  if (wanted.length + (wantedBlocks?.length ?? 0) > MAX_DEPENDENCIES_PER_CARD) {
     return res.status(400).json({ error: `Too many dependencies (max ${MAX_DEPENDENCIES_PER_CARD})` });
   }
   if (wanted.includes(id.toLowerCase())) {
@@ -570,15 +581,8 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
           code: "dependency_unknown_card",
         });
       }
-      // Besluit 2026-11-18: afhankelijkheden alleen binnen één blok; een
-      // losse kaart heeft er geen. Ze bepalen alleen de volgorde in een sessie.
-      if (current.rows[0].block_id === null) {
-        await client.query("ROLLBACK");
-        return res.status(400).json({
-          error: "Only cards in a block can have prerequisites",
-          code: "dependency_no_block",
-        });
-      }
+      // Afhankelijkheden alleen tussen broers en zussen: kaarten met dezelfde
+      // plek (hetzelfde blok, of allebei los — besluit 2026-11-30).
       if (inDeck.rows.some((r) => r.block_id !== current.rows[0].block_id)) {
         await client.query("ROLLBACK");
         return res.status(400).json({
@@ -588,13 +592,36 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
       }
     }
 
+    // Kaart → blok: het blok moet in het deck staan, met dezelfde plek als
+    // de kaart (een subblok van het blok waar de kaart in zit, of een
+    // wortelblok voor een losse kaart).
+    if (wantedBlocks !== null && wantedBlocks.length > 0) {
+      const deck = await client.query(`SELECT blocks FROM decks WHERE id = $1`,
+        [current.rows[0].deck_id]);
+      const parents = parentMap(blocksOf(deck.rows[0]));
+      if (wantedBlocks.some((b) => !parents.has(b))) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Unknown block", code: "block_unknown" });
+      }
+      if (wantedBlocks.some((b) => parents.get(b) !== current.rows[0].block_id)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "A dependency must be between items in the same block",
+          code: "dependency_not_sibling",
+        });
+      }
+    }
+
     await lockDependencyGraph(client);
 
     // Eerst de oude set weg: de cyclus-check moet tegen de graaf zónder de
     // randen die we toch vervangen.
     await client.query(`DELETE FROM card_dependencies WHERE card_id = $1`, [id]);
+    if (wantedBlocks !== null) {
+      await client.query(`DELETE FROM card_block_dependencies WHERE card_id = $1`, [id]);
+    }
 
-    if (await wouldCreateCycle(client, id, wanted)) {
+    if (await wouldCreateCycle(client, id, wanted, wantedBlocks ?? [])) {
       await client.query("ROLLBACK");
       return res.status(400).json({ error: "Dependency cycle", code: "dependency_cycle" });
     }
@@ -606,6 +633,14 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
          SELECT $1, t.dep, NOW() + (t.ord * interval '1 microsecond')
          FROM unnest($2::uuid[]) WITH ORDINALITY AS t(dep, ord)`,
         [id, wanted]
+      );
+    }
+    if (wantedBlocks !== null && wantedBlocks.length > 0) {
+      await client.query(
+        `INSERT INTO card_block_dependencies (card_id, depends_on_block_id, created_at)
+         SELECT $1, t.dep, NOW() + (t.ord * interval '1 microsecond')
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS t(dep, ord)`,
+        [id, wantedBlocks]
       );
     }
 
@@ -685,17 +720,30 @@ router.post("/set-block", authMiddleware, async (req, res) => {
       }
     }
 
+    // Een kaart die echt van plek wisselt verliest zijn sort_key: die hoorde
+    // bij de oude plek. In het nieuwe blok staat hij dan in de staart, op
+    // aanmaakdatum (ORDER_PLAN §1.3).
     await client.query(
-      `UPDATE cards SET block_id = $2 WHERE id = ANY($1::uuid[])`,
+      `UPDATE cards SET block_id = $2,
+         sort_key = CASE WHEN block_id IS NOT DISTINCT FROM $2 THEN sort_key END
+       WHERE id = ANY($1::uuid[])`,
       [ids, blockId]
     );
 
     await lockDependencyGraph(client);
-    const changed = await removeCrossBlockEdges(client, ids);
-    const rows = await touchCards(client, [...new Set([...ids, ...changed])]);
+    const pruned = await pruneDeck(client, deckId);
+    const prunedIds = new Set(pruned.cards.map((r) => r.id));
+    const rows = [
+      ...pruned.cards,
+      ...await touchCards(client, ids.filter((cid) => !prunedIds.has(cid))),
+    ];
 
     await client.query("COMMIT");
 
+    if (pruned.deck) {
+      broadcastDeck(deckId, "deck_updated", pruned.deck)
+        .catch((err) => console.error("[cards] broadcast failed:", err));
+    }
     broadcastCardRows("card_updated", rows);
     res.json(rows);
 
@@ -707,6 +755,15 @@ router.post("/set-block", authMiddleware, async (req, res) => {
     client.release();
   }
 });
+
+// deck_updated voor deckrijen waarvan de blok-JSON veranderde (een blok
+// wachtte op een verwijderde kaart). Fire-and-forget.
+function broadcastDeckRows(decks = []) {
+  for (const deck of decks) {
+    broadcastDeck(deck.id, "deck_updated", deck)
+      .catch((err) => console.error("[cards] broadcast failed:", err));
+  }
+}
 
 // card_updated/card_created voor een lijst kaartrijen, gegroepeerd per deck
 // (elk deck heeft zijn eigen ontvangers). Fire-and-forget.

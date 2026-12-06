@@ -94,6 +94,64 @@ dan eerst de container (`podman rm -f goldfish-db`) of gebruik `--db copy`.
 `min_client_build` staat in de kopie op de productiewaarde (8), dus de `--status`-hint
 "min_client_build > 0 ⇒ productie" gaat hier niet op; kijk naar de regel `database:`.
 
+## Doel 2c — de testversie (goldfish-test), naast de gewone
+
+```bash
+./scripts/dev.sh --test              # bouwen en (her)starten, op de PRODUCTIE-database (standaard)
+./scripts/dev.sh --test --db copy    # op een kopie van productie (--fresh: verse kopie)
+./scripts/dev.sh --test --no-build   # alleen backend herstarten, build hergebruiken
+./scripts/dev.sh --test --status     # wat draait er van de testversie
+./scripts/dev.sh --test --stop       # testversie afsluiten (de kopie is dan weg: --rm)
+```
+
+Een tweede, volledig losse stapel, **alleen voor Niels** (`apps.conf` in `~/projects/thuis`, toegang
+`niels`; staat ook alleen op zijn startpagina). Hij draait náást de gewone testomgeving
+(`goldfish.home.veldhoen.me`, doel 1/2): starten, herbouwen of stoppen van de een raakt de ander niet.
+
+| | gewoon (`dev.sh`) | testversie (`dev.sh --test`) |
+|---|---|---|
+| webapp | `https://goldfish.home.veldhoen.me` → `:8090`, `build/web/` | `https://goldfish-test.home.veldhoen.me` → `:8091`, `~/.cache/goldfish-test/frontend/build/web-test/` |
+| API | `https://goldfish-api.home.veldhoen.me` → `:3000` | `https://goldfish-test-api.home.veldhoen.me` → `:3001` |
+| database | productie via de tunnel op `:5433` (of `--db local/copy`, container `goldfish-db` op `:5432`) | productie via een **eigen** tunnel op `:5435` (of `--db copy`, container `goldfish-test-db` op `:5434`) |
+| logs | `/tmp/goldfish-dev/` | `/tmp/goldfish-test-<gebruiker>/` |
+
+- Sinds 02-12-2026 draait de testversie standaard op de **productie-database**: alles wat je erin
+  doet is echt (opruimjobs staan uit, `DISABLE_BACKGROUND_JOBS=1`). Let op: de backend draait de
+  code uit je werkmap, die nieuwer kan zijn dan productie; migraties worden niet automatisch gedraaid.
+- Met `--db copy`: de kopie wordt hergebruikt tot je `--fresh` meegeeft of de testversie stopt. Niets
+  van wat je erin doet raakt productie; wel gaan mails (wachtwoordreset e.d.) echt de deur uit.
+- De backend draait de code uit je werkmap, met `PORT`, `CORS_ORIGINS` en `APP_URL` van de
+  testversie; `src/.env` blijft van de gewone stapel. Je herkent het proces aan
+  `node …/src/index.js --goldfish-test`.
+- Migraties worden niet automatisch op de kopie gedraaid: de kopie heeft het schema van productie.
+- De build komt uit een **kopie** van de frontend-werkmap (`~/.cache/goldfish-test/frontend`, zonder
+  `build/`, `.dart_tool/` en de native platforms). Zo raakt `flutter build` (met zijn pub get) jouw
+  werkmap niet, ook niet als iemand met een andere Flutter-SDK bouwt.
+
+**Claude deployt de testversie zelf**, als Linux-gebruiker `claude`. Dan zijn de processen en de
+container van `claude`, en kan `niels` ze niet stoppen (en andersom). Spreek dus af wie hem draait;
+standaard is dat Claude. Wat daarvoor nodig is:
+
+- een eigen Flutter-SDK in `/home/claude/flutter` (dezelfde versie als die van Niels; `dev.sh`
+  pakt `flutter` uit PATH en anders `~/flutter/bin/flutter`);
+- de sleutel `/home/claude/.ssh/goldfish-test-dump`, die op de server **alleen** de dump mag
+  maken. In `/root/.ssh/authorized_keys` op de server staat hij met een forced command:
+
+  ```
+  command="sudo -u postgres pg_dump -Fc --no-owner --no-privileges goldfish",restrict ssh-ed25519 AAAA… claude@fedora goldfish-test pg_dump
+  ```
+
+  `dev.sh --test` gebruikt die sleutel vanzelf als de gewone serversleutel ontbreekt.
+- voor de productie-DB de sleutel `/home/claude/.ssh/goldfish-test-tunnel`, die op de server alleen
+  naar `127.0.0.1:5432` mag forwarden en als commando alleen de `DATABASE_URL`-regel teruggeeft:
+
+  ```
+  command="grep -m1 '^DATABASE_URL=' /home/goldfish/backend/src/.env",restrict,port-forwarding,permitopen="127.0.0.1:5432" ssh-ed25519 AAAA… claude@fedora goldfish-test tunnel
+  ```
+- De tailnet-adressen kan `claude` zelf niet openen (Caddy geeft 403); `dev.sh --test` controleert
+  daarom rechtstreeks op de poorten. Of hij op je telefoon werkt, zie je pas daar.
+
+
 ## Doel 1 — lokaal draaien (lege database)
 
 ```bash

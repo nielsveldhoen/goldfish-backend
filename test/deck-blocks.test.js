@@ -176,7 +176,7 @@ describe("afhankelijkheden alleen binnen één blok", () => {
     await setBlock(ownerToken, [era.id], ERAS);
   });
 
-  test("een verdwenen blok maakt zijn kaarten los, zonder afhankelijkheden", async () => {
+  test("een verdwenen blok maakt zijn kaarten los; samen los houden ze hun rand", async () => {
     await putDeps(ownerToken, era2.id, [era.id]);
     const res = await putBlocks(ownerToken, deck.id, threeBlocks.filter((b) => b.id !== ERAS)
       .map((b) => (b.id === PERIODS ? { ...b, depends_on: [] } : b)));
@@ -186,20 +186,27 @@ describe("afhankelijkheden alleen binnen één blok", () => {
       [[era.id, era2.id]]
     );
     assert.deepEqual(rows.map((r) => r.block_id), [null, null]);
-    // Los = geen afhankelijkheden (besluit 2026-11-18).
+    // Allebei in de wortel: nog steeds broers en zussen (besluit 2026-11-30,
+    // de wortel is ook een plek), dus de rand blijft.
     const deps = await pool.query(
-      `SELECT 1 FROM card_dependencies WHERE card_id = $1`, [era2.id]);
-    assert.equal(deps.rowCount, 0);
+      `SELECT depends_on_card_id FROM card_dependencies WHERE card_id = $1`, [era2.id]);
+    assert.deepEqual(deps.rows.map((r) => r.depends_on_card_id), [era.id]);
   });
 
-  test("een losse kaart krijgt geen afhankelijkheden", async () => {
-    const res = await putDeps(ownerToken, era2.id, [era.id]);
+  test("losse kaarten mogen van elkaar afhangen, niet van een kaart in een blok", async () => {
+    let res = await putDeps(ownerToken, era2.id, []);
+    assert.equal(res.status, 200);
+    res = await putDeps(ownerToken, era2.id, [era.id]);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.depends_on, [era.id]);
+    // period zit nog in PERIODS: een andere plek.
+    res = await putDeps(ownerToken, era2.id, [period.id]);
     assert.equal(res.status, 400);
-    assert.equal(res.body.code, "dependency_no_block");
+    assert.equal(res.body.code, "dependency_other_block");
     await assert.rejects(
       pool.query(
         `INSERT INTO card_dependencies (card_id, depends_on_card_id) VALUES ($1, $2)`,
-        [era2.id, era.id]
+        [era2.id, period.id]
       ),
       /crosses blocks/
     );

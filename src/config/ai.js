@@ -31,6 +31,7 @@ export const PURPOSES = Object.freeze({
   INSIGHT_COMBINE: "insight_combine", // combinatietekst voor meerdere decks
   QUIZ_GENERATE: "quiz_generate", // meerkeuzevragen om te oefenen, uit de kennistekst
   ANSWER_CHECK: "answer_check",  // getypt antwoord in een gewone reviewsessie
+  ANSWER_CHAT: "answer_chat",    // doorpraten over een antwoordcontrole
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
   SPEECH_LAB: "speech_lab",      // spraak-testlab, alleen het developer-account
 });
@@ -55,6 +56,7 @@ const DEFAULT_MODELS = {
   // kennistekst het grotere model.
   [PURPOSES.INSIGHT_COMBINE]: BULK_MODEL,
   [PURPOSES.ANSWER_CHECK]: FAST_MODEL,
+  [PURPOSES.ANSWER_CHAT]: FAST_MODEL,
   [PURPOSES.QUIZ_GENERATE]: FAST_MODEL,
   [PURPOSES.SPEECH_LAB]: FAST_MODEL,
 };
@@ -150,6 +152,10 @@ export const AI_LIMITS = Object.freeze({
   QUIZ_HISTORY_ITEM_MAX: 1_000,
   // Antwoordcontrole in een reviewsessie: één kaart per call.
   ANSWER_CHECK_FIELD_MAX: 4_000,
+  // Doorpraten over een antwoordcontrole: per bericht, en hoeveel berichten
+  // meegaan (het gesprek wordt niet bewaard; de client stuurt het mee).
+  ANSWER_CHAT_MESSAGE_MAX: 2_000,
+  ANSWER_CHAT_MAX_MESSAGES: 20,
   // Bewaarde instructies per gebruiker.
   SAVED_INSTRUCTIONS_MAX: 200,
   // Bewaartermijn van afgehandelde voorstellen (dagen).

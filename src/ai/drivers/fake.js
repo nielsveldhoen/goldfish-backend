@@ -157,6 +157,8 @@ function defaultAnswer(task, data, instruction) {
       const same = norm(data.answer) === norm(data.expected);
       return { verdict: same ? "correct" : "wrong", feedback: same ? "Goed." : "Nep-controle: niet hetzelfde." };
     }
+    case "answer_chat":
+      return { reply: `Nep-uitleg bij: ${(data.messages || []).at(-1)?.text ?? ""}` };
     case "check_suggest":
       return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
     case "speech_mark":
