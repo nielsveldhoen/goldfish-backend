@@ -24,6 +24,7 @@ import aiInstructionRoutes from "./routes/aiInstructions.js";
 import answerCheckRoutes from "./routes/answerCheck.js";
 import speechLabRoutes from "./routes/speechLab.js";
 import adminRoutes from "./routes/admin.js";
+import srsRoutes from "./routes/srs.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
 import { apiLimiter, apiIpLimiter } from "./middleware/limiters.js";
@@ -123,6 +124,8 @@ api.use("/ai/instructions", aiInstructionRoutes);
 api.use("/ai", answerCheckRoutes);
 api.use("/ai", aiRoutes);
 api.use("/insight", insightRoutes);
+// SRS v5: parameterblok per gebruiker en alle logs voor de fit in de app.
+api.use("/srs", srsRoutes);
 // Spraak-testlab: alleen het developer-account (404 voor de rest).
 api.use("/speech-lab", speechLabRoutes);
 // Beheer: alleen ADMIN_USERS (standaard niels), 404 voor de rest.
