@@ -544,6 +544,23 @@ describe("antwoordtaal per vraag", () => {
   });
 });
 
+describe("vergeten taaltags in een ander schrift", () => {
+  test("Cyrillisch in vraag en feedback wordt alsnog getagd met de studietaal", async () => {
+    setFakeHandler(({ task }) => {
+      if (task === "insight_generate") {
+        return { questions: [{ question: "Vertaal: Ми смо уморне.", model_answer: "m", criteria: ["c"], deck_refs: ["d1"], answer_language: "nl" },
+          { question: "Vertaal naar het Servisch", model_answer: "m", criteria: ["c"], deck_refs: ["d1"], answer_language: "sr" }] };
+      }
+      if (task === "insight_grade") return { score: 100, feedback: "Goed: {sr:Nismo tamo.} (Нисмо тамо)." };
+      return undefined;
+    });
+    const res = await start(token, { deck_ids: [deckA.id], count: 2, language: "nl" });
+    assert.equal(res.body.questions[0].question, "Vertaal: {sr:Ми смо уморне.}");
+    const graded = await answer(token, res.body.questions[0].id, "Wij zijn moe");
+    assert.equal(graded.body.feedback, "Goed: {sr:Nismo tamo.} ({sr:Нисмо тамо}).");
+  });
+});
+
 describe("POST /insight/questions/:id/answer (gesproken)", () => {
   test("lezingen in andere talen gaan mee naar het beoordelen; onzin 400", async () => {
     setFakeHandler(({ task, data }) => {

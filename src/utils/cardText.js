@@ -134,3 +134,62 @@ export function repairCardText(text) {
   }
   return out;
 }
+
+// Schriften die aan de tekens te herkennen zijn, met de talen die ze
+// gebruiken (deckcodes). Latijns schrift is niet te herkennen: dat moet de AI
+// zelf taggen.
+const SCRIPTS = [
+  { re: "\\u0400-\\u04FF", langs: ["sr", "ru", "uk", "bg", "mk", "be", "kk", "ky", "mn", "tg", "bs"] },
+  { re: "\\u0370-\\u03FF", langs: ["el"] },
+  { re: "\\u0600-\\u06FF", langs: ["ar", "fa", "ur"] },
+  { re: "\\u0590-\\u05FF", langs: ["he", "yi"] },
+  { re: "\\uAC00-\\uD7AF\\u1100-\\u11FF", langs: ["ko"] },
+  { re: "\\u3040-\\u30FF", langs: ["ja"] },
+  { re: "\\u4E00-\\u9FFF", langs: ["zh", "ja"] },
+  { re: "\\u0E00-\\u0E7F", langs: ["th"] },
+  { re: "\\u0900-\\u097F", langs: ["hi", "mr", "ne"] },
+  { re: "\\u10A0-\\u10FF", langs: ["ka"] },
+  { re: "\\u0530-\\u058F", langs: ["hy"] },
+];
+
+// Tekst in een ander schrift die de AI vergat te taggen ("(Нисмо тамо)")
+// alsnog taggen, met de eerste taal uit `langs` (de talen van deze sessie,
+// belangrijkste eerst) die dat schrift gebruikt. Zonder zo'n taal blijft het
+// staan. Bestaande tags blijven zoals ze zijn; ongeldige tekst eerst
+// gerepareerd.
+export function tagUntaggedScripts(text, langs) {
+  if (typeof text !== "string" || text === "") return text;
+  const codes = (langs ?? []).map((l) => String(l ?? "").toLowerCase().split(/[-_]/)[0]).filter(Boolean);
+  const { segments } = parseCardText(repairCardText(text));
+  if (!segments) return text;
+  let out = "";
+  let changed = false;
+  for (const seg of segments) {
+    if (seg.lang) {
+      out += `{${seg.lang}:${escapeBraces(seg.text)}}`;
+      continue;
+    }
+    let plain = seg.text;
+    let piece = "";
+    // Een stuk in één schrift: tekens van dat schrift, met spaties en
+    // leestekens ertussen, eindigend op een teken van dat schrift (of . ! ?).
+    const runs = [];
+    for (const sc of SCRIPTS) {
+      const lang = codes.find((c) => sc.langs.includes(c));
+      if (!lang) continue;
+      const re = new RegExp(`[${sc.re}](?:[${sc.re}\\s,'’\\-]*[${sc.re}])?[.!?]?`, "gu");
+      for (const m of plain.matchAll(re)) runs.push({ at: m.index, end: m.index + m[0].length, lang });
+    }
+    runs.sort((a, b) => a.at - b.at);
+    let i = 0;
+    for (const r of runs) {
+      if (r.at < i) continue;
+      piece += escapeBraces(plain.slice(i, r.at)) + `{${r.lang}:${escapeBraces(plain.slice(r.at, r.end))}}`;
+      i = r.end;
+      changed = true;
+    }
+    piece += escapeBraces(plain.slice(i));
+    out += piece;
+  }
+  return changed ? out : repairCardText(text);
+}

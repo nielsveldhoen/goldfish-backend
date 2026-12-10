@@ -28,7 +28,7 @@ import { ENTITLEMENTS } from "../config/products.js";
 import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
 import { canReadDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
-import { repairCardText } from "../utils/cardText.js";
+import { repairCardText, tagUntaggedScripts } from "../utils/cardText.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import {
   TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
@@ -614,7 +614,13 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
              (session_id, user_id, deck_ids, position, question, rubric, connection, deck_shares)
            VALUES ($1, $2, $3::uuid[], $4, $5, $6, $7, $8) RETURNING *`,
           [
-            session.id, req.user.id, deckIds, i, repairCardText(q.question),
+            session.id, req.user.id, deckIds, i,
+            // Vergeten tags in een herkenbaar schrift (Cyrillisch) alsnog.
+            tagUntaggedScripts(q.question, [
+              q.answer_language,
+              ...generated.map((x) => x.answer_language),
+              ...rows.map((d) => d.language),
+            ]),
             JSON.stringify({
               model_answer: q.model_answer,
               criteria: (Array.isArray(q.criteria) ? q.criteria : []).filter((c) => typeof c === "string"),
@@ -742,8 +748,21 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
       return res.status(502).json({ error: "AI returned no score", code: "ai_bad_output" });
     }
     const score = Math.max(0, Math.min(100, Math.round(raw)));
-    // Met taaltags ({sr:bela kuća}) voor het voorlezen; de app toont ze zonder.
-    const feedback = typeof json.feedback === "string" ? repairCardText(json.feedback.slice(0, 4000)) : "";
+    // Met taaltags ({sr:bela kuća}) voor het voorlezen; de app toont ze
+    // zonder. Vergeten tags in een herkenbaar schrift (Cyrillisch) alsnog,
+    // met de talen van deze vraag en sessie.
+    const sessionLangs = (await pool.query(
+      `SELECT rubric ->> 'answer_language' AS l FROM insight_questions WHERE session_id = $1`,
+      [question.session_id]
+    )).rows.map((r) => r.l);
+    const feedback = typeof json.feedback === "string"
+      ? tagUntaggedScripts(json.feedback.slice(0, 4000), [
+        question.rubric?.answer_language,
+        ...(spoken ?? []).map((h) => h.language),
+        ...sessionLangs,
+        ...(question.session_deck_languages ?? []),
+      ])
+      : "";
 
     // answered_at IS NULL in de WHERE: twee gelijktijdige inzendingen leveren
     // één beoordeling op, de tweede krijgt 409.
