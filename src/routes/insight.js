@@ -13,6 +13,7 @@
 //   POST /insight/questions/:id/answer { answer }  → { score, feedback, … }
 //   POST /insight/questions/:id/chat { messages }  → { reply }
 //   GET  /insight/scores                           → per deck + totaal
+//   GET  /insight/history?tz_offset=60             → per deck de score per dag
 //   POST /insight/quiz { deck_ids, count }         → meerkeuzevragen om te
 //                                                     oefenen (niets bewaard)
 //
@@ -69,6 +70,31 @@ export function insightScore(itemsOldToNew) {
     after += items[i].share;
   }
   return weights > 0 ? Math.round(sum / weights) : null;
+}
+
+// Dekking (niels, 2026-12-10): de balk op de deckkaart groeit ook met hoeveel
+// inzichtsvragen er over het deck gingen, afgezet tegen de grootte van het
+// deck: één vraag per INSIGHT_CARDS_PER_QUESTION kaarten, minstens
+// INSIGHT_MIN_TARGET vragen. score = kwaliteit (het gewogen gemiddelde
+// hierboven) × dekking.
+export const INSIGHT_CARDS_PER_QUESTION = 10;
+export const INSIGHT_MIN_TARGET = 5;
+
+export function coverageTarget(cards) {
+  return Math.max(INSIGHT_MIN_TARGET, Math.ceil((cards ?? 0) / INSIGHT_CARDS_PER_QUESTION));
+}
+
+// items oud → nieuw als bij insightScore; cards = kaarten in het deck.
+export function deckInsight(items, cards) {
+  const weight = items.reduce((sum, x) => sum + (typeof x === "number" ? 1 : x.share), 0);
+  const quality = insightScore(items);
+  const coverage = Math.min(1, weight / coverageTarget(cards));
+  return {
+    score: quality === null ? null : Math.round(quality * coverage),
+    quality,
+    coverage: Math.round(coverage * 100) / 100,
+    weight: Math.round(weight * 10) / 10,
+  };
 }
 
 // Hoeveel een vraag over elk deck gaat: deck-id → 0..1, samen 1. Uit de
@@ -1009,33 +1035,55 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
 // ========================
 // Per deck waar ik (nog) bij kan, plus het totaal (gemiddelde van de decks met
 // een score). Gratis te lezen: wie zijn abonnement verliest houdt zijn score.
+// De beantwoorde vragen van een gebruiker, per (vraag, deck) met het aandeel,
+// oud → nieuw; day = de dag in de tijdzone van de client (minuten vanaf UTC).
+async function answeredByDeck(userId, tzOffset = 0) {
+  const { rows } = await pool.query(
+    `SELECT q.score, q.answered_at, deck_id,
+            to_char((q.answered_at AT TIME ZONE 'UTC') + make_interval(mins => $2),
+                    'YYYY-MM-DD') AS day,
+            -- Vragen van vóór 052 hebben geen aandelen: gelijk verdeeld.
+            COALESCE((q.deck_shares ->> deck_id::text)::float8,
+                     1.0 / cardinality(q.deck_ids)) AS share
+     FROM insight_questions q
+     CROSS JOIN LATERAL unnest(q.deck_ids) AS deck_id
+     JOIN decks d ON d.id = deck_id AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
+     WHERE q.user_id = $1 AND q.answered_at IS NOT NULL
+     ORDER BY q.answered_at ASC, q.position ASC`,
+    [userId, tzOffset]
+  );
+  const byDeck = new Map();
+  for (const row of rows) {
+    if (!byDeck.has(row.deck_id)) byDeck.set(row.deck_id, []);
+    byDeck.get(row.deck_id).push(row);
+  }
+  return byDeck;
+}
+
+async function cardCounts(deckIds) {
+  if (deckIds.length === 0) return new Map();
+  const { rows } = await pool.query(
+    `SELECT deck_id, COUNT(*)::int AS n FROM cards
+     WHERE deck_id = ANY($1::uuid[]) AND deleted_at IS NULL GROUP BY deck_id`,
+    [deckIds]
+  );
+  return new Map(rows.map((r) => [r.deck_id, r.n]));
+}
+
+function tzOffsetOf(req) {
+  const n = Number(req.query.tz_offset ?? 0);
+  return Number.isInteger(n) && Math.abs(n) <= 14 * 60 ? n : 0;
+}
+
 router.get("/scores", authMiddleware, async (req, res) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT q.score, q.answered_at, deck_id,
-              -- Vragen van vóór 052 hebben geen aandelen: gelijk verdeeld.
-              COALESCE((q.deck_shares ->> deck_id::text)::float8,
-                       1.0 / cardinality(q.deck_ids)) AS share
-       FROM insight_questions q
-       CROSS JOIN LATERAL unnest(q.deck_ids) AS deck_id
-       JOIN decks d ON d.id = deck_id AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
-       WHERE q.user_id = $1 AND q.answered_at IS NOT NULL
-       ORDER BY q.answered_at ASC, q.position ASC`,
-      [req.user.id]
-    );
-
-    const byDeck = new Map();
-    for (const row of rows) {
-      if (!byDeck.has(row.deck_id)) byDeck.set(row.deck_id, []);
-      byDeck.get(row.deck_id).push(row);
-    }
-
+    const byDeck = await answeredByDeck(req.user.id);
+    const counts = await cardCounts([...byDeck.keys()]);
     const decks = [...byDeck.entries()].map(([deckId, list]) => ({
       deck_id: deckId,
-      score: insightScore(list.map((r) => ({ score: r.score, share: r.share }))),
+      ...deckInsight(list.map((r) => ({ score: r.score, share: r.share })), counts.get(deckId) ?? 0),
       questions: list.length,
-      // Opgeteld aandeel: hoeveel hele vragen er over dit deck gingen.
-      weight: Math.round(list.reduce((sum, r) => sum + r.share, 0) * 10) / 10,
+      target: coverageTarget(counts.get(deckId) ?? 0),
       last_answered_at: list[list.length - 1].answered_at,
     }));
     const scored = decks.filter((d) => d.score !== null);
@@ -1046,6 +1094,56 @@ router.get("/scores", authMiddleware, async (req, res) => {
         : null,
       min_questions: INSIGHT_MIN_QUESTIONS,
     });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Inzichtscore per deck per dag: na de laatste vraag van elke dag waarop er
+// een vraag over het deck beantwoord werd. Berekend uit de bewaarde
+// antwoorden, met de deckgrootte van die dag (deck_stats.total_cards, anders
+// de huidige), dus ook terug tot de eerste vraag. ?tz_offset = minuten vanaf
+// UTC van de client, voor de daggrens.
+router.get("/history", authMiddleware, async (req, res) => {
+  try {
+    const byDeck = await answeredByDeck(req.user.id, tzOffsetOf(req));
+    const ids = [...byDeck.keys()];
+    const counts = await cardCounts(ids);
+    const sizes = new Map();
+    if (ids.length > 0) {
+      const { rows } = await pool.query(
+        `SELECT deck_id, to_char(date, 'YYYY-MM-DD') AS day, total_cards
+         FROM deck_stats
+         WHERE user_id = $1 AND deck_id = ANY($2::uuid[]) AND total_cards IS NOT NULL
+         ORDER BY date ASC`,
+        [req.user.id, ids]
+      );
+      for (const r of rows) {
+        if (!sizes.has(r.deck_id)) sizes.set(r.deck_id, []);
+        sizes.get(r.deck_id).push(r);
+      }
+    }
+    const sizeOn = (deckId, day) => {
+      let n = null;
+      for (const r of sizes.get(deckId) ?? []) {
+        if (r.day > day) break;
+        n = r.total_cards;
+      }
+      return n ?? counts.get(deckId) ?? 0;
+    };
+
+    const decks = [...byDeck.entries()].map(([deckId, list]) => {
+      const days = [];
+      const items = [];
+      list.forEach((r, i) => {
+        items.push({ score: r.score, share: r.share });
+        if (i + 1 < list.length && list[i + 1].day === r.day) return;
+        days.push({ date: r.day, ...deckInsight(items, sizeOn(deckId, r.day)) });
+      });
+      return { deck_id: deckId, days };
+    });
+    res.json({ decks });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });

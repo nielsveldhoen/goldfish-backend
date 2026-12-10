@@ -6,7 +6,7 @@ import request from "supertest";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import {
-  insightPlan, insightScore, deckShares, parseConnections, connectionPlan, decksInConnection,
+  insightPlan, insightScore, deckShares, deckInsight, coverageTarget, parseConnections, connectionPlan, decksInConnection,
   pickQuizDecks, shapeQuizQuestion,
 } from "../src/routes/insight.js";
 import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
@@ -75,6 +75,15 @@ describe("inzichtscore (formule)", () => {
     const small = insightScore([...base, { score: 0, share: 0.1 }]);
     const full = insightScore([...base, { score: 0, share: 1 }]);
     assert.ok(small > 80 && full < 70, `${small} ${full}`);
+  });
+
+  test("dekking: één vraag per tien kaarten, minstens vijf", () => {
+    assert.equal(coverageTarget(0), 5);
+    assert.equal(coverageTarget(49), 5);
+    assert.equal(coverageTarget(201), 21);
+    assert.deepEqual(deckInsight([90, 90, 90], 200),
+      { score: 14, quality: 90, coverage: 0.15, weight: 3 });
+    assert.equal(deckInsight([90, 90], 10).score, null);
   });
 
   test("aandelen per deck uit de percentages van het model", () => {
@@ -602,8 +611,11 @@ describe("GET /insight/scores", () => {
     assert.equal(res.body.decks.length, 1);
     assert.equal(res.body.decks[0].deck_id, d1.id);
     assert.equal(res.body.decks[0].questions, 3);
-    assert.equal(res.body.decks[0].score, insightScore(scores));
-    assert.equal(res.body.total, insightScore(scores));
+    // Kwaliteit × dekking: d1 heeft 1 kaart → doel 5 vragen, 3 gedaan.
+    assert.equal(res.body.decks[0].quality, insightScore(scores));
+    assert.equal(res.body.decks[0].coverage, 0.6);
+    assert.equal(res.body.decks[0].score, Math.round(insightScore(scores) * 0.6));
+    assert.equal(res.body.total, res.body.decks[0].score);
     assert.equal(res.body.decks[0].weight, 3);
 
     // Vragen over twee decks tellen naar hun aandeel: 80% d1, 20% d2.
@@ -634,10 +646,38 @@ describe("GET /insight/scores", () => {
     const after = await request(app).get("/v2/insight/scores").set(auth(t));
     const byId = Object.fromEntries(after.body.decks.map((d) => [d.deck_id, d]));
     assert.equal(byId[d1.id].weight, 5.4);
-    assert.equal(byId[d1.id].score, insightScore([
+    const items = [
       ...scores.map((x) => ({ score: x, share: 1 })),
       ...shared.map((x) => ({ score: x, share: 0.8 })),
-    ]));
+    ];
+    assert.equal(byId[d1.id].quality, insightScore(items));
+    assert.equal(byId[d1.id].score, insightScore(items)); // 5,4 ≥ doel 5: volle dekking
+
+    // Per dag: alles vandaag → één dag met de huidige stand.
+    const hist = await request(app).get("/v2/insight/history?tz_offset=60").set(auth(t));
+    assert.equal(hist.status, 200);
+    const h1 = hist.body.decks.find((d) => d.deck_id === d1.id);
+    assert.equal(h1.days.length, 1);
+    assert.equal(h1.days[0].score, byId[d1.id].score);
+    // Een eerdere dag (antwoorden terugzetten): twee dagen, de eerste met
+    // alleen de eerste drie vragen, en de deckgrootte van die dag.
+    await pool.query(
+      `UPDATE insight_questions SET answered_at = answered_at - interval '3 days'
+       WHERE user_id = $1 AND question LIKE 'vraag %'`, [u.id]);
+    const day = (await pool.query(
+      `SELECT to_char((NOW() - interval '3 days') AT TIME ZONE 'UTC' + interval '60 minutes', 'YYYY-MM-DD') AS d`)).rows[0].d;
+    await pool.query(
+      `INSERT INTO deck_stats (user_id, deck_id, date, core_cards_practiced, core_correct_first_try, total_cards)
+       VALUES ($1, $2, $3, 0, 0, 100)`, [u.id, d1.id, day]);
+    const hist2 = await request(app).get("/v2/insight/history?tz_offset=60").set(auth(t));
+    const days = hist2.body.decks.find((d) => d.deck_id === d1.id).days;
+    assert.equal(days.length, 2);
+    assert.equal(days[0].date, day);
+    // 100 kaarten → doel 10; 3 vragen → dekking 0,3.
+    assert.equal(days[0].score, deckInsight(scores, 100).score);
+    assert.equal(days[0].coverage, 0.3);
+    // Vandaag geldt de laatst bekende deckgrootte (100) nog.
+    assert.equal(days[1].score, deckInsight(items, 100).score);
     // d2: samen maar 0,6 hele vraag → nog geen getal.
     assert.equal(byId[d2.id].weight, 0.6);
     assert.equal(byId[d2.id].score, null);
