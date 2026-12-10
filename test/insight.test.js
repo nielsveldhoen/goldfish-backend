@@ -77,12 +77,14 @@ describe("inzichtscore (formule)", () => {
     assert.ok(small > 80 && full < 70, `${small} ${full}`);
   });
 
-  test("dekking: één vraag per tien kaarten, minstens vijf", () => {
-    assert.equal(coverageTarget(0), 5);
-    assert.equal(coverageTarget(49), 5);
-    assert.equal(coverageTarget(201), 21);
+  test("dekking: klein deck één inzichtsvraag per kaart, groot naar verhouding minder", () => {
+    assert.equal(coverageTarget(0), 1);
+    assert.equal(coverageTarget(4), 4);
+    assert.equal(coverageTarget(10), 10);
+    assert.equal(coverageTarget(200), 50);
+    assert.ok(coverageTarget(50) > 20 && coverageTarget(50) < 30);
     assert.deepEqual(deckInsight([90, 90, 90], 200),
-      { score: 14, quality: 90, coverage: 0.15, weight: 3 });
+      { score: 5, quality: 90, coverage: 0.06, weight: 3 });
     assert.equal(deckInsight([90, 90], 10).score, null);
   });
 
@@ -611,10 +613,10 @@ describe("GET /insight/scores", () => {
     assert.equal(res.body.decks.length, 1);
     assert.equal(res.body.decks[0].deck_id, d1.id);
     assert.equal(res.body.decks[0].questions, 3);
-    // Kwaliteit × dekking: d1 heeft 1 kaart → doel 5 vragen, 3 gedaan.
+    // Kwaliteit × dekking: d1 heeft 1 kaart → doel 1 vraag, 3 gedaan → vol.
     assert.equal(res.body.decks[0].quality, insightScore(scores));
-    assert.equal(res.body.decks[0].coverage, 0.6);
-    assert.equal(res.body.decks[0].score, Math.round(insightScore(scores) * 0.6));
+    assert.equal(res.body.decks[0].coverage, 1);
+    assert.equal(res.body.decks[0].score, insightScore(scores));
     assert.equal(res.body.total, res.body.decks[0].score);
     assert.equal(res.body.decks[0].weight, 3);
 
@@ -651,7 +653,7 @@ describe("GET /insight/scores", () => {
       ...shared.map((x) => ({ score: x, share: 0.8 })),
     ];
     assert.equal(byId[d1.id].quality, insightScore(items));
-    assert.equal(byId[d1.id].score, insightScore(items)); // 5,4 ≥ doel 5: volle dekking
+    assert.equal(byId[d1.id].score, insightScore(items)); // 1 kaart: volle dekking
 
     // Per dag: alles vandaag → één dag met de huidige stand.
     const hist = await request(app).get("/v2/insight/history?tz_offset=60").set(auth(t));
@@ -673,9 +675,9 @@ describe("GET /insight/scores", () => {
     const days = hist2.body.decks.find((d) => d.deck_id === d1.id).days;
     assert.equal(days.length, 2);
     assert.equal(days[0].date, day);
-    // 100 kaarten → doel 10; 3 vragen → dekking 0,3.
+    // 100 kaarten → doel 34; 3 vragen → dekking 0,09.
     assert.equal(days[0].score, deckInsight(scores, 100).score);
-    assert.equal(days[0].coverage, 0.3);
+    assert.equal(days[0].coverage, 0.09);
     // Vandaag geldt de laatst bekende deckgrootte (100) nog.
     assert.equal(days[1].score, deckInsight(items, 100).score);
     // d2: samen maar 0,6 hele vraag → nog geen getal.

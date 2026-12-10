@@ -74,14 +74,17 @@ export function insightScore(itemsOldToNew) {
 
 // Dekking (niels, 2026-12-10): de balk op de deckkaart groeit ook met hoeveel
 // inzichtsvragen er over het deck gingen, afgezet tegen de grootte van het
-// deck: één vraag per INSIGHT_CARDS_PER_QUESTION kaarten, minstens
-// INSIGHT_MIN_TARGET vragen. score = kwaliteit (het gewogen gemiddelde
-// hierboven) × dekking.
-export const INSIGHT_CARDS_PER_QUESTION = 10;
-export const INSIGHT_MIN_TARGET = 5;
+// deck. Een klein deck vraagt één inzichtsvraag per kaart (10 kaarten → 10),
+// een groter deck naar verhouding minder (200 → 50): een machtskromme door
+// die twee punten, 10 × (kaarten / 10)^(ln 5 / ln 20). score = kwaliteit (het
+// gewogen gemiddelde hierboven) × dekking. Geen verval in de tijd, net als
+// bij de kaartscores: de score is hoe goed je het deed toen je het deed.
+const COVERAGE_EXPONENT = Math.log(5) / Math.log(20);
 
 export function coverageTarget(cards) {
-  return Math.max(INSIGHT_MIN_TARGET, Math.ceil((cards ?? 0) / INSIGHT_CARDS_PER_QUESTION));
+  const n = Math.max(0, cards ?? 0);
+  if (n <= 10) return Math.max(1, n);
+  return Math.round(10 * (n / 10) ** COVERAGE_EXPONENT);
 }
 
 // items oud → nieuw als bij insightScore; cards = kaarten in het deck.
