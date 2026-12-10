@@ -529,6 +529,31 @@ describe("POST /insight/questions/:id/answer", () => {
   });
 });
 
+describe("POST /insight/questions/:id/answer (gesproken)", () => {
+  test("lezingen in andere talen gaan mee naar het beoordelen; onzin 400", async () => {
+    setFakeHandler(({ task, data }) => {
+      if (task === "insight_generate") {
+        return { questions: [{ question: "Hoe zeg je wit?", model_answer: "bel", criteria: ["bel"], deck_refs: ["d1"] }] };
+      }
+      if (task === "insight_grade") return { score: 100, feedback: `ok ${JSON.stringify(data.spoken ?? null)}` };
+      return undefined;
+    });
+    const session = await start(token, { deck_ids: [deckA.id], count: 1 });
+    const id = session.body.questions[0].id;
+    const post = (body) => request(app).post(`/v2/insight/questions/${id}/answer`).set(auth(token)).send(body);
+
+    assert.equal((await post({ answer: "bel", spoken: "x" })).status, 400);
+    assert.equal((await post({ answer: "bel", spoken: [{ text: "bel" }] })).status, 400);
+    assert.equal((await post({ answer: "bel", spoken: Array(5).fill({ language: "sr", text: "b" }) })).status, 400);
+
+    const res = await post({ answer: "bel", spoken: [{ language: "sr", text: "бел", extra: 1 }] });
+    assert.equal(res.status, 200);
+    const grade = fakeCalls.find((c) => c.task === "insight_grade");
+    assert.deepEqual(grade.data.spoken, [{ language: "sr", text: "бел" }]);
+    assert.equal(grade.data.answer, "bel");
+  });
+});
+
 describe("POST /insight/questions/:id/chat", () => {
   const chat = (t, id, messages) =>
     request(app).post(`/v2/insight/questions/${id}/chat`).set(auth(t)).send({ messages });

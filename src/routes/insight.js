@@ -28,6 +28,7 @@ import { ENTITLEMENTS } from "../config/products.js";
 import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
 import { canReadDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
+import { repairCardText } from "../utils/cardText.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import {
   TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
@@ -610,7 +611,7 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
              (session_id, user_id, deck_ids, position, question, rubric, connection, deck_shares)
            VALUES ($1, $2, $3::uuid[], $4, $5, $6, $7, $8) RETURNING *`,
           [
-            session.id, req.user.id, deckIds, i, q.question,
+            session.id, req.user.id, deckIds, i, repairCardText(q.question),
             JSON.stringify({
               model_answer: q.model_answer,
               criteria: (Array.isArray(q.criteria) ? q.criteria : []).filter((c) => typeof c === "string"),
@@ -668,12 +669,30 @@ router.get("/sessions/:id", authMiddleware, async (req, res) => {
 // ========================
 // ANTWOORD BEOORDELEN
 // ========================
+// Live mode (inzichtsvragen hardop): [{ language, text }], dezelfde opname
+// verstaan door herkenners in andere talen dan de sessietaal.
+const SPOKEN_MAX = 4;
+function invalidSpoken(spoken) {
+  if (spoken === undefined || spoken === null) return null;
+  if (!Array.isArray(spoken) || spoken.length > SPOKEN_MAX) {
+    return `spoken must be a list of at most ${SPOKEN_MAX} readings`;
+  }
+  for (const h of spoken) {
+    if (!h || typeof h !== "object") return "each spoken reading needs a language and a text";
+    const bad = invalidString(h.language, "spoken.language", 20, { required: true })
+      ?? invalidString(h.text, "spoken.text", AI_LIMITS.INSIGHT_ANSWER_MAX);
+    if (bad) return bad;
+  }
+  return null;
+}
+
 router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
   const { id } = req.params;
-  const { answer, language } = req.body ?? {};
+  const { answer, language, spoken } = req.body ?? {};
   if (!UUID_RE.test(id)) return res.status(404).json({ error: "Question not found" });
 
-  const invalid = invalidString(answer, "answer", AI_LIMITS.INSIGHT_ANSWER_MAX, { required: true });
+  const invalid = invalidString(answer, "answer", AI_LIMITS.INSIGHT_ANSWER_MAX, { required: true })
+    ?? invalidSpoken(spoken);
   if (invalid) return res.status(400).json({ error: invalid });
   if (answer.trim() === "") return res.status(400).json({ error: "answer is required" });
 
@@ -704,6 +723,9 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
         model_answer: question.rubric?.model_answer ?? "",
         criteria: question.rubric?.criteria ?? [],
         answer,
+        // Live mode: hetzelfde antwoord zoals herkenners in andere talen het
+        // verstonden (de AI reconstrueert wat er gezegd is).
+        ...(spoken ? { spoken: spoken.map((h) => ({ language: h.language, text: h.text })) } : {}),
       }, question.session_instructions ?? "", languageRule("feedback", lang)),
       schema: TASKS.insight_grade.schema,
       userId: req.user.id,
