@@ -606,7 +606,8 @@ Score:
 
 Feedback:
 - Write "feedback" in the language named at the very end of the message, addressed to the learner, in at most four sentences: what was right, what was missing or wrong.
-- Never write the feedback in the studied language. When you quote studied-language material, write it as the instruction says and add its translation in the learner's language.`,
+- Never write the feedback in the studied language. When you quote studied-language material, write it as the instruction says and add its translation in the learner's language.
+- The feedback is read aloud by a voice for the language named at the very end. Wrap every word, phrase or sentence in another language (quoted studied material, the learner's own words in that language) in a tag with its language code, for example: Goed, {sr:bela kuća} betekent "wit huis". Never tag text in the named language and never nest tags; braces are reserved for these tags (write a plain brace as \\{ or \\}).`,
     schema: obj({
       score: { type: "integer" },
       feedback: { type: "string" },

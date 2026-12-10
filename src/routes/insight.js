@@ -742,7 +742,8 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
       return res.status(502).json({ error: "AI returned no score", code: "ai_bad_output" });
     }
     const score = Math.max(0, Math.min(100, Math.round(raw)));
-    const feedback = typeof json.feedback === "string" ? json.feedback.slice(0, 4000) : "";
+    // Met taaltags ({sr:bela kuća}) voor het voorlezen; de app toont ze zonder.
+    const feedback = typeof json.feedback === "string" ? repairCardText(json.feedback.slice(0, 4000)) : "";
 
     // answered_at IS NULL in de WHERE: twee gelijktijdige inzendingen leveren
     // één beoordeling op, de tweede krijgt 409.
