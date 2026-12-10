@@ -70,6 +70,9 @@ export function insightSchema(language) {
         model_answer: { type: "string" },
         criteria: { type: "array", items: { type: "string" } },
         deck_refs: { type: "array", items: { type: "string" } },
+        // De ene taal waarin het antwoord verwacht wordt (live mode luistert
+        // daarin), als taalcode.
+        answer_language: { type: "string" },
         // Hoeveel van de vraag over elk deck gaat (samen 100); voedt de
         // inzichtscore per deck.
         deck_shares: {
@@ -125,7 +128,7 @@ const EXAMPLE_INTRO = {
 export function insightClosing(language, rule) {
   const ex = INSIGHT_EXAMPLES[language];
   if (!ex) return rule;
-  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"], deck_shares: [{ ref: "d1", percent: 100 }] });
+  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"], answer_language: language, deck_shares: [{ ref: "d1", percent: 100 }] });
   return `${EXAMPLE_INTRO[language]}\n${example}\n\n${rule}`;
 }
 
@@ -499,7 +502,7 @@ Criteria: two to four short points, each matching something the question explici
 
 Language tags: the question is read aloud by a voice for the language named at the very end. Wrap every word, phrase or sentence of the question that is in another language (the studied material) in a tag with its language code, for example "Wat betekent {sr:bile}?" or "Hoe zeg je {sr:Kako si?} formeel?". Never tag text in the named language and never nest tags; braces are reserved for these tags (write a plain brace as \\{ or \\}). Only "question" gets tags.
 
-For each question give "language", "question", "model_answer" (a complete, correct answer of the kind the learner is asked to give), "criteria", "deck_refs" (the decks the question relies on) and "deck_shares": for each deck in "deck_refs", how much of what the question tests comes from that deck, as whole percentages adding up to 100 (one deck: 100). Check every question against the rules above before returning it.`,
+For each question give "language", "question", "model_answer" (a complete, correct answer of the kind the learner is asked to give), "criteria", "deck_refs" (the decks the question relies on), "answer_language": the code of the ONE language the learner is expected to answer in (for example "sr" when the question asks to translate or say something in Serbian; the language named at the very end when the learner has to explain or describe) — the answer is spoken aloud and a speech recognizer listens in that language, so ask for an answer in a single language, and "deck_shares": for each deck in "deck_refs", how much of what the question tests comes from that deck, as whole percentages adding up to 100 (one deck: 100). Check every question against the rules above before returning it.`,
     schema: insightSchema(null),
   },
 

@@ -167,6 +167,9 @@ function shapeQuestion(q) {
     position: q.position,
     deck_ids: q.deck_ids,
     question: q.question,
+    // Mag vóór het antwoord mee: het verklapt niets, en live mode luistert
+    // erin. Null bij vragen van vóór deze regel.
+    answer_language: q.rubric?.answer_language ?? null,
     answer: q.answer,
     score: q.score,
     feedback: q.feedback,
@@ -615,6 +618,8 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
             JSON.stringify({
               model_answer: q.model_answer,
               criteria: (Array.isArray(q.criteria) ? q.criteria : []).filter((c) => typeof c === "string"),
+              // Eén taal (live mode luistert daarin); onbekend → de sessietaal.
+              answer_language: normalizeDeckLanguage(q.answer_language) ?? lang,
             }),
             q.connection,
             JSON.stringify(deckShares(deckIds, q.deck_shares, refs)),

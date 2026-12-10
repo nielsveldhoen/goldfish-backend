@@ -529,6 +529,21 @@ describe("POST /insight/questions/:id/answer", () => {
   });
 });
 
+describe("antwoordtaal per vraag", () => {
+  test("één taal, vóór het antwoord zichtbaar; onbekend → sessietaal", async () => {
+    setFakeHandler(({ task }) => task !== "insight_generate" ? undefined : {
+      questions: [
+        { question: "Vertaal {sr:x}", model_answer: "m", criteria: ["c"], deck_refs: ["d1"], answer_language: "sr-RS" },
+        { question: "Leg uit", model_answer: "m", criteria: ["c"], deck_refs: ["d1"], answer_language: "klingon" },
+      ],
+    });
+    const res = await start(token, { deck_ids: [deckA.id], count: 2, language: "nl" });
+    assert.equal(res.status, 201);
+    assert.deepEqual(res.body.questions.map((q) => q.answer_language), ["sr", res.body.session.language]);
+    assert.equal(res.body.questions[0].model_answer, undefined);
+  });
+});
+
 describe("POST /insight/questions/:id/answer (gesproken)", () => {
   test("lezingen in andere talen gaan mee naar het beoordelen; onzin 400", async () => {
     setFakeHandler(({ task, data }) => {
