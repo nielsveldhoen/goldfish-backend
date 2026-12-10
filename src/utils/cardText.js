@@ -193,3 +193,130 @@ export function tagUntaggedScripts(text, langs) {
   }
   return changed ? out : repairCardText(text);
 }
+
+// ── Bekende woorden in Latijns schrift ──────────────────────────────────────
+//
+// Latijns Servisch is aan het schrift niet van Nederlands te onderscheiden,
+// en de AI vergeet de tag soms ("moram" voor "moet", 2026-12-10). Wat wel
+// vaststaat: de woorden van deze vraag in de vreemde taal (modelantwoord,
+// getagde stukken, het antwoord van de leerling). Die woorden in de
+// feedback krijgen alsnog hun tag.
+
+// Servisch Cyrillisch → Latijns, zodat "Сутра" in het antwoord ook "sutra"
+// in de feedback herkent.
+const SR_CYR = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", ђ: "đ", е: "e", ж: "ž", з: "z", и: "i", ј: "j",
+  к: "k", л: "l", љ: "lj", м: "m", н: "n", њ: "nj", о: "o", п: "p", р: "r", с: "s", т: "t",
+  ћ: "ć", у: "u", ф: "f", х: "h", ц: "c", ч: "č", џ: "dž", ш: "š",
+};
+
+const WORD = /[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*-?/gu;
+
+// Vergelijken zonder hoofdletters en accenten ("zelim" = "želim").
+const wordKey = (w) => w.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/đ/g, "dj").replace(/-$/, "");
+
+/**
+ * Woordenlijst per taal: { sr: Set } uit [{ lang, text }]. Tekst met tags
+ * telt alleen de getagde stukken (in hun eigen taal); `lang` is dan de taal
+ * van de rest (overgeslagen als die gelijk is aan `skipLang`).
+ */
+export function knownWords(sources, skipLang) {
+  const skip = String(skipLang ?? "").toLowerCase().split(/[-_]/)[0];
+  const out = new Map();
+  const add = (lang, text) => {
+    const code = String(lang ?? "").toLowerCase().split(/[-_]/)[0];
+    if (!code || code === skip || typeof text !== "string") return;
+    const set = out.get(code) ?? new Set();
+    const variants = [text];
+    if (code === "sr") variants.push([...text].map((c) => {
+      const l = SR_CYR[c.toLowerCase()];
+      return l == null ? c : c === c.toLowerCase() ? l : l[0].toUpperCase() + l.slice(1);
+    }).join(""));
+    for (const v of variants) for (const m of v.matchAll(WORD)) set.add(wordKey(m[0]));
+    out.set(code, set);
+  };
+  for (const { lang, text } of sources ?? []) {
+    if (typeof text !== "string" || text === "") continue;
+    const { segments } = parseCardText(repairCardText(text));
+    for (const s of segments ?? []) add(s.lang ?? lang, s.text);
+  }
+  return out;
+}
+
+/** Woorden (vergelijkingssleutels) van de stukken zonder tag. */
+export function untaggedWords(text) {
+  const out = new Set();
+  if (typeof text !== "string") return out;
+  const { segments } = parseCardText(repairCardText(text));
+  for (const s of segments ?? []) if (!s.lang) for (const m of s.text.matchAll(WORD)) out.add(wordKey(m[0]));
+  return out;
+}
+
+/**
+ * Woorden uit `vocab` ({ sr: Set }) die zonder tag in `text` staan, alsnog
+ * taggen. Een stuk tussen aanhalingstekens waarvan elk woord bekend is,
+ * wordt in zijn geheel getagd; losse woorden alleen vanaf 3 letters (of met
+ * een accent) en niet als ze ook in `exclude` staan (woorden van de eigen
+ * taal, bijv. uit de vraag: "dan" is ook Servisch).
+ */
+export function tagKnownWords(text, vocab, exclude = new Set()) {
+  if (typeof text !== "string" || text === "" || !vocab || vocab.size === 0) return text;
+  const { segments } = parseCardText(repairCardText(text));
+  if (!segments) return text;
+  const langOf = (words) => {
+    for (const [lang, set] of vocab) if (words.every((w) => set.has(wordKey(w)))) return lang;
+    return null;
+  };
+  const accented = (w) => /[^\x00-\x7F]/.test(w);
+  // Tussen aanhalingstekens is één woord van 2 letters genoeg ("ste" voor
+  // "u"); los alleen wat zeker geen woord van de eigen taal is.
+  const quotedOk = (w) => wordKey(w).length >= 2 || accented(w);
+  const strong = (w) => !exclude.has(wordKey(w)) && (wordKey(w).length >= 3 || accented(w));
+  let changed = false;
+  let out = "";
+  for (const seg of segments) {
+    if (seg.lang) {
+      out += `{${seg.lang}:${escapeBraces(seg.text)}}`;
+      continue;
+    }
+    const plain = seg.text;
+    const spans = [];
+    // Tussen aanhalingstekens: het hele stuk.
+    for (const m of plain.matchAll(/(["“„”«»‘‚'])([^"“„”«»‘’'\n]{1,80})(["”“»«’'])/gu)) {
+      const inner = m[2];
+      const words = [...inner.matchAll(WORD)].map((w) => w[0]);
+      if (words.length === 0 || !/[\p{L}]/u.test(inner)) continue;
+      const lang = langOf(words);
+      if (!lang || (words.length === 1 && !quotedOk(words[0]))) continue;
+      const at = m.index + m[1].length;
+      spans.push({ at, end: at + inner.length, lang });
+    }
+    // Losse woorden buiten die stukken.
+    for (const m of plain.matchAll(WORD)) {
+      const at = m.index;
+      if (spans.some((s) => at < s.end && at + m[0].length > s.at)) continue;
+      if (exclude.has(wordKey(m[0]))) continue;
+      const lang = langOf([m[0]]);
+      // Korte woorden ("vi", "da") alleen naast een zeker woord.
+      if (lang) spans.push({ at, end: at + m[0].length, lang, weak: !strong(m[0]) });
+    }
+    spans.sort((a, b) => a.at - b.at);
+    // Buren in dezelfde taal met alleen spaties ertussen: één tag.
+    const merged = [];
+    for (const s of spans) {
+      const last = merged[merged.length - 1];
+      if (last && last.lang === s.lang && /^\s+$/.test(plain.slice(last.end, s.at))) {
+        last.end = s.end;
+        last.weak = last.weak && s.weak;
+      } else merged.push({ ...s });
+    }
+    let i = 0;
+    for (const s of merged.filter((x) => !x.weak)) {
+      out += escapeBraces(plain.slice(i, s.at)) + `{${s.lang}:${escapeBraces(plain.slice(s.at, s.end))}}`;
+      i = s.end;
+      changed = true;
+    }
+    out += escapeBraces(plain.slice(i));
+  }
+  return changed ? out : text;
+}

@@ -561,6 +561,25 @@ describe("vergeten taaltags in een ander schrift", () => {
   });
 });
 
+describe("vergeten taaltags in Latijns schrift", () => {
+  test("woorden uit modelantwoord en antwoord krijgen in de feedback alsnog hun tag", async () => {
+    setFakeHandler(({ task }) => {
+      if (task === "insight_generate") {
+        return { questions: [{ question: 'Vertaal naar het Servisch: "Ik moet vandaag daar zijn."',
+          model_answer: "Moram da budem tamo danas.", criteria: ["c"], deck_refs: ["d1"], answer_language: "sr" }] };
+      }
+      if (task === "insight_grade") {
+        return { score: 100, feedback: 'Goed: "moram" voor "moet", sutra vi ste ovde, en tamo voor "daar". Dan klopt het.' };
+      }
+      return undefined;
+    });
+    const res = await start(token, { deck_ids: [deckA.id], count: 1, language: "nl" });
+    const graded = await answer(token, res.body.questions[0].id, "Сутра ви сте овде");
+    assert.equal(graded.body.feedback,
+      'Goed: "{sr:moram}" voor "moet", {sr:sutra vi ste ovde}, en {sr:tamo} voor "daar". Dan klopt het.');
+  });
+});
+
 describe("POST /insight/questions/:id/answer (gesproken)", () => {
   test("lezingen in andere talen gaan mee naar het beoordelen; onzin 400", async () => {
     setFakeHandler(({ task, data }) => {

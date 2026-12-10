@@ -28,7 +28,7 @@ import { ENTITLEMENTS } from "../config/products.js";
 import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
 import { canReadDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
-import { repairCardText, tagUntaggedScripts } from "../utils/cardText.js";
+import { knownWords, repairCardText, tagKnownWords, tagUntaggedScripts, untaggedWords } from "../utils/cardText.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import {
   TASKS, buildInput, insightClosing, insightSchema, CONNECTIONS_HEADING,
@@ -755,13 +755,25 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
       `SELECT rubric ->> 'answer_language' AS l FROM insight_questions WHERE session_id = $1`,
       [question.session_id]
     )).rows.map((r) => r.l);
+    // Latijns Servisch zie je niet aan het schrift: de woorden van deze
+    // vraag in een andere taal dan de feedback (modelantwoord, getagde
+    // stukken, het antwoord) krijgen in de feedback alsnog hun tag.
+    const answerLang = question.rubric?.answer_language ?? lang;
+    const vocab = knownWords([
+      { lang, text: question.question },
+      { lang: answerLang, text: question.rubric?.model_answer ?? "" },
+      { lang: answerLang, text: answer },
+      ...(spoken ?? []).map((h) => ({ lang: h.language, text: h.text })),
+    ], lang);
+    // Woorden van de vraag zelf in de feedbacktaal tellen niet ("dan").
+    const ownWords = untaggedWords(question.question);
     const feedback = typeof json.feedback === "string"
-      ? tagUntaggedScripts(json.feedback.slice(0, 4000), [
+      ? tagKnownWords(tagUntaggedScripts(json.feedback.slice(0, 4000), [
         question.rubric?.answer_language,
         ...(spoken ?? []).map((h) => h.language),
         ...sessionLangs,
         ...(question.session_deck_languages ?? []),
-      ])
+      ]), vocab, ownWords)
       : "";
 
     // answered_at IS NULL in de WHERE: twee gelijktijdige inzendingen leveren
