@@ -48,9 +48,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // Gelijktijdig actieve jobs (queued + running) per gebruiker.
 const MAX_ACTIVE_JOBS_PER_USER = 2;
 
-const KINDS = ["edit", "generate", "split", "merge", "dependencies", "knowledge", "blocks"];
+const KINDS = ["edit", "languages", "generate", "split", "merge", "dependencies", "knowledge", "blocks"];
 // Soorten die op een selectie kaarten werken.
-const NEEDS_CARDS = new Set(["edit", "split", "merge", "dependencies", "blocks"]);
+const NEEDS_CARDS = new Set(["edit", "languages", "split", "merge", "dependencies", "blocks"]);
 // Soorten die niet zonder opdracht kunnen.
 const NEEDS_PROMPT = new Set(["edit", "generate"]);
 

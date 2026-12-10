@@ -68,7 +68,11 @@ describe("inputbegrenzing decks", () => {
     assert.equal(kept.body.language, "nl");
     const changed = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language: "en" });
     assert.equal(changed.body.language, "en");
-    for (const language of ["es-ES", "sr", 3, null, ""]) {
+    // Elke taal uit de lijst, niet alleen die van de app.
+    const serbian = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language: "sr" });
+    assert.equal(serbian.status, 200);
+    assert.equal(serbian.body.language, "sr");
+    for (const language of ["es-ES", "SR", "xx", 3, null, ""]) {
       const bad = await auth(request(app).put(`/v2/decks/${id}`), token).send({ language });
       assert.equal(bad.status, 400, String(language));
     }

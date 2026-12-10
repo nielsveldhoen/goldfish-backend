@@ -20,7 +20,7 @@ import { canReadDeckSql, canEditDeckSql, isDeckOwnerSql } from "../utils/deckAcc
 import { broadcastDeck } from "../ws.js";
 import { invalidString } from "../utils/validate.js";
 import { AI_LIMITS } from "../config/ai.js";
-import { LANGUAGE_CODES } from "../ai/language.js";
+import { isDeckLanguage } from "../ai/language.js";
 
 const router = express.Router();
 
@@ -91,8 +91,8 @@ router.put("/decks/:id/knowledge", authMiddleware, async (req, res) => {
   }
   // Voor oudere clients: de taal hoort nu bij de deckinstellingen
   // (PUT /decks/:id), maar kan hier nog gezet worden. null = taal van de app.
-  if (language !== undefined && language !== null && !LANGUAGE_CODES.includes(language)) {
-    return res.status(400).json({ error: `language must be one of: ${LANGUAGE_CODES.join(", ")} or null` });
+  if (language !== undefined && language !== null && !isDeckLanguage(language)) {
+    return res.status(400).json({ error: "language must be a language code from the list or null" });
   }
   if (content !== undefined) {
     const invalid = invalidString(content, "content", AI_LIMITS.KNOWLEDGE_MAX, { required: true });

@@ -14,7 +14,9 @@ import { assertWithinCap } from "../utils/aiUsage.js";
 import { AI_LIMITS, PURPOSES } from "../config/ai.js";
 import { LIMITS } from "../utils/validate.js";
 import { TASKS, buildInput } from "./prompts.js";
-import { aiLanguage, languageRule } from "./language.js";
+import { aiLanguage, languageRule, normalizeDeckLanguage, isDeckLanguage, DECK_LANGUAGES } from "./language.js";
+import { repairCardText, plainCardText } from "../utils/cardText.js";
+import { cleanSpeech, MAX_ANSWER_LANGUAGES } from "../utils/speech.js";
 import { randomUUID } from "node:crypto";
 import { MAX_BLOCKS_PER_DECK, MAX_BLOCK_NAME, hasCycle } from "../utils/deckBlocks.js";
 import { getJobImages, dropJobImages } from "./jobImages.js";
@@ -164,11 +166,11 @@ async function runJob(jobId) {
 
 // ── Context ──────────────────────────────────────────────────────────────────
 
-const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.block_id, c.updated_at::text AS version`;
+const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.speech, c.block_id, c.updated_at::text AS version`;
 
 async function loadContext(job) {
   const deck = await pool.query(
-    `SELECT d.id, d.title, k.content AS knowledge, d.language
+    `SELECT d.id, d.title, k.content AS knowledge, d.language, d.speech
      FROM decks d LEFT JOIN deck_knowledge k ON k.deck_id = d.id
      WHERE d.id = $1 AND d.deleted_at IS NULL`,
     [job.deck_id]
@@ -210,8 +212,12 @@ function withRefs(cards, prefix = "k") {
 }
 
 function deckData(ctx) {
+  const lang = normalizeDeckLanguage(ctx.deck.language);
   return {
     deck_title: ctx.deck.title,
+    // De taal waarin je leert: daarin wordt de vraag voorgelezen (taaltags,
+    // zie LANG_TAG_RULES in prompts.js).
+    ...(lang ? { deck_language: `${lang} (${DECK_LANGUAGES[lang]})` } : {}),
     ...(ctx.deck.knowledge ? { knowledge: ctx.deck.knowledge } : {}),
   };
 }
@@ -245,7 +251,21 @@ const note = (v) => (typeof v === "string" ? v.slice(0, 1000) : "");
 
 let positionCounter = 0;
 
+// Kaarttekst van de AI geldig maken (taaltags; losse accolades ge-escaped),
+// zodat een voorstel altijd toe te passen is. Zie utils/cardText.js.
+function repairTexts(payload) {
+  const fix = (c) => ({
+    ...c,
+    ...(typeof c.question === "string" ? { question: repairCardText(c.question) } : {}),
+    ...(typeof c.answer === "string" ? { answer: repairCardText(c.answer) } : {}),
+  });
+  const out = fix(payload);
+  if (Array.isArray(payload.cards)) out.cards = payload.cards.map(fix);
+  return out;
+}
+
 async function addProposal(job, kind, sources, payload) {
+  payload = repairTexts(payload);
   await pool.query(
     `INSERT INTO ai_proposals
        (job_id, deck_id, kind, source_card_ids, source_versions, payload, position)
@@ -320,6 +340,84 @@ async function runEdit(job, ctx) {
           before: [snapshot(card)],
         });
       }
+    }
+    done += part.length;
+    await progress(job, done, part.length - seen.size);
+  }
+}
+
+// Snelkeuze "Talen voor spraak": per kaart taaltags in de vraag, een eigen
+// vraagtaal als die afwijkt van het deck, en de antwoordtaal (talen). Eén
+// "update"-voorstel per kaart met de nieuwe tekst plus `speech`; de tekst
+// mag alleen in zijn tags verschillen (anders blijft de oude staan), dus
+// accepteren houdt de scores altijd (tags_only).
+async function runLanguages(job, ctx) {
+  // Deck zonder taal: de app-taal bij het starten (ai_jobs.language).
+  const deckLang = aiLanguage([ctx.deck.language], job.language);
+  const deckSpeech = cleanSpeech(ctx.deck.speech) ?? {};
+  const deckAnswers = deckSpeech.answer_languages ?? [deckLang];
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const norm = (t) => plainCardText(t).replace(/\s+/g, " ").trim();
+
+  await setTotal(job, ctx.cards.length);
+  let done = 0;
+  for (const part of chunks(ctx.cards, AI_LIMITS.CHUNK_CARDS)) {
+    const byRef = new Map();
+    const cards = part.map((c, i) => {
+      const ref = `k${i + 1}`;
+      byRef.set(ref, c);
+      const own = cleanSpeech(c.speech) ?? {};
+      return {
+        ref, question: c.question, answer: c.answer,
+        question_language: own.question_language ?? null,
+        answer_languages: own.answer_languages ?? null,
+      };
+    });
+    const out = await ask(job, PURPOSES.EDIT, "languages", {
+      ...deckData(ctx),
+      deck_language: `${deckLang} (${DECK_LANGUAGES[deckLang] ?? deckLang})`,
+      deck_answer_languages: deckAnswers,
+      allowed_languages: Object.keys(DECK_LANGUAGES),
+      cards,
+    });
+
+    const seen = new Set();
+    for (const change of Array.isArray(out.changes) ? out.changes : []) {
+      const card = byRef.get(change?.ref);
+      if (!card || seen.has(card.id)) continue;
+
+      // Alleen tags erbij of eraf: dezelfde tekst zonder tags, anders niet.
+      let question = card.question;
+      if (validText(change.question, LIMITS.QUESTION_MAX)) {
+        const fixed = repairCardText(change.question.trim());
+        if (norm(fixed) === norm(card.question)) question = fixed;
+      }
+
+      const own = cleanSpeech(card.speech) ?? {};
+      const next = { ...own };
+      const q = normalizeDeckLanguage(change.question_language);
+      if (q && isDeckLanguage(q)) {
+        if (q === deckLang) delete next.question_language;
+        else next.question_language = q;
+      }
+      const answers = [...new Set((Array.isArray(change.answer_languages) ? change.answer_languages : [])
+        .map(normalizeDeckLanguage).filter((l) => l && isDeckLanguage(l)))].slice(0, MAX_ANSWER_LANGUAGES);
+      if (answers.length > 0) {
+        if (same(answers, deckAnswers)) delete next.answer_languages;
+        else next.answer_languages = answers;
+      }
+      const speech = cleanSpeech(next);
+      if (question === card.question && same(speech, cleanSpeech(card.speech))) continue;
+
+      seen.add(card.id);
+      await addProposal(job, "update", [card], {
+        question,
+        answer: card.answer,
+        speech,
+        tags_only: true,
+        note: note(change.note),
+        before: [{ ...snapshot(card), speech: cleanSpeech(card.speech) }],
+      });
     }
     done += part.length;
     await progress(job, done, part.length - seen.size);
@@ -683,6 +781,7 @@ async function runKnowledge(job, ctx) {
 
 const RUNNERS = {
   edit: runEdit,
+  languages: runLanguages,
   generate: runGenerate,
   split: runSplit,
   merge: runMerge,

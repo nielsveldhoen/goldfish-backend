@@ -8,10 +8,10 @@
 // Kiest uit scripts/data/speech_test_words.js de eerste drie woorden waarvan
 // nog geen enkele vorm in de kaarten van de gebruiker staat (eigen en gedeelde
 // decks). Per vorm (7 naamvallen × enkel/meervoud) twee kaarten:
-//   1. Nederlands → Servisch        (antwoordtaal van het deck: sr-RS)
-//   2. Servisch → Nederlands        (kaart: antwoordtaal nl-NL)
-// Het deck: taal nl, spraak { vraagtalen nl-NL + sr-RS, antwoord sr-RS }.
-// De AI herkent of een vraag Servisch of Nederlands is (mark-languages).
+//   1. Nederlands → Servisch        (antwoordtaal van het deck: sr)
+//   2. Servisch → Nederlands        (vraag als {sr:…}, kaart: antwoordtaal nl)
+// Het deck: taal nl (daarin wordt de vraag voorgelezen), spraak { antwoord sr }.
+// Servische tekst in een vraag staat in een taaltag ({sr:kuća}).
 //
 // Dezelfde DATABASE_URL als de backend (src/.env). De app ziet het deck bij
 // de volgende sync.
@@ -20,8 +20,8 @@ import { pool } from "../src/db.js";
 import { WORDS, formsOf } from "./data/speech_test_words.js";
 
 const TITLE = "Spraaktest: Servische naamvallen";
-const DECK_SPEECH = { question_languages: ["nl-NL", "sr-RS"], answer_language: "sr-RS" };
-const NL_ANSWER = { answer_language: "nl-NL" };
+const DECK_SPEECH = { answer_languages: ["sr"] };
+const NL_ANSWER = { answer_languages: ["nl"] };
 
 const args = process.argv.slice(2);
 const username = args.find((a) => !a.startsWith("--"));
@@ -83,7 +83,7 @@ try { main: {
     for (const f of w.forms) {
       const label = `${f.case} ${f.plural ? "meervoud" : "enkelvoud"}`;
       cards.push({ q: f.nl, a: f.sr, speech: null, label });
-      cards.push({ q: f.sr, a: f.nl, speech: NL_ANSWER, label });
+      cards.push({ q: `{sr:${f.sr}}`, a: f.nl, speech: NL_ANSWER, label });
     }
   }
   console.log(`${cards.length} kaarten`);

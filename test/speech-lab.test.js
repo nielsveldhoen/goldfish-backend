@@ -153,3 +153,66 @@ describe("POST /speech-lab/log", () => {
     assert.equal((await post(devToken, "/log", { section: "x", run: "r", lines: [] })).status, 400);
   });
 });
+
+describe("POST /speech-lab/clip", () => {
+  // 0,1 s stilte, 16 kHz mono 16-bit.
+  const wav = () => {
+    const pcm = 3200;
+    const b = Buffer.alloc(44 + pcm);
+    b.write("RIFF", 0); b.writeUInt32LE(36 + pcm, 4); b.write("WAVE", 8);
+    b.write("fmt ", 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+    b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+    b.write("data", 36); b.writeUInt32LE(pcm, 40);
+    return b;
+  };
+  const clip = (t, body, meta) => request(app)
+    .post(`/v2/speech-lab/clip?meta=${encodeURIComponent(JSON.stringify(meta))}`)
+    .set("Authorization", `Bearer ${t}`).set("Content-Type", "audio/wav").send(body);
+
+  test("bewaart de opname en een regel met wat er herkend is", async () => {
+    const meta = { lang: "sr-RS", when: "einde", google: { status: "NoMatch" }, used: "Azure" };
+    const res = await clip(devToken, wav(), meta);
+    assert.equal(res.status, 200);
+    const dir = path.join(logDir, "clips", new Date().toISOString().slice(0, 10));
+    const [day, id] = res.body.id.split("/");
+    assert.equal(day, new Date().toISOString().slice(0, 10));
+    const saved = await readFile(path.join(dir, `${id}.wav`));
+    assert.equal(saved.length, 44 + 3200);
+    const last = JSON.parse((await readFile(path.join(dir, "clips.jsonl"), "utf8")).trim().split("\n").at(-1));
+    assert.equal(last.id, id);
+    assert.equal(last.ms, 100);
+    assert.equal(last.used, "Azure");
+    assert.equal(last.google.status, "NoMatch");
+  });
+
+  test("de app kiest de naam; terughalen geeft dezelfde WAV", async () => {
+    const res = await request(app)
+      .post(`/v2/speech-lab/clip?meta=%7B%7D&id=${encodeURIComponent("2026-12-09/134527985-fe9a88")}`)
+      .set("Authorization", `Bearer ${devToken}`).set("Content-Type", "audio/wav").send(wav());
+    assert.equal(res.status, 200);
+    assert.equal(res.body.id, "2026-12-09/134527985-fe9a88");
+    const back = await request(app).get("/v2/speech-lab/clip/2026-12-09/134527985-fe9a88")
+      .set("Authorization", `Bearer ${devToken}`).buffer(true).parse((r, cb) => {
+        const chunks = []; r.on("data", (c) => chunks.push(c)); r.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+    assert.equal(back.status, 200);
+    assert.equal(back.body.length, 44 + 3200);
+    const other = await request(app).get("/v2/speech-lab/clip/2026-12-09/134527985-fe9a88")
+      .set("Authorization", `Bearer ${otherToken}`);
+    assert.equal(other.status, 404);
+    const missing = await request(app).get("/v2/speech-lab/clip/2026-12-09/000000000-000000")
+      .set("Authorization", `Bearer ${devToken}`);
+    assert.equal(missing.status, 404);
+    const bad = await request(app).post("/v2/speech-lab/clip?meta=%7B%7D&id=..%2F..%2Fx")
+      .set("Authorization", `Bearer ${devToken}`).set("Content-Type", "audio/wav").send(wav());
+    assert.equal(bad.status, 400);
+  });
+
+  test("andere gebruiker 404, geen WAV 415, kapotte meta 400", async () => {
+    assert.equal((await clip(otherToken, wav(), {})).status, 404);
+    assert.equal((await clip(devToken, Buffer.from("geen wav hoor"), {})).status, 415);
+    const bad = await request(app).post("/v2/speech-lab/clip?meta=%7Bkapot")
+      .set("Authorization", `Bearer ${devToken}`).set("Content-Type", "audio/wav").send(wav());
+    assert.equal(bad.status, 400);
+  });
+});

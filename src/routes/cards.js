@@ -13,6 +13,7 @@ import {
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
+import { invalidCardText } from "../utils/cardText.js";
 import { blockIdsOf, parentMap, blocksOf, pruneDeck } from "../utils/deckBlocks.js";
 import { touchCards } from "../utils/cardDeps.js";
 
@@ -25,6 +26,9 @@ function invalidCardFields({ question, answer }, { required }) {
   return firstError(
     invalidString(question, "question", LIMITS.QUESTION_MAX, { required }),
     invalidString(answer, "answer", LIMITS.ANSWER_MAX, { required }),
+    // Taaltags ({sr:bile}); gewone accolades alleen als \{ en \}.
+    invalidCardText(question, "question"),
+    invalidCardText(answer, "answer"),
   );
 }
 

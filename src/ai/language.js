@@ -19,10 +19,46 @@ export const LANGUAGES = Object.freeze({
 
 export const LANGUAGE_CODES = Object.freeze(Object.keys(LANGUAGES));
 
+// De taal waarin je leert (decks.language, migratie 048) mag elke taal uit
+// deze lijst zijn, niet alleen een taal van de app: ISO 639-1-code (of 639-2
+// waar er geen is) → Engelse naam, voor de taalregel. Dezelfde lijst staat in
+// de app (models/languages.dart); houd ze gelijk.
+export const DECK_LANGUAGES = Object.freeze({
+  af: "Afrikaans", ar: "Arabic", be: "Belarusian", bg: "Bulgarian", bn: "Bengali",
+  bs: "Bosnian", ca: "Catalan", cs: "Czech", cy: "Welsh", da: "Danish",
+  de: "German", el: "Greek", en: "English", eo: "Esperanto", es: "Spanish",
+  et: "Estonian", eu: "Basque", fa: "Persian", fi: "Finnish", fil: "Filipino",
+  fr: "French", fy: "Frisian", ga: "Irish", gl: "Galician", gu: "Gujarati",
+  he: "Hebrew", hi: "Hindi", hr: "Croatian", hu: "Hungarian", hy: "Armenian",
+  id: "Indonesian", is: "Icelandic", it: "Italian", ja: "Japanese", ka: "Georgian",
+  kk: "Kazakh", km: "Khmer", kn: "Kannada", ko: "Korean", ku: "Kurdish",
+  la: "Latin", lb: "Luxembourgish", lt: "Lithuanian", lv: "Latvian", mk: "Macedonian",
+  ml: "Malayalam", mn: "Mongolian", mr: "Marathi", ms: "Malay", mt: "Maltese",
+  nb: "Norwegian", ne: "Nepali", nl: "Dutch", pa: "Punjabi", pl: "Polish",
+  pt: "Portuguese", ro: "Romanian", ru: "Russian", sk: "Slovak", sl: "Slovenian",
+  so: "Somali", sq: "Albanian", sr: "Serbian", sv: "Swedish", sw: "Swahili",
+  ta: "Tamil", te: "Telugu", th: "Thai", tr: "Turkish", uk: "Ukrainian",
+  ur: "Urdu", uz: "Uzbek", vi: "Vietnamese", zh: "Chinese", zu: "Zulu",
+});
+
+export const DECK_LANGUAGE_CODES = Object.freeze(Object.keys(DECK_LANGUAGES));
+
+export function isDeckLanguage(code) {
+  return typeof code === "string" && Object.hasOwn(DECK_LANGUAGES, code);
+}
+
+// De taal van de app (van de client): alleen de talen met eigen regels.
 export function normalizeLanguage(code) {
   if (typeof code !== "string") return null;
   const c = code.trim().toLowerCase().slice(0, 2);
   return LANGUAGES[c] ? c : null;
+}
+
+// Een decktaal: elke taal uit DECK_LANGUAGES ("sr", "sr-RS" → "sr").
+export function normalizeDeckLanguage(code) {
+  if (typeof code !== "string") return null;
+  const c = code.trim().toLowerCase().split(/[-_]/)[0];
+  return isDeckLanguage(c) ? c : null;
 }
 
 // De taal voor een AI-opdracht over deze decks. deckLanguages: per deck
@@ -31,7 +67,7 @@ export function normalizeLanguage(code) {
 // client die geen app-taal meestuurt, Nederlands.
 export function aiLanguage(deckLanguages, appLanguage) {
   const app = normalizeLanguage(appLanguage) ?? "nl";
-  if (deckLanguages.length === 1) return normalizeLanguage(deckLanguages[0]) ?? app;
+  if (deckLanguages.length === 1) return normalizeDeckLanguage(deckLanguages[0]) ?? app;
   return app;
 }
 
@@ -87,7 +123,19 @@ const RULES = {
   },
 };
 
+// Voor een taal zonder eigen vertaling: dezelfde regel in het Engels, met de
+// naam van de taal erin.
+const GENERIC_RULES = {
+  insight: (n, c) => `Write every question, model answer and criterion in ${n}. Only words or sentences from the study material itself may be in another language, with the ${n} translation next to them. Set every "language" field to "${c}".`,
+  quiz: (n, c) => `Write every question, answer, distractor and explanation in ${n}. Only words or sentences from the study material itself may be in another language. Set every "language" field to "${c}".`,
+  feedback: (n) => `Write the feedback in ${n}, addressed to the learner.`,
+  chat: (n) => `Write your reply in ${n}, addressed to the learner.`,
+  combination: (n) => `Write the text under the headings in ${n}. Words and sentences from the study material itself stay in their own language.`,
+  checkNotes: (n) => `Write the check points in ${n}.`,
+  cards: (n) => `Follow the language of the existing cards. If there are none, write the cards in ${n} unless the instruction asks for another language (for example when learning a language).`,
+};
+
 export function languageRule(kind, code) {
-  const c = normalizeLanguage(code) ?? "nl";
-  return RULES[kind][c];
+  const c = normalizeDeckLanguage(code) ?? "nl";
+  return RULES[kind][c] ?? GENERIC_RULES[kind](DECK_LANGUAGES[c], c);
 }

@@ -33,7 +33,7 @@ import {
   quizClosing, quizSchema, QUIZ_KINDS,
 } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
-import { aiLanguage, languageRule, normalizeLanguage } from "../ai/language.js";
+import { aiLanguage, languageRule, normalizeDeckLanguage } from "../ai/language.js";
 import { requireAi, sendAiError } from "./ai.js";
 
 const router = express.Router();
@@ -95,7 +95,7 @@ export function sessionLanguage(decks, appLanguage) {
 // migratie 034 hebben er geen; dan dezelfde regel als bij het starten, over
 // de decks van die sessie.
 function questionLanguage(question, appLanguage) {
-  return normalizeLanguage(question.session_language)
+  return normalizeDeckLanguage(question.session_language)
     ?? aiLanguage(question.session_deck_languages ?? [], appLanguage);
 }
 

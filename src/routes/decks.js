@@ -2,7 +2,7 @@ import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
-import { LANGUAGE_CODES } from "../ai/language.js";
+import { isDeckLanguage } from "../ai/language.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
 import { LIMITS, invalidString, invalidBoolean, invalidTags, firstError } from "../utils/validate.js";
 import {
@@ -47,13 +47,14 @@ function invalidDeckFields({ title, description, tags, is_public, inactive, core
   );
 }
 
-// De taal waarin het deck geleerd wordt (migraties 036 en 038): verplicht
+// De taal waarin het deck geleerd wordt (migraties 036 en 048): verplicht
 // bij een nieuw deck; bij bijwerken mag hij wegblijven, maar nooit leeg.
+// Elke taal uit DECK_LANGUAGES, niet alleen die van de app.
 function invalidDeckLanguage(language, { required }) {
   if (language === undefined && !required) return null;
-  return LANGUAGE_CODES.includes(language)
+  return isDeckLanguage(language)
     ? null
-    : `language must be one of: ${LANGUAGE_CODES.join(", ")}`;
+    : "language must be a language code from the list (like \"nl\" or \"sr\")";
 }
 
 // Maximale batchgrootte voor /bulk-delete.

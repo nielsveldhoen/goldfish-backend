@@ -2,8 +2,13 @@
 // de achterkant van de kaart. Het oordeel is een voorstel; de gebruiker kiest
 // zelf goed of fout.
 //
-//   POST /ai/check-answer { question, expected, answer, answer_check?, deck_id?, language?, model? }
-//     → { verdict: "correct" | "wrong", feedback, matched, model, language, cost }
+//   POST /ai/check-answer { question, expected, answer, answer_check?, deck_id?, language?, model?,
+//                           spoken?, alternatives? }
+// spoken: het antwoord is uitgesproken (live mode); uitspraak telt mee, maar mild
+// (zou een moedertaalspreker het zonder moeite verstaan?). alternatives: andere lezingen van de herkenner
+// (max. 5); klopt er een letterlijk, dan is het goed zonder AI.
+//     → { verdict: "correct" | "wrong", distance: "close" | "far", feedback, matched, model, language, cost }
+// distance: hoe ver een fout antwoord ernaast zit (een beetje of totaal anders).
 //
 // cost: { reference_model, reference_usd, input_tokens, output_tokens, calls }
 // — wat deze controle via de Claude-API met Haiku gekost zou hebben (zonder
@@ -16,12 +21,18 @@
 //
 //   POST /ai/check-answer/chat { question, expected, answer, verdict, feedback?,
 //                               answer_check?, messages, deck_id, language?, model? }
-//     → { reply, model, language, cost }
+//     → { reply, proposal, can_edit, model, language, cost }
 //
 // Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?"). Het
 // gesprek wordt niet bewaard: de client stuurt het tot nu toe mee (oud →
 // nieuw, het laatste bericht is van de leerling). Zelfde entitlement, dagcap
 // en leesrecht op het deck als de controle zelf.
+//
+// proposal (todo #128): null, of { question, answer, reason } — een door de
+// AI voorgestelde verbetering van de kaart (question/answer null = dat deel
+// blijft). Alleen een voorstel: er wordt niets opgeslagen. De app toont het
+// en bewaart het pas als de gebruiker het accepteert, via de gewone
+// kaartbewerking. Alleen wie het deck mag bewerken (can_edit) krijgt er een.
 //
 //   POST /ai/suggest-check { question, answer, deck_id?, language?, model? }
 //     → { notes, accepted }
@@ -41,16 +52,18 @@ import { requireEntitlement } from "../middleware/entitlements.js";
 import { aiLimiter } from "../middleware/limiters.js";
 import { ENTITLEMENTS } from "../config/products.js";
 import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
-import { canReadDeckSql } from "../utils/deckAccess.js";
+import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
 import { TASKS, buildInput, answerCheckSchema } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
 import { aiLanguage, languageRule } from "../ai/language.js";
+import { plainCardText as plain } from "../utils/cardText.js";
 import {
   ANSWER_CHECK_LIMITS, cleanAnswerCheck, invalidAnswerCheck, matchesAccepted,
 } from "../utils/answerCheck.js";
 import { requireAi, sendAiError } from "./ai.js";
+import { parseCardProposal } from "../ai/cardProposal.js";
 import { apiCostUsd } from "../config/aiPricing.js";
 
 // Het model waartegen de kosten per antwoord getoond worden: "wat had dit
@@ -78,12 +91,19 @@ const VERDICTS = ["correct", "wrong"];
 // er geen, die van de app (appLanguage). null als het deck niet bestaat of
 // niet leesbaar is.
 async function languageFor({ deckId, userId, appLanguage }) {
+  return (await deckFor({ deckId, userId, appLanguage }))?.lang ?? null;
+}
+
+// Taal (zie languageFor) en of de gebruiker de kaarten van het deck mag
+// bewerken. null als het deck niet bestaat of niet leesbaar is.
+async function deckFor({ deckId, userId, appLanguage }) {
   const { rows } = await pool.query(
-    `SELECT d.language FROM decks d
+    `SELECT d.language, ${canEditDeckSql("d", "$2")} AS can_edit FROM decks d
      WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
     [deckId, userId]
   );
-  return rows[0] ? aiLanguage([rows[0].language], appLanguage) : null;
+  if (!rows[0]) return null;
+  return { lang: aiLanguage([rows[0].language], appLanguage), canEdit: rows[0].can_edit === true };
 }
 
 function invalidCommon({ deck_id, model }) {
@@ -101,12 +121,21 @@ router.post(
   requireEntitlement(ENTITLEMENTS.AI_ANSWER_CHECK),
   aiLimiter,
   async (req, res) => {
-    const { question, expected, answer, answer_check, deck_id, model, language } = req.body ?? {};
+    const {
+      question, expected, answer, answer_check, deck_id, model, language, spoken = false, alternatives = [],
+    } = req.body ?? {};
     const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
     for (const [value, name] of [[question, "question"], [expected, "expected"], [answer, "answer"]]) {
       const invalid = invalidString(value, name, max, { required: true });
       if (invalid) return res.status(400).json({ error: invalid });
     }
+    // Gesproken (live mode): andere lezingen van de herkenner, max. 5.
+    if (typeof spoken !== "boolean") return res.status(400).json({ error: "spoken must be a boolean" });
+    if (!Array.isArray(alternatives) || alternatives.length > 5
+        || alternatives.some((a) => invalidString(a, "alternative", max, { required: true }))) {
+      return res.status(400).json({ error: "alternatives must be up to 5 strings" });
+    }
+    const readings = spoken ? alternatives.filter((a) => a.trim() && a !== answer) : [];
     const invalid = invalidAnswerCheck(answer_check) ?? invalidCommon(req.body ?? {});
     if (invalid) {
       return res.status(400).json(invalid === "Unknown model"
@@ -118,10 +147,10 @@ router.post(
       // Leeg antwoord: fout, zonder AI. Goed volgens de kaart zelf (na
       // normaliseren): goed, zonder AI.
       if (answer.trim() === "") {
-        return res.json({ verdict: "wrong", feedback: "", matched: false, model: null, language: null, cost: null });
+        return res.json({ verdict: "wrong", distance: "far", feedback: "", matched: false, model: null, language: null, cost: null });
       }
-      if (matchesAccepted(answer, expected, rules)) {
-        return res.json({ verdict: "correct", feedback: "", matched: true, model: null, language: null, cost: null });
+      if ([answer, ...readings].some((a) => matchesAccepted(a, plain(expected), rules))) {
+        return res.json({ verdict: "correct", distance: "close", feedback: "", matched: true, model: null, language: null, cost: null });
       }
 
       const lang = await languageFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
@@ -130,8 +159,11 @@ router.post(
       const result = await complete({
         purpose: PURPOSES.ANSWER_CHECK,
         system: TASKS.answer_check.system,
+        // Zonder taaltags ({sr:bile}): de AI ziet wat de leerling ziet.
         input: buildInput("answer_check", {
-          question, expected, answer,
+          question: plain(question), expected: plain(expected), answer,
+          ...(spoken ? { spoken: true } : {}),
+          ...(readings.length ? { alternatives: readings } : {}),
           ...(rules?.notes ? { check_points: rules.notes } : {}),
         }, "", languageRule("feedback", lang)),
         schema: answerCheckSchema(lang),
@@ -145,7 +177,10 @@ router.post(
       }
       const feedback = typeof result.json.feedback === "string"
         ? result.json.feedback.slice(0, 1000) : "";
-      res.json({ verdict, feedback, matched: false, model: result.model, language: lang, cost: costOf(result) });
+      // Zonder (geldige) afstand: een fout antwoord telt als ver ernaast.
+      const distance = verdict === "correct" ? "close"
+        : (result.json.distance === "close" ? "close" : "far");
+      res.json({ verdict, distance, feedback, matched: false, model: result.model, language: lang, cost: costOf(result) });
     } catch (err) {
       sendAiError(res, err);
     }
@@ -204,17 +239,26 @@ router.post(
     const rules = cleanAnswerCheck(answer_check);
 
     try {
-      const lang = await languageFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
-      if (!lang) return res.status(404).json({ error: "Deck not found" });
+      const deck = await deckFor({ deckId: deck_id, userId: req.user.id, appLanguage: language });
+      if (!deck) return res.status(404).json({ error: "Deck not found" });
+      const { lang, canEdit } = deck;
       await assertWithinCap(req.user.id, PURPOSES.ANSWER_CHAT);
+      // Met taaltags ({sr:bile}) alleen als die er zijn: de AI moet ze in een
+      // voorstel kunnen overnemen.
+      const tagged = {
+        ...(canEdit && plain(question) !== question ? { question_tagged: question } : {}),
+        ...(canEdit && plain(expected) !== expected ? { expected_tagged: expected } : {}),
+      };
       const result = await complete({
         purpose: PURPOSES.ANSWER_CHAT,
         system: TASKS.answer_chat.system,
         input: buildInput("answer_chat", {
-          question, expected, answer, verdict,
+          question: plain(question), expected: plain(expected), answer, verdict,
           feedback: feedback ?? "",
           ...(rules?.notes ? { check_points: rules.notes } : {}),
           messages: messages.map((m) => ({ role: m.role, text: m.text })),
+          can_edit: canEdit,
+          ...tagged,
         }, "", languageRule("chat", lang)),
         schema: TASKS.answer_chat.schema,
         userId: req.user.id,
@@ -224,7 +268,8 @@ router.post(
       const reply = typeof result.json?.reply === "string"
         ? result.json.reply.trim().slice(0, AI_LIMITS.ANSWER_CHAT_MESSAGE_MAX) : "";
       if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
-      res.json({ reply, model: result.model, language: lang, cost: costOf(result) });
+      const proposal = canEdit ? parseCardProposal(result.json?.proposal, { question, expected }) : null;
+      res.json({ reply, proposal, can_edit: canEdit, model: result.model, language: lang, cost: costOf(result) });
     } catch (err) {
       sendAiError(res, err);
     }

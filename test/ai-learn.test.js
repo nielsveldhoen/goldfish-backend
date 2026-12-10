@@ -97,6 +97,50 @@ describe("POST /ai/check-answer", () => {
     assert.equal((await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", answer_check: { x: 1 } })).status, 400);
   });
 
+  test("gesproken antwoord: spoken + alternatieven gaan mee; letterlijk alternatief = goed zonder AI", async () => {
+    const res = await check(token, {
+      deck_id: deck.id, question: "Ik kom uit de stad", expected: "Dolazim iz grada",
+      answer: "Dozvolim iz grada", spoken: true, alternatives: ["Dozvolim iz grada", "Dolazi iz grada"],
+    });
+    assert.equal(res.status, 200);
+    const call = fakeCalls.at(-1);
+    assert.equal(call.data.spoken, true);
+    // Het antwoord zelf staat niet nog eens bij de alternatieven.
+    assert.deepEqual(call.data.alternatives, ["Dolazi iz grada"]);
+
+    resetFake();
+    const hit = await check(token, {
+      deck_id: deck.id, question: "Ik kom uit de stad", expected: "Dolazim iz grada",
+      answer: "Dozvolim iz grada", spoken: true, alternatives: ["dolazim iz grada"],
+    });
+    assert.equal(hit.body.verdict, "correct");
+    assert.equal(hit.body.matched, true);
+    assert.equal(fakeCalls.length, 0);
+
+    // Niet gesproken: alternatieven tellen niet, en er gaat geen spoken mee.
+    const typed = await check(token, {
+      deck_id: deck.id, question: "q", expected: "huis", answer: "hui", alternatives: ["huis"],
+    });
+    assert.equal(typed.body.matched, false);
+    assert.equal(fakeCalls.at(-1).data.spoken, undefined);
+
+    for (const bad of [{ spoken: "ja" }, { spoken: true, alternatives: "x" }, { spoken: true, alternatives: Array(6).fill("x") }]) {
+      const r = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", ...bad });
+      assert.equal(r.status, 400);
+    }
+  });
+
+  test("afstand: een beetje fout of totaal anders", async () => {
+    setFakeHandler(() => ({ verdict: "wrong", distance: "close", feedback: "bijna" }));
+    const close = await check(token, { deck_id: deck.id, question: "q", expected: "Dolazim", answer: "Dolazi" });
+    assert.equal(close.body.distance, "close");
+    setFakeHandler(() => ({ verdict: "wrong", feedback: "x" }));
+    const missing = await check(token, { deck_id: deck.id, question: "q", expected: "Dolazim", answer: "kuća" });
+    assert.equal(missing.body.distance, "far");
+    const empty = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: " " });
+    assert.equal(empty.body.distance, "far");
+  });
+
   test("half goed bestaat niet: alleen correct of wrong", async () => {
     setFakeHandler(() => ({ verdict: "almost", feedback: "" }));
     const res = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b" });

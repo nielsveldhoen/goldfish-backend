@@ -1,4 +1,6 @@
 // Spraakinstellingen per deck en per kaart (migratie 044, src/utils/speech.js).
+// Sinds 2026-12-07: de vraag in de decktaal (taaltags voor andere talen), geen
+// lijst vraagtalen meer.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -36,57 +38,86 @@ describe("validatie", () => {
     assert.equal(invalidSpeech(undefined), null);
     assert.equal(invalidSpeech(null), null);
     assert.equal(invalidSpeech({}), null);
-    assert.equal(invalidSpeech({ question_languages: ["nl-NL", "sr-RS"], answer_language: "sr-Latn-RS", unsuitable: false }), null);
+    assert.equal(invalidSpeech({ answer_language: "sr-Latn-RS", unsuitable: false }), null);
+    // Oudere apps sturen nog vraagtalen mee: geaccepteerd, niet bewaard.
+    assert.equal(invalidSpeech({ question_languages: ["nl-NL", "sr-RS"], answer_language: "sr" }), null);
     assert.equal(invalidSpeech({ answer_language: "nl" }), null);
   });
 
   test("ongeldige vormen", () => {
     for (const v of [
-      "nl-NL", [], { question_languages: [] }, { question_languages: ["nl-NL", "nl-NL"] },
-      { question_languages: ["a", "b", "c", "d", "e", "f"].map((x) => `n${x}`) },
-      { question_languages: ["Nederlands"] }, { answer_language: ["nl-NL"] },
+      "nl-NL", [], { question_languages: "nl-NL" }, { question_languages: ["Nederlands"] },
+      { answer_language: ["nl-NL"] },
       { answer_language: "nl_NL" }, { unsuitable: "ja" }, { language: "nl-NL" },
     ]) {
       assert.ok(invalidSpeech(v), JSON.stringify(v));
     }
   });
 
-  test("cleanSpeech: leeg wordt null", () => {
+  test("cleanSpeech: leeg wordt null; vraagtalen (oud) vallen weg", () => {
     assert.equal(cleanSpeech({}), null);
     assert.equal(cleanSpeech(null), null);
     assert.deepEqual(cleanSpeech({ unsuitable: false }), { unsuitable: false });
+    assert.equal(cleanSpeech({ question_languages: ["nl-NL"] }), null);
+    assert.deepEqual(cleanSpeech({ question_languages: ["nl-NL"], answer_language: "sr" }), { answer_languages: ["sr"] });
+  });
+
+  test("antwoordtalen en vraagtaal", () => {
+    assert.equal(invalidSpeech({ answer_languages: ["sr", "nl"], question_language: "nl" }), null);
+    assert.ok(invalidSpeech({ answer_languages: "sr" }));
+    assert.ok(invalidSpeech({ answer_languages: ["sr", "nl", "de", "en", "fr"] }));
+    assert.ok(invalidSpeech({ question_language: "Servisch" }));
+    assert.deepEqual(cleanSpeech({ answer_languages: ["sr", "sr", "nl"], question_language: "sr" }),
+      { question_language: "sr", answer_languages: ["sr", "nl"] });
+    assert.equal(cleanSpeech({ answer_languages: [] }), null);
   });
 });
 
 describe("wat geldt voor een kaart", () => {
-  const deckSpeech = { question_languages: ["nl-NL", "sr-RS"], answer_language: "sr-RS" };
+  const deckSpeech = { answer_language: "sr" };
 
-  test("de kaart neemt over wat hij niet zelf zegt", () => {
-    const e = effectiveSpeech(deckSpeech, { answer_language: "nl-NL" });
-    assert.deepEqual(e.question_languages, ["nl-NL", "sr-RS"]);
-    assert.equal(e.answer_language, "nl-NL");
+  test("vraag in de decktaal; de kaart neemt over wat hij niet zelf zegt", () => {
+    const e = effectiveSpeech(deckSpeech, { answer_language: "nl" }, "nl");
+    assert.equal(e.question_language, "nl");
+    assert.equal(e.answer_language, "nl");
     assert.equal(e.suitable, true);
+    assert.equal(effectiveSpeech(deckSpeech, null, "nl").answer_language, "sr");
   });
 
   test("ongeschikt op het deck, de kaart zegt geschikt: de kaart wint", () => {
-    assert.equal(effectiveSpeech({ ...deckSpeech, unsuitable: true }, null).suitable, false);
-    assert.equal(effectiveSpeech({ ...deckSpeech, unsuitable: true }, { unsuitable: false }).suitable, true);
-    assert.equal(effectiveSpeech(deckSpeech, { unsuitable: true }).suitable, false);
+    assert.equal(effectiveSpeech({ ...deckSpeech, unsuitable: true }, null, "nl").suitable, false);
+    assert.equal(effectiveSpeech({ ...deckSpeech, unsuitable: true }, { unsuitable: false }, "nl").suitable, true);
+    assert.equal(effectiveSpeech(deckSpeech, { unsuitable: true }, "nl").suitable, false);
   });
 
-  test("zonder vraag- of antwoordtaal: ongeschikt", () => {
-    assert.equal(effectiveSpeech(null, null).suitable, false);
-    assert.equal(effectiveSpeech({ question_languages: ["nl-NL"] }, null).suitable, false);
-    assert.equal(effectiveSpeech({ answer_language: "nl-NL" }, null).suitable, false);
+  test("zonder antwoordtaal: de decktaal; zonder decktaal: ongeschikt", () => {
+    const e = effectiveSpeech(null, null, "nl");
+    assert.equal(e.suitable, true);
+    assert.deepEqual(e.answer_languages, ["nl"]);
+    assert.equal(effectiveSpeech({ answer_language: "nl" }, null, null).suitable, false);
+    assert.equal(effectiveSpeech({ answer_language: "nl" }, null).suitable, false);
+  });
+
+  test("vraagtaal op de kaart gaat voor de decktaal", () => {
+    const e = effectiveSpeech(deckSpeech, { question_language: "sr" }, "nl");
+    assert.equal(e.question_language, "sr");
+    assert.equal(e.suitable, true);
+  });
+
+  test("meer dan één antwoordtaal: ongeschikt voor live mode", () => {
+    const e = effectiveSpeech(deckSpeech, { answer_languages: ["sr", "nl"] }, "nl");
+    assert.deepEqual(e.answer_languages, ["sr", "nl"]);
+    assert.equal(e.answer_language, null);
+    assert.equal(e.suitable, false);
   });
 });
 
 describe("PUT /decks/:id speech", () => {
   test("opslaan, laten staan, wissen", async () => {
-    const speech = { question_languages: ["nl-NL", "sr-RS"], answer_language: "sr-RS" };
-    let res = await put(`/decks/${deck.id}`, ownerToken, { speech });
+    let res = await put(`/decks/${deck.id}`, ownerToken, { speech: { answer_language: "sr" } });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.speech, speech);
+    const speech = { answer_languages: ["sr"] };
+    assert.deepEqual(res.body.speech, speech, "oude vorm wordt answer_languages");
 
     res = await put(`/decks/${deck.id}`, ownerToken, { title: "Ander" });
     assert.equal(res.status, 200);
@@ -111,7 +142,7 @@ describe("PUT /decks/:id speech", () => {
     const res = await request(app).post("/v2/decks").set("Authorization", `Bearer ${ownerToken}`)
       .send({ title: "Spraakdeck", language: "nl", speech: { answer_language: "de-DE", unsuitable: true } });
     assert.equal(res.status, 201);
-    assert.deepEqual(res.body.speech, { answer_language: "de-DE", unsuitable: true });
+    assert.deepEqual(res.body.speech, { answer_languages: ["de-DE"], unsuitable: true });
   });
 });
 
@@ -119,10 +150,10 @@ describe("PUT /cards/:id speech", () => {
   test("opslaan (ook unsuitable: false), laten staan, wissen", async () => {
     let res = await put(`/cards/${card.id}`, ownerToken, { speech: { unsuitable: false, answer_language: "nl-NL" } });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.speech, { answer_language: "nl-NL", unsuitable: false });
+    assert.deepEqual(res.body.speech, { answer_languages: ["nl-NL"], unsuitable: false });
 
     res = await put(`/cards/${card.id}`, ownerToken, { question: "nieuw" });
-    assert.deepEqual(res.body.speech, { answer_language: "nl-NL", unsuitable: false });
+    assert.deepEqual(res.body.speech, { answer_languages: ["nl-NL"], unsuitable: false });
 
     res = await put(`/cards/${card.id}`, ownerToken, { speech: null });
     assert.equal(res.body.speech, null);
@@ -139,7 +170,7 @@ describe("PUT /cards/:id speech", () => {
     const res = await request(app).get(`/v2/sync/changes?since=${encodeURIComponent(new Date(Date.now() - 60_000).toISOString())}`).set("Authorization", `Bearer ${ownerToken}`);
     assert.equal(res.status, 200);
     const d = res.body.decks.find((x) => x.id === deck.id);
-    assert.deepEqual(d.speech, { answer_language: "sr-RS" });
+    assert.deepEqual(d.speech, { answer_languages: ["sr-RS"] });
     const c = res.body.cards.find((x) => x.id === card.id);
     assert.deepEqual(c.speech, { unsuitable: true });
   });
@@ -157,7 +188,7 @@ describe("review-kaartrijen dragen speech en answer_check", () => {
     const res = await request(app).get(`/v2/review/deck/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
     assert.equal(res.status, 200);
     const c = res.body.find((x) => x.id === card.id);
-    assert.deepEqual(c.speech, { answer_language: "nl-NL" });
+    assert.deepEqual(c.speech, { answer_languages: ["nl-NL"] });
     assert.equal(c.answer_check.notes, "let op het lidwoord");
   });
 });

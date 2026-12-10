@@ -59,6 +59,9 @@ function defaultAnswer(task, data, instruction) {
           answer: `Nepantwoord ${n}`,
         })),
       };
+    case "languages":
+      // Standaard: niets te veranderen.
+      return { changes: [] };
     case "split":
       return {
         splits: (data.cards || []).map((c) => ({
@@ -157,8 +160,18 @@ function defaultAnswer(task, data, instruction) {
       const same = norm(data.answer) === norm(data.expected);
       return { verdict: same ? "correct" : "wrong", feedback: same ? "Goed." : "Nep-controle: niet hetzelfde." };
     }
-    case "answer_chat":
-      return { reply: `Nep-uitleg bij: ${(data.messages || []).at(-1)?.text ?? ""}` };
+    case "answer_chat": {
+      // Vraagt de leerling om een "voorstel", dan stelt de nep-AI een ander
+      // antwoord voor (om het voorstelkaartje in de app te kunnen zien).
+      const last = (data.messages || []).at(-1)?.text ?? "";
+      const propose = data.can_edit === true && /voorstel|proposal/i.test(last);
+      return {
+        reply: `Nep-uitleg bij: ${last}`,
+        proposal: propose
+          ? { propose: true, question: "", answer: `${data.expected} (verbeterd)`, reason: "Nep-voorstel." }
+          : { propose: false, question: "", answer: "", reason: "" },
+      };
+    }
     case "check_suggest":
       return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
     case "speech_mark":

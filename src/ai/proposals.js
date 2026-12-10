@@ -26,6 +26,7 @@ import {
   MAX_DEPENDENCIES_PER_CARD,
 } from "../utils/cardDeps.js";
 import { parseBlocks, pruneDeck, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
+import { invalidCardText } from "../utils/cardText.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,6 +48,8 @@ function invalidCard(c) {
   return firstError(
     invalidString(c.question, "question", LIMITS.QUESTION_MAX, { required: true }),
     invalidString(c.answer, "answer", LIMITS.ANSWER_MAX, { required: true }),
+    invalidCardText(c.question, "question"),
+    invalidCardText(c.answer, "answer"),
   );
 }
 
@@ -190,12 +193,18 @@ async function retireCards(client, cardIds) {
 
 async function applyUpdate(client, p, payload, keepScores) {
   const id = p.source_card_ids[0];
+  // Met `speech` (snelkeuze talen voor spraak): ook de spraakinstellingen.
+  const hasSpeech = Object.prototype.hasOwnProperty.call(payload, "speech");
   await client.query(
-    `UPDATE cards SET question = $2, answer = $3 WHERE id = $1`,
-    [id, payload.question, payload.answer]
+    `UPDATE cards SET question = $2, answer = $3,
+       speech = CASE WHEN $4 THEN $5::jsonb ELSE speech END
+     WHERE id = $1`,
+    [id, payload.question, payload.answer, hasSpeech,
+      hasSpeech && payload.speech ? JSON.stringify(payload.speech) : null]
   );
   let progressDeleted = [];
-  if (!keepScores) {
+  // Alleen taaltags erbij: dezelfde vraag, de scores blijven altijd.
+  if (!keepScores && !payload.tags_only) {
     // Het pad van DELETE /review/progress/:card_id/all.
     progressDeleted = (await client.query(
       `UPDATE user_card_progress SET deleted_at = NOW()
@@ -422,7 +431,7 @@ async function applyKnowledge(client, p, payload, userId, edited) {
 async function cardsForUser(cardIds, userId) {
   if (cardIds.length === 0) return [];
   const { rows } = await pool.query(
-    `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
+    `SELECT c.id, c.deck_id, c.question, c.answer, c.speech, c.block_id, c.created_at, c.updated_at,
             ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
             ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours,
             ucp.updated_at AS progress_updated_at,

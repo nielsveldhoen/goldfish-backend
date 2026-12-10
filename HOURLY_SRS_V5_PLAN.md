@@ -695,6 +695,20 @@ Aandachtspunten (zie O8–O10):
   wezenlijk andere F oplevert. Ook nog te kiezen: de stapgrootte
   (×1,01 / ÷1,095, of rustiger ×1,005 / ÷1,048, die half zo snel leert).
 
+- **O16 — herhaling na een fout in dezelfde sessie (besluit niels 2026-12-10,
+  gebouwd).** Telt in het uur van die fout, ook als de klok intussen een nieuw
+  uur in liep: goed = log ongewijzigd, fout = één fout erbij
+  (`sessionRepeatFoldImpl`, `processAnswer` met `hadWrongThisSession`; due
+  minstens het volgende hele uur vanaf nu). Geldt voor gewoon oefenen én live
+  mode. Eerder liep een herstel 4 min na een fout om xx:58 als eigen goed uur
+  het log in. In de kopie van 2026-12-05 staan 155 paren "fout → goed ≤ 1 u"
+  en 68 "fout → fout ≤ 1 u" (van 5.788, vanaf V3_START); hoeveel daarvan
+  binnen één sessie vielen, is uit het log niet te zien.
+  Open: na een paar weken logs met deze regel opnieuw fitten en vergelijken.
+  Let op O2: korte herhalingen weglaten gaf toen een slechter verlies bij
+  3–12 u; O16 laat alleen herhalingen binnen de sessie weg, maar het
+  effect moet in de toets zichtbaar worden.
+
 ### Onderzocht en afgewezen (2026-12-05)
 
 - **θ per kaart in plaats van D** (`theta.py` M1–M4): een Bayesiaanse schatting
