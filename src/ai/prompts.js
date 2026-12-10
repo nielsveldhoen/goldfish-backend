@@ -70,6 +70,12 @@ export function insightSchema(language) {
         model_answer: { type: "string" },
         criteria: { type: "array", items: { type: "string" } },
         deck_refs: { type: "array", items: { type: "string" } },
+        // Hoeveel van de vraag over elk deck gaat (samen 100); voedt de
+        // inzichtscore per deck.
+        deck_shares: {
+          type: "array",
+          items: obj({ ref: { type: "string" }, percent: { type: "integer" } }),
+        },
       }),
     },
   });
@@ -119,7 +125,7 @@ const EXAMPLE_INTRO = {
 export function insightClosing(language, rule) {
   const ex = INSIGHT_EXAMPLES[language];
   if (!ex) return rule;
-  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"] });
+  const example = JSON.stringify({ language, ...ex, deck_refs: ["d1"], deck_shares: [{ ref: "d1", percent: 100 }] });
   return `${EXAMPLE_INTRO[language]}\n${example}\n\n${rule}`;
 }
 
@@ -491,7 +497,7 @@ The question must not give the answer away: give only the situation or material,
 
 Criteria: two to four short points, each matching something the question explicitly asks. Nothing optional, nothing outside the knowledge texts.
 
-For each question give "language", "question", "model_answer" (a complete, correct answer of the kind the learner is asked to give), "criteria" and "deck_refs" (the decks the question relies on). Check every question against the rules above before returning it.`,
+For each question give "language", "question", "model_answer" (a complete, correct answer of the kind the learner is asked to give), "criteria", "deck_refs" (the decks the question relies on) and "deck_shares": for each deck in "deck_refs", how much of what the question tests comes from that deck, as whole percentages adding up to 100 (one deck: 100). Check every question against the rules above before returning it.`,
     schema: insightSchema(null),
   },
 

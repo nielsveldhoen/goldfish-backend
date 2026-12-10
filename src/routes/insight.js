@@ -41,25 +41,55 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Inzichtscore per deck: exponentieel gewogen gemiddelde over de beantwoorde
-// vragen die op dat deck leunen, oud → nieuw (recent weegt zwaarder). Pas een
-// getal vanaf MIN_QUESTIONS vragen: één gelukstreffer is geen inzicht.
+// vragen die op dat deck leunen, oud → nieuw (recent weegt zwaarder). Elke
+// vraag telt mee naar zijn aandeel in dat deck (deck_shares, migratie 052).
+// Pas een getal vanaf MIN_QUESTIONS hele vragen (opgeteld aandeel): één
+// gelukstreffer is geen inzicht.
 export const INSIGHT_ALPHA = 0.3;
 export const INSIGHT_MIN_QUESTIONS = 3;
 
-export function insightScore(scoresOldToNew) {
-  const n = scoresOldToNew.length;
-  if (n < INSIGHT_MIN_QUESTIONS) return null;
-  // Genormaliseerde gewichten: de nieuwste vraag weegt 1, elke oudere
-  // (1 − alpha) keer de vorige. Zonder normalisatie zou de allereerste vraag
-  // als startwaarde blijvend te zwaar meetellen.
+// items oud → nieuw: een score, of { score, share } (share 0..1).
+export function insightScore(itemsOldToNew) {
+  const items = itemsOldToNew.map((x) =>
+    typeof x === "number" ? { score: x, share: 1 } : x);
+  const total = items.reduce((sum, x) => sum + x.share, 0);
+  if (total < INSIGHT_MIN_QUESTIONS - 1e-9) return null;
+  // Genormaliseerde gewichten: de nieuwste vraag weegt zijn aandeel, en elke
+  // oudere zakt met (1 − alpha) per hele vraag die erna kwam — een vraag die
+  // maar voor 30% over het deck ging, duwt oudere ook maar voor 30% weg.
+  // Zonder normalisatie zou de allereerste vraag als startwaarde blijvend te
+  // zwaar meetellen.
   let sum = 0;
   let weights = 0;
-  scoresOldToNew.forEach((x, i) => {
-    const w = (1 - INSIGHT_ALPHA) ** (n - 1 - i);
-    sum += w * x;
+  let after = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const w = items[i].share * (1 - INSIGHT_ALPHA) ** after;
+    sum += w * items[i].score;
     weights += w;
-  });
-  return Math.round(sum / weights);
+    after += items[i].share;
+  }
+  return weights > 0 ? Math.round(sum / weights) : null;
+}
+
+// Hoeveel een vraag over elk deck gaat: deck-id → 0..1, samen 1. Uit de
+// percentages van het model (refs → ids); een deck waar de vraag op leunt maar
+// dat het model geen percentage gaf, krijgt het gemiddelde van de gegeven
+// percentages; geeft het model niets bruikbaars, dan gelijk verdeeld.
+export function deckShares(deckIds, rawShares, refs) {
+  const given = new Map();
+  for (const s of Array.isArray(rawShares) ? rawShares : []) {
+    const id = refs.get(s?.ref);
+    const pct = Number(s?.percent);
+    if (id && deckIds.includes(id) && Number.isFinite(pct) && pct > 0) {
+      given.set(id, (given.get(id) ?? 0) + pct);
+    }
+  }
+  const avg = given.size > 0
+    ? [...given.values()].reduce((a, b) => a + b, 0) / given.size
+    : 1;
+  const raw = deckIds.map((id) => [id, given.get(id) ?? avg]);
+  const total = raw.reduce((sum, [, v]) => sum + v, 0);
+  return Object.fromEntries(raw.map(([id, v]) => [id, Math.round((v / total) * 1000) / 1000]));
 }
 
 // Vraag zoals de client hem ziet. De rubric gaat pas mee na het antwoord.
@@ -545,17 +575,19 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
           ...planned,
           ...[q.focus, ...(Array.isArray(q.deck_refs) ? q.deck_refs : [])].map((r) => refs.get(r)),
         ].filter(Boolean))];
+        const deckIds = leans.length > 0 ? leans : ids;
         const row = (await client.query(
           `INSERT INTO insight_questions
-             (session_id, user_id, deck_ids, position, question, rubric, connection)
-           VALUES ($1, $2, $3::uuid[], $4, $5, $6, $7) RETURNING *`,
+             (session_id, user_id, deck_ids, position, question, rubric, connection, deck_shares)
+           VALUES ($1, $2, $3::uuid[], $4, $5, $6, $7, $8) RETURNING *`,
           [
-            session.id, req.user.id, leans.length > 0 ? leans : ids, i, q.question,
+            session.id, req.user.id, deckIds, i, q.question,
             JSON.stringify({
               model_answer: q.model_answer,
               criteria: (Array.isArray(q.criteria) ? q.criteria : []).filter((c) => typeof c === "string"),
             }),
             q.connection,
+            JSON.stringify(deckShares(deckIds, q.deck_shares, refs)),
           ]
         )).rows[0];
         questions.push(shapeQuestion(row));
@@ -980,7 +1012,10 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
 router.get("/scores", authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT q.score, q.answered_at, deck_id
+      `SELECT q.score, q.answered_at, deck_id,
+              -- Vragen van vóór 052 hebben geen aandelen: gelijk verdeeld.
+              COALESCE((q.deck_shares ->> deck_id::text)::float8,
+                       1.0 / cardinality(q.deck_ids)) AS share
        FROM insight_questions q
        CROSS JOIN LATERAL unnest(q.deck_ids) AS deck_id
        JOIN decks d ON d.id = deck_id AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$1")}
@@ -997,8 +1032,10 @@ router.get("/scores", authMiddleware, async (req, res) => {
 
     const decks = [...byDeck.entries()].map(([deckId, list]) => ({
       deck_id: deckId,
-      score: insightScore(list.map((r) => r.score)),
+      score: insightScore(list.map((r) => ({ score: r.score, share: r.share }))),
       questions: list.length,
+      // Opgeteld aandeel: hoeveel hele vragen er over dit deck gingen.
+      weight: Math.round(list.reduce((sum, r) => sum + r.share, 0) * 10) / 10,
       last_answered_at: list[list.length - 1].answered_at,
     }));
     const scored = decks.filter((d) => d.score !== null);

@@ -6,7 +6,7 @@ import request from "supertest";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import {
-  insightPlan, insightScore, parseConnections, connectionPlan, decksInConnection,
+  insightPlan, insightScore, deckShares, parseConnections, connectionPlan, decksInConnection,
   pickQuizDecks, shapeQuizQuestion,
 } from "../src/routes/insight.js";
 import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
@@ -64,6 +64,30 @@ describe("inzichtscore (formule)", () => {
     assert.equal(insightScore([100, 100]), null);
     assert.equal(insightScore([50, 50, 50]), 50);
     assert.ok(insightScore([0, 0, 100]) > insightScore([100, 0, 0]));
+  });
+
+  test("naar aandeel: minimum in hele vragen; een klein aandeel weegt licht", () => {
+    // 5 × 50% = 2,5 hele vragen: nog geen getal; 6 × 50% wel.
+    assert.equal(insightScore(Array(5).fill({ score: 80, share: 0.5 })), null);
+    assert.equal(insightScore(Array(6).fill({ score: 80, share: 0.5 })), 80);
+    // Een nieuwe vraag die er maar voor 10% over ging, verschuift weinig.
+    const base = [{ score: 90, share: 1 }, { score: 90, share: 1 }, { score: 90, share: 1 }];
+    const small = insightScore([...base, { score: 0, share: 0.1 }]);
+    const full = insightScore([...base, { score: 0, share: 1 }]);
+    assert.ok(small > 80 && full < 70, `${small} ${full}`);
+  });
+
+  test("aandelen per deck uit de percentages van het model", () => {
+    const refs = new Map([["d1", "A"], ["d2", "B"], ["d3", "C"]]);
+    assert.deepEqual(deckShares(["A", "B"], [{ ref: "d1", percent: 70 }, { ref: "d2", percent: 30 }], refs),
+      { A: 0.7, B: 0.3 });
+    // Niets bruikbaars (onbekend deck, 0, onzin): gelijk verdeeld.
+    assert.deepEqual(deckShares(["A", "B"], [{ ref: "d9", percent: 50 }, { ref: "d1", percent: 0 }], refs),
+      { A: 0.5, B: 0.5 });
+    assert.deepEqual(deckShares(["A"], undefined, refs), { A: 1 });
+    // Een deck zonder percentage krijgt het gemiddelde van de rest.
+    assert.deepEqual(deckShares(["A", "B", "C"], [{ ref: "d1", percent: 60 }, { ref: "d2", percent: 20 }], refs),
+      { A: 0.5, B: 0.167, C: 0.333 });
   });
 });
 
@@ -580,6 +604,43 @@ describe("GET /insight/scores", () => {
     assert.equal(res.body.decks[0].questions, 3);
     assert.equal(res.body.decks[0].score, insightScore(scores));
     assert.equal(res.body.total, insightScore(scores));
+    assert.equal(res.body.decks[0].weight, 3);
+
+    // Vragen over twee decks tellen naar hun aandeel: 80% d1, 20% d2.
+    const shared = [100, 100, 100];
+    let j = 0;
+    setFakeHandler(({ task, data }) => {
+      if (task === "insight_generate") {
+        return {
+          questions: Array.from({ length: data.count }, (_, n) => ({
+            question: `samen ${n}`, model_answer: "m", criteria: ["c"], deck_refs: ["d1", "d2"],
+            deck_shares: [{ ref: "d1", percent: 80 }, { ref: "d2", percent: 20 }],
+          })),
+        };
+      }
+      if (task === "insight_grade") return { score: shared[j++], feedback: "f" };
+      if (task === "combination") return { content: "## Verbindingen\n-" };
+      return undefined;
+    });
+    await editCombination(t, { deck_ids: [d1.id, d2.id], content: "## Rollen\n- x\n## Verbindingen\n-\n## Leemtes\n- y" });
+    const both = await start(t, { deck_ids: [d1.id, d2.id], count: 3 });
+    assert.equal(both.status, 201);
+    for (const q of both.body.questions) {
+      assert.equal((await answer(t, q.id, "antwoord")).status, 200);
+    }
+    const saved = await pool.query(
+      `SELECT deck_shares FROM insight_questions WHERE session_id = $1`, [both.body.session.id]);
+    for (const r of saved.rows) assert.deepEqual(r.deck_shares, { [d1.id]: 0.8, [d2.id]: 0.2 });
+    const after = await request(app).get("/v2/insight/scores").set(auth(t));
+    const byId = Object.fromEntries(after.body.decks.map((d) => [d.deck_id, d]));
+    assert.equal(byId[d1.id].weight, 5.4);
+    assert.equal(byId[d1.id].score, insightScore([
+      ...scores.map((x) => ({ score: x, share: 1 })),
+      ...shared.map((x) => ({ score: x, share: 0.8 })),
+    ]));
+    // d2: samen maar 0,6 hele vraag → nog geen getal.
+    assert.equal(byId[d2.id].weight, 0.6);
+    assert.equal(byId[d2.id].score, null);
 
     // De SRS-voortgang is niet geraakt.
     const progress = await pool.query(`SELECT 1 FROM user_card_progress WHERE user_id = $1`, [u.id]);
