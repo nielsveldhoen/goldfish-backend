@@ -29,10 +29,11 @@ Besluiten van Niels (2026-12-10): beginnen met **vogels per streek**
   en de wetenschappelijke naam als `answer_check.accepted`. Soorten waarvan
   de iNaturalist-id niet in Wikidata staat (andere wetenschappelijke naam,
   bv. winterkoning) via de synoniemen + P225.
-- **Generator** `scripts/decks/birds.mjs` (+ `lib.mjs`): per soort een
-  fotokaart ("Welke vogel is dit?") en, als er geluid is, een geluidskaart
-  ("Welke vogel hoor je?", foto op de antwoordkant) die van de fotokaart
-  afhangt. Blokken van 50 op volgorde van aantal waarnemingen, elk blok
+- **Generator** `scripts/decks/birds.mjs` (+ `lib.mjs`): per regio **twee
+  decks** (besluit Niels 2026-12-10): "…: foto's" (foto → naam, ▶ op de
+  antwoordkant) en "…: geluiden" (zang/roep → naam, foto op de
+  antwoordkant; alleen soorten met geluid). De fotokaarten houden de ids van
+  het eerdere gecombineerde deck. Blokken van 50 op volgorde van aantal waarnemingen, elk blok
   wacht op het vorige. Alle 5 talen; reviewpagina `out/birds-<regio>.html`.
   Foto's: Commons-thumbnail 800 px → WebP; geluid: max. 20 s, AAC mono
   64 kbps, loudnorm. Licenties: PD/CC0/CC BY/CC BY-SA, met maker.
@@ -53,8 +54,8 @@ Besluiten van Niels (2026-12-10): beginnen met **vogels per streek**
   `nginx/goldfish-app-csp.conf`: `api.goldfishstudy.app` in `img-src` en
   `media-src`, plus `data:` in `media-src`.
 
-Uitkomst eerste run: Nederland 150 soorten (98 met geluid, 248 kaarten),
-Europa 200 soorten (127 met geluid, 327 kaarten); 38 MB media.
+Uitkomst: Nederland 150 fotokaarten + 98 geluidskaarten, Europa 200 + 127;
+38 MB media.
 
 Nog open: live mode met geluidskaarten (nu `speech.unsuitable`), contactadres in de User-Agent
 (nu alleen de URL), meer decks (planten, bomen, dieren).

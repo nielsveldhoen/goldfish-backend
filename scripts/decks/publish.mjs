@@ -3,7 +3,7 @@
 // als decks van de systeemgebruiker `goldfish` (WIKIDATA_DECKS_PLAN.md, stap 7).
 //
 //   ./scripts/with-dev-db.sh node scripts/decks/publish.mjs \
-//       --share-with niels scripts/decks/out/birds-nl-nl.json …
+//       --share-with niels scripts/decks/out/birds-nl-photos-nl.json …
 //
 //   --share-with <gebruikersnaam>   (herhaalbaar) deze gebruiker volgt het deck
 //                                   (read-only, zoals een publiek deck volgen)

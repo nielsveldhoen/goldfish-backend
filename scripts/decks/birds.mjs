@@ -43,14 +43,30 @@ const T = {
     fr: (a, b) => a === 1 ? `Les ${b} plus observés` : `Numéros ${a} à ${b}`,
     es: (a, b) => a === 1 ? `Las ${b} más vistas` : `Número ${a}–${b}`,
   },
-  desc: {
-    nl: (n) => `De ${n} vogels die het vaakst worden waargenomen (iNaturalist), op foto en op geluid. Foto's en geluiden: Wikimedia Commons — tik op ⓘ bij een kaart voor maker en licentie.`,
-    en: (n) => `The ${n} most frequently observed birds (iNaturalist), by photo and by sound. Photos and sounds: Wikimedia Commons — tap ⓘ on a card for author and license.`,
-    de: (n) => `Die ${n} am häufigsten beobachteten Vögel (iNaturalist), auf Foto und nach Gehör. Fotos und Töne: Wikimedia Commons — tippe auf ⓘ für Urheber und Lizenz.`,
-    fr: (n) => `Les ${n} oiseaux les plus observés (iNaturalist), en photo et au chant. Photos et sons : Wikimedia Commons — touchez ⓘ pour l'auteur et la licence.`,
-    es: (n) => `Las ${n} aves más observadas (iNaturalist), por foto y por sonido. Fotos y sonidos: Wikimedia Commons — toca ⓘ para autor y licencia.`,
-  },
   tags: { nl: ["vogels", "natuur"], en: ["birds", "nature"], de: ["Vögel", "Natur"], fr: ["oiseaux", "nature"], es: ["aves", "naturaleza"] },
+  // Foto's en geluiden zijn aparte decks (besluit Niels 2026-12-10).
+  suffix: {
+    photo: { nl: "foto's", en: "photos", de: "Fotos", fr: "photos", es: "fotos" },
+    sound: { nl: "geluiden", en: "sounds", de: "Stimmen", fr: "chants", es: "cantos" },
+  },
+  kindTag: {
+    photo: { nl: "foto's", en: "photos", de: "Fotos", fr: "photos", es: "fotos" },
+    sound: { nl: "vogelgeluiden", en: "bird sounds", de: "Vogelstimmen", fr: "chants d'oiseaux", es: "cantos de aves" },
+  },
+  descPhoto: {
+    nl: (n) => `De ${n} vogels die het vaakst worden waargenomen (iNaturalist): herken ze op een foto. Foto's: Wikimedia Commons — tik op ⓘ voor maker en licentie.`,
+    en: (n) => `The ${n} most frequently observed birds (iNaturalist): recognise them from a photo. Photos: Wikimedia Commons — tap ⓘ for author and license.`,
+    de: (n) => `Die ${n} am häufigsten beobachteten Vögel (iNaturalist): erkenne sie auf einem Foto. Fotos: Wikimedia Commons — tippe auf ⓘ für Urheber und Lizenz.`,
+    fr: (n) => `Les ${n} oiseaux les plus observés (iNaturalist) : reconnais-les en photo. Photos : Wikimedia Commons — touchez ⓘ pour l'auteur et la licence.`,
+    es: (n) => `Las ${n} aves más observadas (iNaturalist): reconócelas por una foto. Fotos: Wikimedia Commons — toca ⓘ para autor y licencia.`,
+  },
+  descSound: {
+    nl: (n) => `${n} van de vaakst waargenomen vogels (iNaturalist): herken ze aan hun zang of roep. Geluiden en foto's: Wikimedia Commons — tik op ⓘ voor maker en licentie.`,
+    en: (n) => `${n} of the most frequently observed birds (iNaturalist): recognise them by their song or call. Sounds and photos: Wikimedia Commons — tap ⓘ for author and license.`,
+    de: (n) => `${n} der am häufigsten beobachteten Vögel (iNaturalist): erkenne sie an Gesang oder Ruf. Töne und Fotos: Wikimedia Commons — tippe auf ⓘ für Urheber und Lizenz.`,
+    fr: (n) => `${n} des oiseaux les plus observés (iNaturalist) : reconnais-les à leur chant ou leur cri. Sons et photos : Wikimedia Commons — touchez ⓘ pour l'auteur et la licence.`,
+    es: (n) => `${n} de las aves más observadas (iNaturalist): reconócelas por su canto o llamada. Sonidos y fotos: Wikimedia Commons — toca ⓘ para autor y licencia.`,
+  },
 };
 
 // ── 1. Welke soorten (iNaturalist) ──────────────────────────────────────────
@@ -226,8 +242,12 @@ const mediaItem = (m, extra = {}) => {
   return { ...rest, ...extra };
 };
 
-function buildDeck(key, region, list, wd, lang) {
-  const deckKey = `birds-${key}:${lang}`;
+// kind "photo": foto → naam (alle soorten met een foto); kind "sound":
+// zang/roep → naam, foto op de antwoordkant (alleen soorten met geluid).
+// De fotokaarten houden de ids van toen foto en geluid nog één deck waren
+// (deckKey birds-<regio>:<taal>), zodat hun voortgang blijft.
+function buildDeck(key, region, list, wd, lang, kind) {
+  const deckKey = kind === "photo" ? `birds-${key}:${lang}` : `birds-${key}-sounds:${lang}`;
   const deckId = stableId(`deck:${deckKey}`);
   const usable = [];
   const skipped = [];
@@ -242,11 +262,12 @@ function buildDeck(key, region, list, wd, lang) {
   }
   // Twee soorten met dezelfde naam in een taal: de tweede eruit.
   const seen = new Set();
-  const species = usable.filter((u) => {
+  let species = usable.filter((u) => {
     const f = fold(u.name);
     if (seen.has(f)) { skipped.push(`${u.s.sci}: naam "${u.name}" dubbel`); return false; }
     seen.add(f); return true;
   });
+  if (kind === "sound") species = species.filter((u) => u.s.sound);
 
   const blocks = [];
   for (let i = 0; i < species.length; i += region.blockSize) {
@@ -254,36 +275,27 @@ function buildDeck(key, region, list, wd, lang) {
     const id = stableId(`block:${deckKey}:${blocks.length}`);
     blocks.push({ id, name: T.block[lang](a, b), depends_on: blocks.length ? [blocks.at(-1).id] : [], sort_key: sortKey(blocks.length) });
   }
-  const cards = [];
-  species.forEach((u, i) => {
+  const cards = species.map((u, i) => {
     const block_id = blocks[Math.floor(i / region.blockSize)].id;
-    const check = { accepted: u.accepted };
-    const photoId = stableId(`card:${deckKey}:${u.w.qid}:photo`);
-    cards.push({
-      id: photoId, key: `${u.w.qid}:photo`, block_id, sort_key: sortKey(i * 2),
-      question: T.photoQ[lang], answer: u.name, answer_check: check,
-      speech: { unsuitable: true },
-      media: { question: [mediaItem(u.s.image)], answer: u.s.sound ? [mediaItem(u.s.sound, { autoplay: false })] : [] },
-      depends_on: [],
+    const base = {
+      block_id, sort_key: sortKey(i), answer: u.name, answer_check: { accepted: u.accepted },
+      speech: { unsuitable: true }, depends_on: [],
       info: { sci: u.s.sci, qid: u.w.qid, inat: u.s.inat, count: u.s.count },
-    });
-    if (u.s.sound) {
-      cards.push({
-        id: stableId(`card:${deckKey}:${u.w.qid}:sound`), key: `${u.w.qid}:sound`, block_id, sort_key: sortKey(i * 2 + 1),
-        question: T.soundQ[lang], answer: u.name, answer_check: check,
-        speech: { unsuitable: true },
-        media: { question: [mediaItem(u.s.sound, { autoplay: true })], answer: [mediaItem(u.s.image)] },
-        // Eerst de vogel kennen, dan zijn geluid.
-        depends_on: [photoId],
-        info: { sci: u.s.sci, qid: u.w.qid, inat: u.s.inat, count: u.s.count },
-      });
-    }
+    };
+    return kind === "photo"
+      ? { ...base, id: stableId(`card:${deckKey}:${u.w.qid}:photo`), key: `${u.w.qid}:photo`,
+          question: T.photoQ[lang],
+          media: { question: [mediaItem(u.s.image)], answer: u.s.sound ? [mediaItem(u.s.sound, { autoplay: false })] : [] } }
+      : { ...base, id: stableId(`card:${deckKey}:${u.w.qid}:sound`), key: `${u.w.qid}:sound`,
+          question: T.soundQ[lang],
+          media: { question: [mediaItem(u.s.sound, { autoplay: true })], answer: [mediaItem(u.s.image)] } };
   });
   return {
-    key: deckKey, generated_at: new Date().toISOString(),
+    key: deckKey, kind, generated_at: new Date().toISOString(),
     deck: {
-      id: deckId, title: region.title[lang], description: T.desc[lang](species.length),
-      tags: T.tags[lang], language: lang, blocks,
+      id: deckId, title: `${region.title[lang]}: ${T.suffix[kind][lang]}`,
+      description: (kind === "photo" ? T.descPhoto : T.descSound)[lang](species.length),
+      tags: [...T.tags[lang], T.kindTag[kind][lang]], language: lang, blocks,
     },
     cards, skipped,
   };
@@ -308,7 +320,7 @@ function reviewHtml(key, region, list, wd, decks, stats, mediaBase) {
   return `<!DOCTYPE html><html lang="nl"><meta charset="utf-8"><title>Review ${esc(region.title.nl)}</title>
 <style>body{font:14px system-ui;margin:20px}td{vertical-align:top;padding:6px;border-bottom:1px solid #ddd}img{border-radius:6px}small{color:#666}</style>
 <h1>${esc(region.title.nl)} — review</h1>
-<p>${decks.map((d) => `${d.deck.language}: ${d.cards.length} kaarten (${d.cards.filter((c) => c.key.endsWith(":sound")).length} geluid), ${d.skipped.length} overgeslagen`).join("<br>")}</p>
+<p>${decks.map((d) => `${d.deck.language} — ${esc(d.deck.title)}: ${d.cards.length} kaarten, ${d.skipped.length} overgeslagen`).join("<br>")}</p>
 <p><b>Licenties:</b> ${lic}</p>
 <details><summary>Afgewezen bestanden (${stats.rejected.length})</summary><pre>${esc(stats.rejected.join("\n"))}</pre></details>
 <details><summary>Overgeslagen soorten (nl)</summary><pre>${esc(decks.find((d) => d.deck.language === "nl")?.skipped.join("\n"))}</pre></details>
@@ -330,10 +342,10 @@ for (const key of keys.length ? keys : Object.keys(REGIONS)) {
   const wd = await wikidata(species);
   console.log(`  Wikidata: ${wd.size} soorten gevonden`);
   const stats = await pickMedia(species, wd);
-  const decks = LANGS.map((lang) => buildDeck(key, region, species, wd, lang));
+  const decks = LANGS.flatMap((lang) => ["photo", "sound"].map((kind) => buildDeck(key, region, species, wd, lang, kind)));
   for (const d of decks) {
-    await fs.writeFile(path.join(OUT_DIR, `birds-${key}-${d.deck.language}.json`), JSON.stringify(d, null, 1));
-    console.log(`  ${d.deck.language}: ${d.cards.length} kaarten, ${d.skipped.length} soorten overgeslagen`);
+    await fs.writeFile(path.join(OUT_DIR, `birds-${key}-${d.kind === "photo" ? "photos" : "sounds"}-${d.deck.language}.json`), JSON.stringify(d, null, 1));
+    console.log(`  ${d.deck.language} ${d.kind}: "${d.deck.title}", ${d.cards.length} kaarten, ${d.skipped.length} soorten overgeslagen`);
   }
   await fs.writeFile(path.join(OUT_DIR, `birds-${key}.html`), reviewHtml(key, region, species.slice(0, region.count + 30), wd, decks, stats, mediaBase));
 }
