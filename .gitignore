@@ -9,3 +9,8 @@ src/.env.bak*
 
 # Logregels van het spraak-testlab (POST /speech-lab/log)
 logs/
+
+# Foto's en geluid van kaarten (MEDIA_DIR, migratie 053): gegenereerd, niet in git
+media/
+scripts/decks/.cache/
+scripts/decks/out/

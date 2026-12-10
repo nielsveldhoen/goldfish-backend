@@ -3,6 +3,7 @@ import "./config/retention.js"; // valideert de retentie/horizon-invariant bij o
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import { fileURLToPath } from "node:url";
 
 import authRoutes from "./routes/auth.js";
 import passwordResetRoutes from "./routes/passwordReset.js";
@@ -156,6 +157,27 @@ app.get("/version", async (req, res) => {
 app.get("/", (req, res) => {
   res.send("Goldfish API running 🐟");
 });
+
+// Foto's en geluid op kaarten (migratie 053, WIKIDATA_DECKS_PLAN.md Deel A).
+// De bestandsnaam is de sha256 van de inhoud, dus de cache mag eeuwig gelden.
+// Openbaar (zonder token): het zijn vrij gelicenseerde bestanden van Commons,
+// en <img>/<audio> op web kunnen geen Authorization-header meesturen.
+// Cross-Origin-Resource-Policy: de webapp draait op een ander domein dan de
+// API, en helmet zet standaard same-origin.
+export const MEDIA_DIR = process.env.MEDIA_DIR
+  || fileURLToPath(new URL("../media", import.meta.url));
+const MEDIA_NAME = /^\/[0-9a-f]{64}\.(webp|m4a)$/;
+app.use("/media", (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+  if (!MEDIA_NAME.test(req.path)) return res.status(404).end();
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  next();
+}, express.static(MEDIA_DIR, {
+  immutable: true,
+  maxAge: "365d",
+  index: false,
+  dotfiles: "deny",
+}), (req, res) => res.status(404).end());
 
 // Wachtwoord-reset en e-mailverificatie (browser-flows): de link uit de mail
 // opent in een browser, die geen X-Client-Build meestuurt — daarom buiten /v2

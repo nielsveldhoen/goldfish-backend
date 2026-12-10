@@ -1,7 +1,55 @@
 # Globale decks uit Wikidata — met foto's en geluid
 
-Status: **idee / ontwerp** (2026-12-03). Nog niets gebouwd. Vraagt eerst
-een paar besluiten van Niels (zie "Open keuzes" onderaan).
+Status: **eerste versie gebouwd** (2026-12-10): vogeldecks (Nederland,
+Europa) met foto én geluid, als decks van `goldfish`, voorlopig alleen
+gedeeld met Niels. Zie "Stand 2026-12-10" hieronder; de rest van dit plan
+is het oorspronkelijke ontwerp.
+
+## Stand 2026-12-10 — wat er gebouwd is
+
+Besluiten van Niels (2026-12-10): beginnen met **vogels per streek**
+(Nederland en Europa), **foto en geluid tegelijk**, decks op naam van
+`goldfish`, **voorlopig alleen toegankelijk voor Niels** (niet publiek).
+
+- **Migratie 053** (`cards.media`, jsonb) — geen aparte `media`-tabel: de
+  naamsvermelding staat per item in de kaart-JSON (klein genoeg), en alleen
+  het generatorscript zet media. Vorm: zie de migratie.
+- **Backend**: `/media/<sha256>.<webp|m4a>` statisch vanuit `MEDIA_DIR`
+  (standaard `backend/media/`), zonder token, `immutable`,
+  `Cross-Origin-Resource-Policy: cross-origin`. `cards.media` gaat mee in
+  de sync (`c.*`) en de review-routes. Test: `test/card-media.test.js`.
+- **App**: `FlashCard.mediaJson` (HiveField 20), `CardMedia`-model,
+  `CardMediaView` in de chatbubbel (foto met vaste verhouding, ▶-knop,
+  ⓘ met maker/licentie/link naar Commons), één `CardAudio`-speler
+  (`audioplayers`), autoplay bij de vraag, stil bij het sluiten.
+- **Lijst van soorten: iNaturalist** (`observations/species_counts` per
+  gebied, onderzoekswaardige waarnemingen) — Wikidata weet niet welke vogels
+  ergens algemeen zijn. Namen: iNaturalist (consequent, in alle 5 talen),
+  met de spelling van Wikidata als die hetzelfde zegt; Wikidata-alternatieven
+  en de wetenschappelijke naam als `answer_check.accepted`. Soorten waarvan
+  de iNaturalist-id niet in Wikidata staat (andere wetenschappelijke naam,
+  bv. winterkoning) via de synoniemen + P225.
+- **Generator** `scripts/decks/birds.mjs` (+ `lib.mjs`): per soort een
+  fotokaart ("Welke vogel is dit?") en, als er geluid is, een geluidskaart
+  ("Welke vogel hoor je?", foto op de antwoordkant) die van de fotokaart
+  afhangt. Blokken van 50 op volgorde van aantal waarnemingen, elk blok
+  wacht op het vorige. Alle 5 talen; reviewpagina `out/birds-<regio>.html`.
+  Foto's: Commons-thumbnail 800 px → WebP; geluid: max. 20 s, AAC mono
+  64 kbps, loudnorm. Licenties: PD/CC0/CC BY/CC BY-SA, met maker.
+- **Publiceren** `scripts/decks/publish.mjs` (via `with-dev-db.sh`):
+  stabiele ids (UUID v5), alleen echte wijzigingen krijgen een nieuwe
+  `updated_at`, verdwenen kaarten soft-deleted, delen als `subscribed`
+  (read-only volgen). `is_public` blijft false.
+- **Productie (later)**: `MEDIA_DIR` op de server vullen (rsync van
+  `backend/media/`), en de CSP in `nginx/goldfish-app-csp.conf` heeft al
+  `api.goldfishstudy.app` in `img-src` en `media-src`.
+
+Uitkomst eerste run: Nederland 150 soorten (98 met geluid, 248 kaarten),
+Europa 200 soorten (127 met geluid, 327 kaarten); 38 MB media.
+
+Nog open: live mode met geluidskaarten (nu `speech.unsuitable`), media
+offline voorladen (nu alleen de HTTP-cache), contactadres in de User-Agent
+(nu alleen de URL), meer decks (planten, bomen, dieren).
 
 ## Het idee in één alinea
 
