@@ -40,15 +40,23 @@ Besluiten van Niels (2026-12-10): beginnen met **vogels per streek**
   stabiele ids (UUID v5), alleen echte wijzigingen krijgen een nieuwe
   `updated_at`, verdwenen kaarten soft-deleted, delen als `subscribed`
   (read-only volgen). `is_public` blijft false.
-- **Productie (later)**: `MEDIA_DIR` op de server vullen (rsync van
-  `backend/media/`), en de CSP in `nginx/goldfish-app-csp.conf` heeft al
-  `api.goldfishstudy.app` in `img-src` en `media-src`.
+- **Op het apparaat (Hive)**: `MediaRepository` + `MediaCacheLocal` (lazy
+  box `card_media`, sleutel = sha256, inhoud wordt tegen de hash
+  gecontroleerd). Foto's via `Image.memory`, geluid via `BytesSource` (op
+  web een `data:`-URI). Na elke sync en na het laden van de kaarten van een
+  deck haalt `prefetchAll` alles binnen wat de kaarten gebruiken en ruimt
+  het onbruikte op; daarna werkt het offline. Gewist bij `HiveService.clear`.
+- **Server**: `scripts/deploy-media.sh` zet `backend/media/` op de server
+  (`/home/goldfish/backend/media`, alleen nieuwe bestanden, nooit
+  `--delete`); `deploy.sh` laat `media/` en de generatorcache
+  (`scripts/decks/.cache`, honderden MB) buiten de rsync. CSP in
+  `nginx/goldfish-app-csp.conf`: `api.goldfishstudy.app` in `img-src` en
+  `media-src`, plus `data:` in `media-src`.
 
 Uitkomst eerste run: Nederland 150 soorten (98 met geluid, 248 kaarten),
 Europa 200 soorten (127 met geluid, 327 kaarten); 38 MB media.
 
-Nog open: live mode met geluidskaarten (nu `speech.unsuitable`), media
-offline voorladen (nu alleen de HTTP-cache), contactadres in de User-Agent
+Nog open: live mode met geluidskaarten (nu `speech.unsuitable`), contactadres in de User-Agent
 (nu alleen de URL), meer decks (planten, bomen, dieren).
 
 ## Het idee in één alinea

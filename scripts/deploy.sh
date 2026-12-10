@@ -147,6 +147,7 @@ if (( DRY_RUN )); then
   rsync -azn --delete --itemize-changes \
     --exclude node_modules --exclude .git --exclude test --exclude .claude \
     --exclude 'src/.env' --exclude '.env*' \
+    --exclude /media --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
     -e "ssh -i $SSH_KEY" "$REPO_DIR/" "$SSH_TARGET:$REMOTE_DIR/"
   ok "Dry run klaar — niets gewijzigd."
   exit 0
@@ -165,9 +166,13 @@ step "4/7  Code overzetten (rsync)"
 # Excludes worden ook niet verwijderd door --delete, dus node_modules en de
 # .env op de server blijven staan.
 # .claude is machine-lokale agent-config en hoort niet op een productieserver.
+# media/ (foto's en geluid van kaarten) gaat apart, met deploy-media.sh; als
+# exclude blijft hij op de server ook staan bij --delete. De cache en uitvoer
+# van de deckgenerator (scripts/decks/.cache: honderden MB) horen er niet.
 rsync -az --delete --info=stats1 \
   --exclude node_modules --exclude .git --exclude test --exclude .claude \
   --exclude 'src/.env' --exclude '.env*' \
+  --exclude /media --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
   -e "ssh -i $SSH_KEY" "$REPO_DIR/" "$SSH_TARGET:$REMOTE_DIR/"
 remote "chown -R $APP_USER:$APP_USER $REMOTE_DIR"
 ok "Code staat op de server"
