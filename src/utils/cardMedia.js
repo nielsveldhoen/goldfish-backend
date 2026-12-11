@@ -9,6 +9,7 @@
 // wordt geweigerd — zo hangt niemand andermans hash aan zijn kaart.
 import { MEDIA_LIMITS, MAX_MEDIA_PER_SIDE } from "../config/media.js";
 import { ENTITLEMENTS } from "../config/products.js";
+import { canEditDeckSql } from "./deckAccess.js";
 
 const ID_RE = /^[0-9a-f]{64}$/;
 const EXTS = new Set(["jpg", "webp", "m4a"]);
@@ -92,9 +93,12 @@ export function mediaLimitsFor(entitlements) {
   return entitlements.has(ENTITLEMENTS.MEDIA_LARGE) ? MEDIA_LIMITS.large : MEDIA_LIMITS.free;
 }
 
-// Wat telt voor de opslaglimiet: eigen uploads die nog op een (niet-
-// verwijderde) kaart staan, plus uploads van het laatste etmaal (net
-// geüpload, nog niet bewaard op een kaart).
+// Wat telt voor de opslaglimiet: eigen uploads die nog op een kaart staan in
+// een deck dat niet verwijderd is en waar de uploader (nog) bij kan schrijven
+// — zijn eigen deck, of een gedeeld deck met schrijfrecht — plus uploads van
+// het laatste etmaal (net geüpload, nog niet bewaard op een kaart). Een
+// verwijderd deck telt dus meteen niet meer mee, ook niet als het voor de
+// volgers blijft bestaan (vrijgegeven, eigenaarloos).
 export async function mediaUsage(client, userId) {
   const { rows } = await client.query(
     `SELECT COALESCE(SUM(u.bytes), 0)::bigint AS used
@@ -103,7 +107,9 @@ export async function mediaUsage(client, userId) {
        AND (u.created_at > NOW() - INTERVAL '1 day'
             OR EXISTS (
               SELECT 1 FROM cards c
+              JOIN decks d ON d.id = c.deck_id AND d.deleted_at IS NULL
               WHERE c.deleted_at IS NULL AND c.media IS NOT NULL
+                AND ${canEditDeckSql("d", "$1")}
                 AND (c.media->'question' @> jsonb_build_array(jsonb_build_object('id', u.media_id))
                   OR c.media->'answer' @> jsonb_build_array(jsonb_build_object('id', u.media_id)))))`,
     [userId]

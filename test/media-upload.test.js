@@ -249,3 +249,39 @@ describe("lokaal op productie (dev.sh): meteen naar de server", () => {
     }
   });
 });
+
+describe("opslag na deck verwijderen", () => {
+  test("een verwijderd deck telt meteen niet meer mee, ook niet als het voor volgers blijft", async () => {
+    const user = await createUser();
+    const follower = await createUser();
+    try {
+      const usage = async () => (await request(app).get("/v2/media/usage")
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`).set("X-Client-Build", "999999")).body.used;
+      const del = (deckId) => request(app).delete(`/v2/decks/${deckId}`)
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`).set("X-Client-Build", "999999");
+      const put = (cardId, id) => request(app).put(`/v2/cards/${cardId}`)
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`).set("X-Client-Build", "999999")
+        .send({ media: { question: [{ id, ext: "jpg" }] } });
+
+      const up = (await upload(user, "image", jpeg)).body;
+      await pool.query(`UPDATE media_uploads SET created_at = NOW() - INTERVAL '2 days' WHERE user_id = $1`, [user.id]);
+      const own = await createDeck(user.id);
+      const shared = await createDeck(user.id);
+      const c1 = await createCardWith(own.id, "v", "a");
+      const c2 = await createCardWith(shared.id, "v", "a");
+      await createAcceptedShare(shared.id, user.id, follower.id, { kind: "subscribed" });
+      assert.equal((await put(c1.id, up.id)).status, 200);
+      assert.equal((await put(c2.id, up.id)).status, 200);
+      assert.equal(await usage(), up.bytes);
+
+      assert.equal((await del(own.id)).status, 200);
+      assert.equal(await usage(), up.bytes, "staat nog in het gedeelde deck");
+      const res = await del(shared.id);
+      assert.equal(res.body.orphaned, true);
+      assert.equal(await usage(), 0);
+    } finally {
+      await cleanupUser(follower.id);
+      await cleanupUser(user.id);
+    }
+  });
+});
