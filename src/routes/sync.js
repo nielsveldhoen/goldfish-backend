@@ -1,4 +1,5 @@
 import express from "express";
+import { cardInChosenLanguageSql } from "../utils/translations.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
@@ -23,20 +24,23 @@ function requestedSnapshots(raw) {
 // voortgangsrij. Meegeleverd op elke deck-rij in de delta, zodat een
 // voortgangs- of kaartwijziging op een ander apparaat de dashboardtallies
 // bijwerkt zonder aparte summary-fetch.
+// In een vertaling tellen alleen de kaarten in die taal (migratie 056).
+const IN_LANG = cardInChosenLanguageSql("c", "d", "$1");
+
 const TALLY_SQL = `
            (SELECT COUNT(*) FROM cards c
-             WHERE c.deck_id = d.id AND c.deleted_at IS NULL
+             WHERE c.deck_id = d.id AND c.deleted_at IS NULL AND ${IN_LANG}
            ) AS total_count,
            (SELECT COUNT(*) FROM cards c
               LEFT JOIN user_card_progress ucp
                 ON ucp.card_id = c.id AND ucp.user_id = $1 AND ucp.deleted_at IS NULL
-             WHERE c.deck_id = d.id AND c.deleted_at IS NULL
+             WHERE c.deck_id = d.id AND c.deleted_at IS NULL AND ${IN_LANG}
                AND (ucp.repetitions IS NULL OR ucp.repetitions = '')
            ) AS new_count,
            (SELECT COUNT(*) FROM cards c
               JOIN user_card_progress ucp
                 ON ucp.card_id = c.id AND ucp.user_id = $1 AND ucp.deleted_at IS NULL
-             WHERE c.deck_id = d.id AND c.deleted_at IS NULL
+             WHERE c.deck_id = d.id AND c.deleted_at IS NULL AND ${IN_LANG}
                AND ucp.due_date <= NOW()
            ) AS due_count,`;
 
@@ -115,6 +119,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
                AND ucp.deleted_at IS NULL
              WHERE c.deck_id = d.id
                AND c.deleted_at IS NULL
+               AND ${IN_LANG}
                AND ucp.is_core = true
            ) AS core_total_count,
            (SELECT COUNT(*) FROM cards c
@@ -124,6 +129,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
                AND ucp.deleted_at IS NULL
              WHERE c.deck_id = d.id
                AND c.deleted_at IS NULL
+               AND ${IN_LANG}
                AND ucp.is_core = true
                AND ucp.due_date <= NOW()
            ) AS core_due_count,
@@ -134,6 +140,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
                AND ucp.deleted_at IS NULL
              WHERE c.deck_id = d.id
                AND c.deleted_at IS NULL
+               AND ${IN_LANG}
                AND ucp.is_core = true
                AND (ucp.repetitions IS NULL OR ucp.repetitions = '')
            ) AS core_new_count

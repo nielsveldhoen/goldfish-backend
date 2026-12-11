@@ -95,3 +95,16 @@ export async function keepKnowledgeFresh(db, deckId, fn) {
   }
   return result;
 }
+
+/**
+ * SQL-voorwaarde: kaart [c] doet mee voor [userParam] in deck [d] — oefent
+ * hij het deck in een vertaling, dan alleen als de kaart in die taal bestaat.
+ * Voor de tellers (dashboard, sync).
+ */
+export function cardInChosenLanguageSql(c, d, userParam) {
+  return `NOT EXISTS (SELECT 1 FROM deck_language_choice ch
+                       WHERE ch.deck_id = ${d}.id AND ch.user_id = ${userParam}
+                         AND ch.language IS NOT NULL
+                         AND ${d}.translations ? ch.language
+                         AND NOT (COALESCE(${c}.translations, '{}'::jsonb) ? ch.language))`;
+}

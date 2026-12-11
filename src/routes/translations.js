@@ -1,6 +1,6 @@
 // Vertalingen van decks (TRANSLATIONS_PLAN.md, migratie 056).
 //
-//   POST   /translations/estimate         { deck_id, languages?, card_ids?, missing? }
+//   POST   /translations/estimate         { deck_id, languages?, card_ids?, missing?, cards? }
 //            → { estimate_usd, remaining_usd, cap_usd, affordable, cards }
 //   POST   /translations                  { deck_id, language }        nieuwe taal (lezer, eigen tegoed)
 //   POST   /translations/fill             { deck_id, language }        ontbrekende kaarten (lezer, eigen tegoed)
@@ -197,6 +197,24 @@ router.post("/estimate", authMiddleware, async (req, res) => {
     const langs = languages === undefined ? existing : languages;
     if (!Array.isArray(langs) || langs.some((l) => !isLang(l))) {
       return res.status(400).json({ error: "languages must be language codes" });
+    }
+    // Losse teksten (kaarten die de app nog niet naar de server stuurde):
+    // de schatting voor die teksten in alle gegeven talen.
+    if (req.body.cards !== undefined) {
+      const raw = req.body.cards;
+      if (!Array.isArray(raw) || raw.length > MAX_CARD_IDS
+          || raw.some((c) => !c || typeof c.question !== "string" || typeof c.answer !== "string")) {
+        return res.status(400).json({ error: "cards must be {question, answer}" });
+      }
+      const cards = raw.map((c) => ({ question: c.question, answer: c.answer, answer_check: c.answer_check ?? null }));
+      const estimate = langs.length === 0 ? 0 : estimateTranslationUsd(cards, langs.length, { withDeck: false });
+      const cap = await capStatus(req.user.id, ENTITLEMENTS.AI_AUTHORING);
+      const remaining = cap.cap_usd === null ? null : Math.max(0, cap.cap_usd - cap.used_usd);
+      return res.json({
+        estimate_usd: estimate, remaining_usd: remaining, cap_usd: cap.cap_usd,
+        affordable: remaining === null || estimate <= remaining,
+        cards: cards.length * langs.length, languages: langs,
+      });
     }
     const est = await estimateFor(req.user.id, deck.id, langs, ids, {
       missing: missing === true,

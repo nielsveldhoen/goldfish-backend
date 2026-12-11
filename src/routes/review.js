@@ -1,4 +1,5 @@
 import express from "express";
+import { cardInChosenLanguageSql } from "../utils/translations.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
@@ -496,6 +497,11 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         d.speech,
         -- En het kaartbeeld van topodecks (migratie 046).
         d.map,
+        -- Vertalingen en de eigen taalkeuze (migratie 056).
+        d.translations,
+        d.translatable,
+        (SELECT ch.language FROM deck_language_choice ch
+          WHERE ch.deck_id = d.id AND ch.user_id = $1) AS chosen_language,
         ${effectiveInactiveSql("d", "$1")} AS inactive,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
@@ -539,6 +545,8 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
       FROM decks d
       ${ownerJoinSql("d")}
       LEFT JOIN cards c ON c.deck_id = d.id
+        -- In een vertaling tellen alleen de kaarten in die taal (056).
+        AND ${cardInChosenLanguageSql("c", "d", "$1")}
       LEFT JOIN user_card_progress ucp
         ON c.id = ucp.card_id
         AND ucp.user_id = $1

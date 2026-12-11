@@ -320,3 +320,35 @@ describe("deckinstellingen", () => {
     assert.equal(clash.body.code, "language_is_translation");
   });
 });
+
+describe("tellers", () => {
+  test("in een vertaling tellen ontbrekende kaarten niet mee", async () => {
+    const { deck, cards } = await makeDeck({ cards: 3 });
+    await translate(owner, deck.id, "fr");
+    await request(app).put(`/v2/cards/${cards[0].id}`).set(auth(owner)).send({ question: "Anders" });
+    const count = async () => (await request(app).get("/v2/review/decks/summary").set(auth(reader)))
+      .body.find((d) => d.id === deck.id);
+    assert.equal(Number((await count()).total_count), 3);
+    await request(app).put(`/v2/translations/choice/${deck.id}`).set(auth(reader)).send({ language: "fr" });
+    const row = await count();
+    assert.equal(Number(row.total_count), 2);
+    assert.equal(row.chosen_language, "fr");
+    assert.ok(row.translations.fr);
+  });
+});
+
+describe("schatting voor losse teksten", () => {
+  test("cards geeft een schatting per taal", async () => {
+    const { deck } = await makeDeck({ cards: 1 });
+    await translate(owner, deck.id, "fr");
+    const res = await request(app).post("/v2/translations/estimate").set(auth(owner))
+      .send({ deck_id: deck.id, cards: [{ question: "Hond", answer: "Dog" }] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.cards, 1);
+    assert.ok(res.body.estimate_usd > 0);
+    assert.deepEqual(res.body.languages, ["fr"]);
+    const bad = await request(app).post("/v2/translations/estimate").set(auth(owner))
+      .send({ deck_id: deck.id, cards: [{ question: 1 }] });
+    assert.equal(bad.status, 400);
+  });
+});
