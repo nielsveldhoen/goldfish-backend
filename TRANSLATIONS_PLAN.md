@@ -224,8 +224,16 @@ talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
   en `decks.translations` (`{lang: {status: running|ready|failed, title, description, blocks, by, at}}`),
   plus `decks.translatable` en `deck_language_choice(user_id, deck_id, language NULL = bron)`,
   `translation_reports`. Gaat zo vanzelf mee in sync/WS (`c.*`/`d.*`).
-- **"Nee" = trigger** `cards_drop_translations`: verandert vraag/antwoord/controle zonder dat de
-  vertalingen meekomen, dan worden ze NULL. De app doet lokaal hetzelfde (CardLocal.updateCard).
+- **"Nee" = verouderd** (migratie 057, besluit Niels 11-12; 056 haalde ze weg): trigger
+  `cards_drop_translations` zet bij een tekstwijziging zonder nieuwe vertalingen `stale: true` op elke
+  taal. Verouderde kaarten worden nog gevraagd, met elke keer een waarschuwing in de vraagbubbel en een
+  label; "Bijwerken" vertaalt ontbrekende én verouderde kaarten. De app doet lokaal hetzelfde.
+- **Cache**: de app bewaart per kaart alleen de vertaling waarin je oefent (CardLocal); bij een
+  taalwissel haalt hij die op via `GET /translations/decks/:id/cards/:lang`, dat ook "Kaarten bekijken"
+  voor andere talen voedt.
+- **Andere talen en batches**: kanten in een andere taal (spraakinstellingen) blijven letterlijk;
+  taaltags moeten ongewijzigd terugkomen; een mislukte batch blijft onvertaald (geen herkansing);
+  voortgang in `translations[lang].progress`. Bij te weinig tegoed een (nog lege) "Upgrade naar Pro".
 - **"Ja"** = `POST /translations/cards` via de schrijfwachtrij (`translate_cards`, ná de `update_card`);
   geen tegoed → laten vallen (kaart ontbreekt dan gewoon). De vraag komt centraal uit
   `CardRepository.updateCard/createCard(s)` (services/translation_prompt.dart), wijzigingen binnen ~1 s

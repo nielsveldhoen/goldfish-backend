@@ -118,7 +118,7 @@ describe("een taal toevoegen", () => {
 });
 
 describe("bronkaart aangepast", () => {
-  test("tekst anders → vertalingen weg (Nee); spraak of blok → blijven", async () => {
+  test("tekst anders → vertalingen verouderd (Nee, 057); spraak → ongemoeid", async () => {
     const { deck, cards } = await makeDeck({ cards: 2 });
     await translate(reader, deck.id, "fr");
     await translate(reader, deck.id, "de");
@@ -131,16 +131,19 @@ describe("bronkaart aangepast", () => {
     const res = await request(app).put(`/v2/cards/${cards[0].id}`).set(auth(editor))
       .send({ question: "Nieuwe vraag" });
     assert.equal(res.status, 200);
-    assert.equal(res.body.translations, null);
+    assert.equal(res.body.translations.fr.stale, true);
+    assert.equal(res.body.translations.de.stale, true);
+    assert.match(res.body.translations.fr.question, /Vraag 0/, "de oude vertaling blijft staan");
 
     const check = await request(app).put(`/v2/cards/${cards[1].id}`).set(auth(editor))
       .send({ answer_check: { accepted: ["iets"] } });
-    assert.equal(check.body.translations, null, "controle is ook tekst");
+    assert.equal(check.body.translations.fr.stale, true, "controle is ook tekst");
 
     const overview = await request(app).get(`/v2/translations/decks/${deck.id}`).set(auth(reader));
     assert.equal(overview.status, 200);
     const fr = overview.body.languages.find((l) => l.language === "fr");
-    assert.equal(fr.missing, 2);
+    assert.equal(fr.missing, 0);
+    assert.equal(fr.stale, 2);
   });
 
   test("Ja: de schrijver laat de kaart opnieuw vertalen in alle talen; een lezer mag dat niet", async () => {
@@ -161,6 +164,7 @@ describe("bronkaart aangepast", () => {
     const c = await cardRow(cards[0].id);
     assert.equal(c.translations.fr.answer, "[fr] Ander antwoord");
     assert.equal(c.translations.de.answer, "[de] Ander antwoord");
+    assert.equal(c.translations.fr.stale, undefined, "opnieuw vertaald = niet meer verouderd");
     // Alleen deze kaart, en de decktekst niet opnieuw.
     const asked = fakeCalls.filter((f) => f.task === "translate").flatMap((f) => f.data.cards);
     assert.equal(asked.length, 2);
@@ -183,7 +187,7 @@ describe("bronkaart aangepast", () => {
     assert.equal(c.translations.fr.answer, "[fr] Nieuw");
   });
 
-  test("bijwerken door een volger: alleen de ontbrekende kaarten, eigen tegoed", async () => {
+  test("bijwerken door een volger: alleen ontbrekende en verouderde kaarten, eigen tegoed", async () => {
     const { deck, cards } = await makeDeck({ cards: 3 });
     await translate(owner, deck.id, "fr");
     await request(app).put(`/v2/cards/${cards[2].id}`).set(auth(owner)).send({ question: "Anders" });
@@ -327,13 +331,15 @@ describe("tellers", () => {
   test("in een vertaling tellen ontbrekende kaarten niet mee", async () => {
     const { deck, cards } = await makeDeck({ cards: 3 });
     await translate(owner, deck.id, "fr");
+    // Verouderd telt mee (wordt nog gevraagd), een nieuwe kaart zonder vertaling niet.
     await request(app).put(`/v2/cards/${cards[0].id}`).set(auth(owner)).send({ question: "Anders" });
+    await createCardWith(deck.id, "Nieuw", "New");
     const count = async () => (await request(app).get("/v2/review/decks/summary").set(auth(reader)))
       .body.find((d) => d.id === deck.id);
-    assert.equal(Number((await count()).total_count), 3);
+    assert.equal(Number((await count()).total_count), 4);
     await request(app).put(`/v2/translations/choice/${deck.id}`).set(auth(reader)).send({ language: "fr" });
     const row = await count();
-    assert.equal(Number(row.total_count), 2);
+    assert.equal(Number(row.total_count), 3);
     assert.equal(row.chosen_language, "fr");
     assert.ok(row.translations.fr);
   });
@@ -421,5 +427,22 @@ describe("batches", () => {
     const ov = await request(app).get(`/v2/translations/decks/${deck.id}`).set(auth(reader));
     assert.equal(ov.body.languages[0].missing, AI_LIMITS.TRANSLATE_CHUNK_CARDS);
     assert.equal(ov.body.languages[0].requested_by, undefined);
+  });
+});
+
+describe("kaarten in één taal", () => {
+  test("lezer haalt de kaarten van een taal op; onbekende taal 404", async () => {
+    const { deck, cards } = await makeDeck({ cards: 2 });
+    await translate(owner, deck.id, "fr");
+    const res = await request(app).get(`/v2/translations/decks/${deck.id}/cards/fr`).set(auth(reader));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.cards.length, 2);
+    const one = res.body.cards.find((c) => c.id === cards[0].id);
+    assert.equal(one.translation.question, "[fr] Vraag 0");
+    assert.equal(res.body.can_edit, false);
+    const none = await request(app).get(`/v2/translations/decks/${deck.id}/cards/de`).set(auth(reader));
+    assert.equal(none.status, 404);
+    const stranger_ = await request(app).get(`/v2/translations/decks/${deck.id}/cards/fr`).set(auth(stranger));
+    assert.equal(stranger_.status, 404);
   });
 });

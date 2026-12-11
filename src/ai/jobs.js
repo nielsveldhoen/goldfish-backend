@@ -893,8 +893,10 @@ async function runTranslate(job, ctx) {
     [job.deck_id, job.card_ids]
   )).rows;
   // Opgegeven kaarten: altijd (opnieuw); anders alleen wat ontbreekt.
+  // Ontbrekend of verouderd (bron aangepast na het vertalen, 057).
   const todo = new Map(langs.map((l) => [l,
-    job.card_ids.length ? all : all.filter((c) => !c.translations?.[l])]));
+    job.card_ids.length ? all
+      : all.filter((c) => !c.translations?.[l] || c.translations[l].stale === true)]));
   await setTotal(job, [...todo.values()].reduce((n, l) => n + l.length, 0));
 
   const deckSpeech = cleanSpeech(deckRow.speech) ?? {};

@@ -53,6 +53,7 @@ function requireAi(req, res, next) {
 }
 
 const isLang = (l) => typeof l === "string" && isDeckLanguage(l);
+const needsUpdate = (card, lang) => !card.translations?.[lang] || card.translations[lang].stale === true;
 
 async function loadDeck(deckId, userId, db = pool) {
   if (typeof deckId !== "string" || !UUID_RE.test(deckId)) return null;
@@ -81,7 +82,8 @@ async function cardsToTranslate(deckId, languages, cardIds, { missing }) {
        AND (cardinality($2::uuid[]) = 0 OR id = ANY($2::uuid[]))`,
     [deckId, cardIds]
   );
-  return languages.map((l) => (missing ? rows.filter((c) => !c.translations?.[l]) : rows));
+  // "Ontbreekt" = geen vertaling of een verouderde (bron aangepast, 057).
+  return languages.map((l) => (missing ? rows.filter((c) => needsUpdate(c, l)) : rows));
 }
 
 // Wat de schatting over het deck moet weten: welke kanten in een andere taal
@@ -338,6 +340,7 @@ router.get("/decks/:deckId", authMiddleware, async (req, res) => {
     const counts = await pool.query(
       `SELECT l.language,
               COUNT(c.id) FILTER (WHERE NOT (COALESCE(c.translations, '{}'::jsonb) ? l.language))::int AS missing,
+              COUNT(c.id) FILTER (WHERE (c.translations->l.language->>'stale')::boolean IS TRUE)::int AS stale,
               COUNT(c.id) FILTER (WHERE c.translations->l.language->>'source' = 'ai')::int AS ai,
               COUNT(c.id) FILTER (WHERE c.translations->l.language->>'source' = 'reviewed')::int AS reviewed,
               COUNT(c.id) FILTER (WHERE c.translations->l.language->>'source' = 'human')::int AS human
@@ -368,10 +371,39 @@ router.get("/decks/:deckId", authMiddleware, async (req, res) => {
         progress: deck.translations[l]?.progress ?? null,
         created_at: deck.translations[l]?.at ?? null,
         missing: byLang.get(l)?.missing ?? 0,
+        // Bron aangepast na het vertalen: wordt nog gevraagd, met waarschuwing.
+        stale: byLang.get(l)?.stale ?? 0,
         sources: { ai: byLang.get(l)?.ai ?? 0, reviewed: byLang.get(l)?.reviewed ?? 0, human: byLang.get(l)?.human ?? 0 },
       })),
       reports,
     });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ========================
+// DE KAARTEN IN ÉÉN TAAL (lezer)
+// ========================
+// De app bewaart alleen de taal waarin je oefent; "Kaarten bekijken" voor
+// een andere taal haalt ze hier op.
+router.get("/decks/:deckId/cards/:lang", authMiddleware, async (req, res) => {
+  const { lang } = req.params;
+  if (!isLang(lang)) return res.status(400).json({ error: "language must be a language code" });
+  try {
+    const deck = await loadDeck(req.params.deckId, req.user.id);
+    if (!deck) return res.status(404).json({ error: "Deck not found" });
+    if (!deck.translations?.[lang]) {
+      return res.status(404).json({ error: "No such translation", code: "translation_not_found" });
+    }
+    const { rows } = await pool.query(
+      `SELECT id, question, answer, sort_key, translations->$2 AS translation
+       FROM cards WHERE deck_id = $1 AND deleted_at IS NULL
+       ORDER BY sort_key NULLS LAST, created_at, id`,
+      [deck.id, lang]
+    );
+    res.json({ language: lang, can_edit: deck.can_edit, cards: rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });
