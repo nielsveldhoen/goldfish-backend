@@ -1,14 +1,20 @@
 # Vraagsjablonen voor inzicht, en meerkeuze
 
-Stand 2026-12-11: **plan, nog niets gebouwd.** Uitgewerkt met Niels op 11-12 (twee gesprekken:
-de sjablonen zelf, en meerkeuze voor foto-/geluiddecks).
+Stand 2026-12-11: **plan, nog niets gebouwd.** Uitgewerkt met Niels op 11-12.
 
-Twee delen die los van elkaar te bouwen zijn:
+Besluiten Niels (11-12):
 
-- **Deel 1 — Meerkeuze voor gewone kaarten**, zonder AI. Klein, kan eerst. Vooral voor de
-  vogeldecks (foto/geluid → naam), maar werkt op elk deck.
-- **Deel 2 — Vraagsjablonen** die de AI maakt tegelijk met de kennistekst/combitext. Daaruit
-  komen inzichtvragen zonder AI-call per sessie, en meerkeuzevragen met goede afleiders.
+- **Eerst de sjablonen, dan meerkeuze.** Sjablonen maakt de AI; dat kan alleen iemand met
+  bewerkrecht. Daarna is meerkeuze uit die sjablonen voor **iedereen** met leestoegang beschikbaar
+  (ook volgers van een publiek of gedeeld deck).
+- **Checkbox Sonnet/Haiku** bij het maken van sjablonen, zodat Niels het verschil kan zien.
+- **Meerkeuze telt (nog) niet mee** in de score: geen SRS-wijziging, geen inzichtscore. Puur oefenen.
+
+Twee delen, in deze volgorde:
+
+- **Deel 1 — Vraagsjablonen** die de AI maakt tegelijk met de kennistekst/combitext. Daaruit
+  komen inzichtvragen zonder AI-call per sessie.
+- **Deel 2 — Meerkeuze uit de sjablonen**, voor iedereen die het deck kan lezen.
 
 ---
 
@@ -25,31 +31,7 @@ Twee delen die los van elkaar te bouwen zijn:
 
 ---
 
-## Deel 1 — Meerkeuze voor gewone kaarten (zonder AI)
-
-**Idee:** in plaats van het antwoord te typen kies je uit 4 opties. De afleiders zijn antwoorden
-van andere kaarten uit **hetzelfde blok**, aangevuld uit hetzelfde deck: bij de vogels dus
-soorten uit dezelfde groep, niet één overduidelijk foute.
-
-- Alles in de app, ook offline: de kaarten staan al in Hive.
-- Een afleider mag nooit goed zijn: overslaan als hij volgens `CardCheck.matches` (accepted,
-  normalisatie) ook als goed telt, of als twee kaarten hetzelfde antwoord hebben.
-- Te weinig andere antwoorden (< 3) → die kaart gewoon als typvraag.
-- Geschikt vooral voor kaarten met een kort antwoord (een naam, een woord, een jaartal). Lange
-  antwoorden → typvraag.
-- In de reviewchat: vier knoppen onder de vraag (met foto/geluid zoals nu). Na de keuze: goed/fout
-  meteen, zonder AI-controle.
-
-**Open (keuze Niels):**
-
-1. Wie zet meerkeuze aan: de leerder per deck (ook bij alleen-lezen decks zoals de vogels) —
-   *advies* — of de eigenaar als decksetting, of eigenaar als standaard en leerder kan wisselen.
-2. Hoe telt een goed meerkeuze-antwoord in de SRS: lichter dan getypt (als "moeilijk maar goed",
-   kaart komt eerder terug) — *advies* — of gelijk, of telt niet (alleen oefenen).
-
----
-
-## Deel 2 — Vraagsjablonen
+## Deel 1 — Vraagsjablonen
 
 ### Gemaakt door de AI, samen met de tekst
 
@@ -109,7 +91,17 @@ hoofdstad), vragen over vergelijken en onderscheiden.
   - Een goed antwoord dat lokaal fout telde maar `answer_check` goed vond, komt bij de varianten.
   - De app werkt het blob bij en zet het terug.
 
-### Meerkeuze uit de sjablonen
+---
+
+## Deel 2 — Meerkeuze uit de sjablonen
+
+Beschikbaar voor iedereen met leestoegang zodra het deck (of de combinatie) sjablonen heeft;
+alles in de app, ook offline. In de reviewchat/oefening vier knoppen onder de vraag (met foto/geluid
+zoals nu); na de keuze meteen goed/fout, zonder AI-controle.
+
+**Telt niet mee** (besluit Niels 11-12): een meerkeuze-antwoord verandert niets aan de SRS of de
+inzichtscore. Later eventueel lichter dan een getypt antwoord.
+
 
 De afleiders zitten al in het sjabloon, en zijn beter dan willekeurige:
 
@@ -121,13 +113,25 @@ De afleiders zitten al in het sjabloon, en zijn beter dan willekeurige:
 - **Nooit een goed antwoord als afleider:** alles wat volgens de goede varianten of `CardCheck.matches`
   ook goed is, valt af.
 - Vervangt voor decks met sjablonen de AI-call van `POST /insight/quiz`: meerkeuze wordt gratis en offline.
+- Decks zonder sjablonen: geen meerkeuze (of de bestaande AI-oefening). Later eventueel afleiders uit
+  antwoorden van andere kaarten in hetzelfde blok, zonder AI.
+- Vogeldecks: de eigenaar is de systeemgebruiker `goldfish`, dus sjablonen (soort C, "verwar je niet
+  met …", en afleiders uit hetzelfde blok) maakt de generator (scripts/decks), niet de app.
 
-### Model en kosten (open, keuze Niels)
+### Model: checkbox Sonnet/Haiku (besluit Niels 11-12)
 
-Advies: **Sonnet voor het maken en een expliciete "opnieuw maken"** van sjablonen; gewone updates
-en alle dagelijkse calls blijven Haiku. Dat is een uitzondering op het besluit van 20-11 (Haiku
-enig model). Waarom: een fout in een slotwaarde herhaalt zich in tientallen zinnen, en het is
-eenmalig per deckversie (volgers van een publiek deck delen het).
+Bij "Kennistekst + sjablonen maken" (en "opnieuw maken") een **checkbox "Met Sonnet"**, zodat Niels
+het verschil tussen Sonnet en Haiku kan zien. Voorlopig alleen voor admins (`requireAdmin`,
+ADMIN_USERS); voor de rest blijft het Haiku (besluit 20-11). Standaard uit.
+
+- De job krijgt een `model`-keuze mee; de server accepteert Sonnet alleen van een admin en logt het
+  model in `ai_usage` zoals nu, zodat de kosten per model te vergelijken zijn.
+- Bij de opgeslagen sjablonen staat met welk model ze gemaakt zijn (`made_with`), zichtbaar in de
+  app, zodat je twee versies naast elkaar kunt leggen.
+- Gewone updates en alle dagelijkse calls blijven Haiku.
+- Waarom Sonnet kan lonen: een fout in een slotwaarde herhaalt zich in tientallen zinnen, en het is
+  eenmalig per deckversie (volgers delen het). Na de vergelijking beslist Niels of Sonnet de standaard
+  voor deze job wordt.
 
 Schatting (Sonnet 5.5 $2/$10, Haiku 5.5 $0,10/$0,50 per miljoen tokens in/uit):
 
@@ -145,16 +149,15 @@ round(avg(shadow_cost_usd),4) FROM ai_usage WHERE created_at > now() - interval 
 
 - Een volger van een publiek deck mag het gedeelde blob niet bewerken: zijn "klopt niet" blijft
   lokaal, tenzij volgers zulke meldingen naar de editor mogen sturen.
-- Vogeldecks: sjablonen (soort C, en "verwar je niet met …") kan alleen de eigenaar (systeemgebruiker
-  `goldfish`) maken — dus in de generator (scripts/decks), niet in de app.
 
 ---
 
 ## Volgorde
 
-1. Deel 1 (meerkeuze uit andere kaarten) — los, zonder AI, klein.
-2. Deel 2: prompt + opslag van `templates` in de kennistekst-job, alleen soort B (feitentabel)
-   en D (vragenbank) — het makkelijkst te controleren.
-3. Sessie in de app met sjabloonvragen en lokaal nakijken; meerkeuze uit sjablonen.
-4. Soort A (zinsbouw) en de combitext-sjablonen.
+1. Deel 1: prompt + opslag van `templates` in de kennistekst-job, met de checkbox Sonnet/Haiku.
+   Eerst soort B (feitentabel) en D (vragenbank) — het makkelijkst te beoordelen.
+2. Deel 2: meerkeuze uit die sjablonen voor iedereen met leestoegang (telt niet mee).
+3. Sessie met sjabloonvragen (inzicht) en lokaal nakijken.
+4. Soort A (zinsbouw), typische fouten per slot, en de combitext-sjablonen.
 5. "Klopt niet" en het bijleren van varianten.
+6. Vogeldecks: sjablonen uit de generator.
