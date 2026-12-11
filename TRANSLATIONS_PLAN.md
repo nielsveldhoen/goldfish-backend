@@ -241,8 +241,8 @@ talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
   wordt de gekozen taal.
 - **Niet gebouwd**: bibliotheekfilter op taal, decktitel/blokken van een vertaling bewerken in de app
   (route bestaat), kennistekst/inzichtvragen vertalen (open punt 4).
-- **Vogeldecks**: niet samengevoegd; `birds.mjs` bouwt alleen nl (`DECK_LANGS`), `publish.mjs --delete`
-  haalt de en/de/fr/es-decks weg. Vertalen kan nu per deck via de app.
+- **Vogeldecks**: niet samengevoegd; `birds.mjs` bouwt één deck per regio in zijn eigen taal (Nederland nl, Europa en), `publish.mjs --delete`
+  haalt de andere taaldecks weg. Vertalen kan nu per deck via de app.
 
 ## Vogeldecks samenvoegen (oorspronkelijk plan, niet zo gedaan)
 
