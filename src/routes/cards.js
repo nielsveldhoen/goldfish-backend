@@ -14,6 +14,7 @@ import {
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
 import { invalidMediaInput, resolveMedia } from "../utils/cardMedia.js";
+import { mediaIds, releaseMedia } from "../utils/mediaCleanup.js";
 import { invalidCardText } from "../utils/cardText.js";
 import { blockIdsOf, parentMap, blocksOf, pruneDeck } from "../utils/deckBlocks.js";
 import { touchCards } from "../utils/cardDeps.js";
@@ -313,7 +314,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
          AND c.deck_id = d.id
          AND ${canEditDeckSql("d", "$2")}
          AND c.deleted_at IS NULL
-       RETURNING c.id, c.deck_id, c.deleted_at`,
+       RETURNING c.id, c.deck_id, c.deleted_at, c.media`,
       [ids, req.user.id]
     );
 
@@ -334,6 +335,10 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     }
 
     await client.query("COMMIT");
+
+    // Foto's en geluid horen bij de kaart: meteen weg (mediaCleanup.js).
+    releaseMedia(result.rows.flatMap((r) => mediaIds(r.media)), req.user.id);
+    for (const row of result.rows) delete row.media;
 
     // De schrijver (alle devices) krijgt de hele batch; de overige
     // betrokkenen per deck apart — de batch kan meerdere decks met
@@ -454,6 +459,12 @@ router.put("/:id", authMiddleware, async (req, res) => {
     await client.query("COMMIT");
 
     const updated = result.rows[0];
+    // Van de kaart gehaald = weg (mediaCleanup.js).
+    if (media !== undefined) {
+      const kept = new Set(mediaIds(updated.media));
+      const removed = mediaIds(card.media).filter((m) => !kept.has(m));
+      if (removed.length) releaseMedia(removed, req.user.id);
+    }
     broadcastDeck(updated.deck_id, "card_updated", updated)
       .catch((err) => console.error("[cards] broadcast failed:", err));
     res.json(updated);
@@ -489,7 +500,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
          AND c.deck_id = d.id
          AND ${canEditDeckSql("d", "$2")}
          AND c.deleted_at IS NULL
-       RETURNING c.id, c.deck_id, c.deleted_at`,
+       RETURNING c.id, c.deck_id, c.deleted_at, c.media`,
       [id, req.user.id]
     );
 
@@ -510,6 +521,9 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     const dependents = await removeEdgesOfCards(client, [id]);
 
     await client.query("COMMIT");
+
+    // Foto's en geluid horen bij de kaart: meteen weg (mediaCleanup.js).
+    releaseMedia(mediaIds(result.rows[0].media), req.user.id);
 
     broadcastCardRows("card_updated", dependents);
     broadcastDeckRows(dependents.decks);

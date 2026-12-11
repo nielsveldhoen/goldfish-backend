@@ -1,6 +1,7 @@
 import { pool } from "../db.js";
 import { TOMBSTONE_RETENTION_DAYS } from "../config/retention.js";
 import { AI_LIMITS } from "../config/ai.js";
+import { sweepUnusedMedia } from "../utils/mediaCleanup.js";
 
 // Hard-delete soft-deletes (tombstones) die ouder zijn dan de retentie. Houdt
 // de garantie-grens schoon op precies `now() - retentionDays`: jongere
@@ -111,12 +112,22 @@ export async function purgeTombstones(retentionDays = TOMBSTONE_RETENTION_DAYS) 
 
     await client.query("COMMIT");
 
+    // Eigen foto's/geluid die geen kaart meer gebruikt (AI splitst/voegt
+    // samen, topo, verwijderd account, nooit op een kaart gezet). Na de
+    // COMMIT, want bestanden weggooien kan niet terug.
+    let mediaFiles = 0;
+    try {
+      mediaFiles = await sweepUnusedMedia();
+    } catch (err) {
+      console.error("[purgeTombstones] media opruimen mislukt:", err);
+    }
+
     const expiredAuthTokens = Number(authTokens.rows[0].count);
     console.log(
       `[purgeTombstones] purged progress=${progress.rowCount}, ` +
         `cards=${cards.rowCount}, decks=${decks.rowCount}, ` +
         `shares=${shares.rowCount}, groups=${groups.rowCount}, ` +
-        `swept orphans=${orphanSweep.rowCount}, ` +
+        `swept orphans=${orphanSweep.rowCount}, media files=${mediaFiles}, ` +
         `expired auth tokens=${expiredAuthTokens} (retention ${days}d)`
     );
 
@@ -129,6 +140,7 @@ export async function purgeTombstones(retentionDays = TOMBSTONE_RETENTION_DAYS) 
       sweptOrphans: orphanSweep.rowCount,
       expiredAuthTokens,
       aiProposals: aiProposals.rowCount,
+      mediaFiles,
     };
   } catch (err) {
     await client.query("ROLLBACK");

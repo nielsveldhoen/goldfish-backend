@@ -1,4 +1,5 @@
 import express from "express";
+import { mediaIds, releaseMedia } from "../utils/mediaCleanup.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { broadcast, broadcastDeck } from "../ws.js";
@@ -535,7 +536,11 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       [id]
     );
 
+    // Foto's en geluid van de kaarten: na de COMMIT weg (mediaCleanup.js).
+    const deckMedia = await client.query(
+      `SELECT media FROM cards WHERE deck_id = $1 AND media IS NOT NULL`, [id]);
     await client.query("COMMIT");
+    releaseMedia(deckMedia.rows.flatMap((r) => mediaIds(r.media)), req.user.id);
 
     // deleted_at mee in de payload: broadcast() gebruikt de DB-timestamp als
     // server_time, zodat WS- en REST-sync dezelfde klokbron delen. Recipients
@@ -625,7 +630,12 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
       );
     }
 
+    const bulkMedia = deleteIds.length === 0 ? { rows: [] } : await client.query(
+      `SELECT media FROM cards WHERE deck_id = ANY($1::uuid[]) AND media IS NOT NULL`,
+      [deleteIds]);
     await client.query("COMMIT");
+    // Foto's en geluid van de verwijderde decks: meteen weg (mediaCleanup.js).
+    releaseMedia(bulkMedia.rows.flatMap((r) => mediaIds(r.media)), req.user.id);
 
     // Owner (alle devices) krijgt de hele batch in één event; recipients per
     // deck apart — de ontvangerskring verschilt per deck. Geörphande decks

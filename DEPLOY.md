@@ -377,6 +377,12 @@ upload in `backend/media/` op fedora én meteen op de server (rsync met de serve
 `src/utils/mediaPush.js`); lukt dat laatste niet, dan mislukt de upload. Let op: `.jpg` serveert
 de server pas na een backend-deploy (oude code kent alleen webp/m4a).
 
+Een eigen foto/geluid hoort bij zijn kaart: kaart (of niet-gedeeld deck) weg, of de foto van de
+kaart gehaald → bestand meteen weg, lokaal én (vanuit dev.sh) op de server (`src/utils/mediaCleanup.js`).
+Een vrijgegeven gedeeld deck houdt zijn foto's voor de volgers. De rest (AI splitsen/samenvoegen,
+verwijderd account, nooit op een kaart gezet) ruimt de dagelijkse purgeTombstones-ronde op.
+De vogelbestanden hebben geen uploadrij en blijven altijd staan.
+
 ## Wat je op een nieuwe machine nodig hebt
 
 De volledige opzet — tooling, sleutels, lokale database, `src/.env` — staat stap voor stap in

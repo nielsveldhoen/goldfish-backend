@@ -285,3 +285,101 @@ describe("opslag na deck verwijderen", () => {
     }
   });
 });
+
+describe("een foto hoort bij zijn kaart: weg met de kaart", () => {
+  const H = { "X-Client-Build": "999999" };
+  const auth = (u) => ({ ...H, Authorization: `Bearer ${tokenFor(u.id)}` });
+  const fileOf = (up) => path.join(DIR, `${up.id}.${up.ext}`);
+  const exists = (f) => fs.access(f).then(() => true, () => false);
+  // releaseMedia loopt na het antwoord; even wachten.
+  async function settled(f, want) {
+    for (let i = 0; i < 50; i++) {
+      if ((await exists(f)) === want) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return (await exists(f)) === want;
+  }
+  // Elke test een eigen foto (andere hash), zodat ze elkaar niet raken.
+  let n = 0;
+  const freshJpeg = () => Buffer.concat([jpeg, Buffer.from(`uniek-${Date.now()}-${n++}`)]);
+  const attach = (u, cardId, up) => request(app).put(`/v2/cards/${cardId}`).set(auth(u))
+    .send({ media: { question: [{ id: up.id, ext: up.ext }] } });
+
+  let user, follower;
+  before(async () => { user = await createUser(); follower = await createUser(); });
+  after(async () => { await cleanupUser(follower.id); await cleanupUser(user.id); });
+
+  test("kaart verwijderen → bestand en uploadrij weg", async () => {
+    const d = await createDeck(user.id);
+    const c = await createCardWith(d.id, "v", "a");
+    const up = (await upload(user, "image", freshJpeg())).body;
+    assert.equal((await attach(user, c.id, up)).status, 200);
+    assert.equal((await request(app).delete(`/v2/cards/${c.id}`).set(auth(user))).status, 200);
+    assert.ok(await settled(fileOf(up), false), "bestand weg");
+    const { rowCount } = await pool.query(`SELECT 1 FROM media_uploads WHERE media_id = $1`, [up.id]);
+    assert.equal(rowCount, 0);
+  });
+
+  test("dezelfde foto op twee kaarten: pas weg als de laatste weg is", async () => {
+    const d = await createDeck(user.id);
+    const c1 = await createCardWith(d.id, "v1", "a");
+    const c2 = await createCardWith(d.id, "v2", "a");
+    const up = (await upload(user, "image", freshJpeg())).body;
+    await attach(user, c1.id, up);
+    await attach(user, c2.id, up);
+    await request(app).delete(`/v2/cards/${c1.id}`).set(auth(user));
+    assert.ok(await settled(fileOf(up), true), "nog op c2");
+    await request(app).post(`/v2/cards/bulk-delete`).set(auth(user)).send({ card_ids: [c2.id] });
+    assert.ok(await settled(fileOf(up), false), "nu weg");
+  });
+
+  test("foto van de kaart halen → weg", async () => {
+    const d = await createDeck(user.id);
+    const c = await createCardWith(d.id, "v", "a");
+    const up = (await upload(user, "image", freshJpeg())).body;
+    await attach(user, c.id, up);
+    const res = await request(app).put(`/v2/cards/${c.id}`).set(auth(user)).send({ media: null });
+    assert.equal(res.status, 200);
+    assert.ok(await settled(fileOf(up), false));
+  });
+
+  test("deck verwijderen: weg; gedeeld (vrijgegeven) deck: blijft voor de volgers", async () => {
+    const own = await createDeck(user.id);
+    const shared = await createDeck(user.id);
+    const c1 = await createCardWith(own.id, "v", "a");
+    const c2 = await createCardWith(shared.id, "v", "a");
+    await createAcceptedShare(shared.id, user.id, follower.id, { kind: "subscribed" });
+    const up1 = (await upload(user, "image", freshJpeg())).body;
+    const up2 = (await upload(user, "image", freshJpeg())).body;
+    await attach(user, c1.id, up1);
+    await attach(user, c2.id, up2);
+    await request(app).delete(`/v2/decks/${own.id}`).set(auth(user));
+    assert.ok(await settled(fileOf(up1), false), "eigen deck: weg");
+    const res = await request(app).delete(`/v2/decks/${shared.id}`).set(auth(user));
+    assert.equal(res.body.orphaned, true);
+    assert.ok(await settled(fileOf(up2), true), "volger houdt de foto");
+  });
+
+  test("een bestand zonder uploadrij (vogeldeck) blijft altijd staan", async () => {
+    const id = "9e".repeat(32);
+    const file = path.join(DIR, `${id}.webp`);
+    await fs.writeFile(file, "RIFF-vogel");
+    const d = await createDeck(user.id);
+    const c = await createCardWith(d.id, "v", "a");
+    await pool.query(`UPDATE cards SET media = $2::jsonb WHERE id = $1`,
+      [c.id, JSON.stringify({ question: [{ id, ext: "webp", kind: "image" }], answer: [] })]);
+    await request(app).delete(`/v2/cards/${c.id}`).set(auth(user));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(await exists(file));
+  });
+
+  test("dagelijkse veegronde: oude losse upload weg, verse blijft", async () => {
+    const { sweepUnusedMedia } = await import("../src/utils/mediaCleanup.js");
+    const old = (await upload(user, "image", freshJpeg())).body;
+    const fresh = (await upload(user, "image", freshJpeg())).body;
+    await pool.query(`UPDATE media_uploads SET created_at = NOW() - INTERVAL '2 days' WHERE media_id = $1`, [old.id]);
+    await sweepUnusedMedia();
+    assert.equal(await exists(fileOf(old)), false);
+    assert.equal(await exists(fileOf(fresh)), true);
+  });
+});
