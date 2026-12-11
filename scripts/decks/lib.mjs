@@ -188,6 +188,30 @@ export async function makeImage(info) {
 }
 
 /**
+ * Piepkleine voorvertoning (1–3 KB WebP) van een gemaakte foto: de grootste
+ * langste zijde (200 → 64 px) die onder PREVIEW_MAX bytes blijft. Om iets te
+ * tonen terwijl de echte foto nog laadt, of in lijsten.
+ */
+export const PREVIEW_MAX = 3000;
+export async function makePreview(img) {
+  const key = `prev:v1:${PREVIEW_MAX}:` + img.id;
+  const c = (await madeCache())[key];
+  if (c && await stillThere(c)) return c;
+  const src = path.join(MEDIA_DIR, `${img.id}.${img.ext}`);
+  const tmp = path.join(CACHE_DIR, `tmp-${process.pid}-prev.webp`);
+  let size = 0;
+  for (size of [200, 176, 160, 144, 128, 112, 96, 80, 64]) {
+    await run("ffmpeg", ["-y", "-v", "error", "-i", src, "-frames:v", "1",
+      "-vf", `scale=${size}:${size}:force_original_aspect_ratio=decrease`,
+      "-c:v", "libwebp", "-quality", "50", "-compression_level", "6", tmp]);
+    if ((await fs.stat(tmp)).size <= PREVIEW_MAX) break;
+  }
+  const v = (await probe(tmp)).streams.find((s) => s.codec_type === "video");
+  const { id, bytes } = await store(tmp, "webp");
+  return remember(key, { id, ext: "webp", w: v.width, h: v.height, bytes });
+}
+
+/**
  * Geluid → AAC in .m4a (speelt overal, ook op iOS): mono, 64 kbps, stilte aan
  * het begin eraf, hooguit 20 s met fade-out, luidheid gelijkgetrokken.
  */

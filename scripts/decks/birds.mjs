@@ -16,7 +16,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
-  OUT_DIR, getJson, sparql, commonsName, commonsInfo, licenseOk, makeImage, makeAudio,
+  OUT_DIR, getJson, sparql, commonsName, commonsInfo, licenseOk, makeImage, makePreview, makeAudio,
   stableId, sortKey, capFirst,
 } from "./lib.mjs";
 
@@ -222,7 +222,11 @@ async function pickMedia(list, wd) {
     if (!w) continue;
     const img = choose(w.img, imgInfo);
     if (img) {
-      try { s.image = { ...(await makeImage(img)), credit: credit(img) }; }
+      try {
+        const m = await makeImage(img);
+        const { bytes, ...preview } = await makePreview(m);
+        s.image = { ...m, preview, credit: credit(img) };
+      }
       catch (e) { console.warn(`  foto ${img.name}: ${e.message}`); }
     }
     const snd = choose(w.snd, sndInfo);
