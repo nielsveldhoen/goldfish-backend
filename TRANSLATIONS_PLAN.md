@@ -1,6 +1,6 @@
 # Vertalingen van decks — plan
 
-Status: **plan, niets gebouwd** (2026-12-11). Eerst goedkeuring van Niels.
+Status: **plan, niets gebouwd** (2026-12-11; besluit 7 aangevuld dezelfde dag). Eerst goedkeuring van Niels.
 
 Eén deck, meerdere talen. Het deck wordt gemaakt in één taal (de *brontaal*,
 `decks.language`); iedereen die het deck kan zien kan er een vertaling bij
@@ -20,6 +20,14 @@ Congo zet ze zelf in het Frans of Lingala — voor iedereen die het deck ziet.
    kan iemand het deck in zijn eigen taal te sterk veranderen. **Alleen wie
    schrijfrecht op het deck heeft** (eigenaar, `can_edit`) past vertalingen aan.
 6. **De vertaling gaat van het AI-tegoed van de aanvrager.**
+7. **Een schrijver past een kaart aan** → hij krijgt de vraag of de AI alle
+   vertalingen van die kaart moet aanpassen (op zijn tegoed).
+   - **Ja**: alle talen van die kaart worden opnieuw vertaald.
+   - **Nee**: de vertalingen van die kaart worden **verwijderd**. Wie het deck
+     in zo'n taal volgt krijgt die kaart **niet meer gevraagd**; bij het deck
+     staat een waarschuwing dat de vertaling niet up-to-date is. Zo iemand
+     kan de ontbrekende kaarten **met zijn eigen tegoed in zijn taal**
+     laten bijwerken.
 
 ## Kernbeslissingen (voorstel)
 
@@ -44,14 +52,31 @@ Congo zet ze zelf in het Frans of Lingala — voor iedereen die het deck ziet.
   Vooraf een schatting; past die niet in wat er vandaag over is → 429
   `ai_daily_cap_reached` met de schatting erbij, er wordt niets half gestart.
   Indicatie: ~200 korte kaarten ≈ enkele centen.
-- **Brontekst verandert** (schrijver past de kaart aan, of nieuwe kaart):
-  - vertaling met bron `ai` → wordt **automatisch opnieuw gemaakt**, op het
-    tegoed van *de schrijver die de wijziging deed* (hij veroorzaakt het);
-  - heeft die schrijver geen AI of is zijn tegoed op → de kaart staat in die
-    taal als **verouderd**: de lezer ziet de brontekst met een melding, en
-    elke lezer van die taal kan "bijwerken" tikken (eigen tegoed);
-  - vertaling met bron `reviewed`/`human`/`external` → nooit overschreven,
-    alleen gemarkeerd als verouderd voor de schrijvers.
+- **Brontekst verandert** (besluit 7). Er bestaat dus geen "verouderde"
+  vertaling: een kaart is in een taal óf actueel vertaald, óf **ontbreekt**.
+  - De vraag komt alleen als het deck vertalingen heeft én de *tekst*
+    veranderde (vraag, antwoord, varianten/controle). Een blok, volgorde,
+    kern, media of afhankelijkheden aanpassen raakt de vertaling niet.
+  - Het dialoogje noemt de talen en de geschatte kosten. Geen
+    `ai_authoring` of tegoed te kort → alleen "Nee" (met de reden erbij).
+  - "Ja" geldt voor alle bronnen, ook `reviewed`/`human`/`external`: daarna
+    is de kaart in elke taal weer `ai` (het nakijken begint opnieuw).
+  - **Nieuwe kaart** in een deck met vertalingen: dezelfde vraag ("ook
+    vertalen naar …?").
+  - **Veel kaarten tegelijk** (AI-voorstellen accepteren, plakken, splitsen
+    en samenvoegen): één vraag voor de hele partij.
+  - Typen in de editor bewaart per veld; de vraag komt pas als je de kaart
+    verlaat (bewaard + tekst anders dan vóór het bewerken), niet per toetsaanslag.
+  - Een oudere app die de vraag niet kent: de server kiest "Nee" (veilig en
+    gratis).
+- **Ontbrekende kaarten voor de volger**: in zijn taal doet de kaart niet
+  mee — niet in sessies, niet in tellers. Voor de blokpoort telt hij als
+  niet-bestaand (houdt niets tegen), net als een kaart uit een inactief deck.
+  Zijn voortgang op die kaart blijft bewaard en telt weer mee zodra de
+  vertaling terug is. Bij het deck: "Vertaling niet up-to-date — N kaarten
+  ontbreken · Bijwerken (≈ €x van je tegoed)". Bijwerken = alleen de
+  ontbrekende kaarten in die taal, voor iedereen die die taal volgt.
+  Een schrijver ziet dezelfde melding per taal.
 - **Fout melden**: lezer tikt "meld vertaalfout" op een kaart → komt bij de
   schrijvers van het deck (zelfde weg als andere meldingen/WS). Plus de
   bestaande weg om schrijfrecht te vragen. Geen bewerkrecht voor lezers.
@@ -92,7 +117,6 @@ CREATE TABLE card_translations (
   answer       text NOT NULL,
   answer_check jsonb,                      -- vertaalde accepted/checkpunten
   source       text NOT NULL CHECK (source IN ('ai', 'reviewed', 'human', 'external')),
-  source_hash  text NOT NULL,              -- hash van de brontekst toen vertaald
   edited_by    uuid REFERENCES users(id) ON DELETE SET NULL,
   updated_at   timestamptz NOT NULL DEFAULT NOW(),
   deleted_at   timestamptz,
@@ -111,7 +135,8 @@ CREATE TABLE deck_language_choice (
 );
 ```
 
-*Verouderd* is geen kolom: `source_hash ≠ hash(huidige vraag+antwoord+check)`.
+*Ontbrekend* is geen kolom: een kaart zonder (levende) rij in die taal.
+Wie het deck in taal X volgt oefent alleen de kaarten met een rij in X.
 Zichtbaarheid is geen kolom: wie het deck kan lezen (`deckAccess`) ziet alle
 talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
 
@@ -126,19 +151,26 @@ talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
   Mislukt halverwege → status `failed`, wat klaar is blijft; opnieuw
   aanvragen doet alleen wat ontbreekt.
 - `GET /v2/decks/:id/translations` — talen, status, labels-samenvatting,
-  aantal verouderd.
+  aantal ontbrekende kaarten per taal.
 - `PUT /v2/cards/:id/translations/:lang { question, answer, answer_check }` —
-  alleen schrijfrecht. Bron wordt `reviewed` (was `ai`) of `human`;
-  `source_hash` = huidige brontekst (dus weer actueel).
+  alleen schrijfrecht. Bron wordt `reviewed` (was `ai`) of `human`.
 - `PUT /v2/decks/:id/translations/:lang` — titel/beschrijving/bloknamen,
   alleen schrijfrecht. `DELETE` — taal weg, alleen schrijfrecht.
-- `POST /v2/decks/:id/translations/:lang/refresh` — verouderde AI-kaarten
-  opnieuw, elke lezer, eigen tegoed.
+- `POST /v2/decks/:id/translations/:lang/fill` — de ontbrekende kaarten in
+  die taal vertalen; elke lezer, eigen tegoed (schatting vooraf, 429 als het
+  niet past).
 - `POST /v2/cards/:id/translations/:lang/report { text }` — fout melden.
 - `PUT /v2/decks/:id/language { language|null }` — eigen taalkeuze.
-- **Kaart bewerkt** (PUT cards, AI-voorstellen accepteren, nieuwe kaart):
-  na COMMIT voor elke taal met bron `ai` een kleine vertaaljob op het
-  tegoed van de schrijver; lukt dat niet, dan blijft hij verouderd.
+- **Kaart bewerkt of nieuw** (PUT/POST cards, bulk, AI-voorstellen
+  accepteren): veld `translations: "update" | "drop"` (ontbreekt = `drop`).
+  Veranderde de tekst niet, dan gebeurt er niets. `drop` → in dezelfde
+  transactie de vertalingen van die kaart(en) tombstonen. `update` → eerst
+  de dagcap controleren (429 → de app vraagt opnieuw, nu alleen "Nee"), dan
+  na COMMIT een vertaaljob op het tegoed van de schrijver; tot die klaar is
+  ontbreekt de kaart in die talen. Mislukt de job → de kaart blijft
+  ontbreken (de waarschuwing bij het deck vangt het op).
+- `GET /v2/decks/:id/translations/estimate?cards=…&lang=…` — geschatte
+  kosten voor de dialoogjes (schrijver: alle talen; volger: één taal).
 - **Sync**: `card_translations` en `deck_translations` gaan mee zoals de
   kaarten (updated_at-watermerk, tombstones) — alle talen, niet alleen de
   gekozen: een paar KB per taal, en wisselen werkt dan offline.
@@ -157,22 +189,29 @@ talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
 - **Hive**: box `card_translations` (sleutel `cardId|lang`) en
   `deck_translations`; taalkeuze per deck in de deck (lokaal + sync).
 - **Eén resolver** `CardText.of(card, lang)` → vraag/antwoord/check +
-  bron + verouderd. Alle plekken die nu `card.question`/`card.answer`
+  bron, of null als de kaart in die taal ontbreekt. Alle plekken die nu `card.question`/`card.answer`
   tonen of naar de AI sturen gaan hierdoor (review, chatbubbels, spraak,
   editor in leesmodus, dashboard-zoek). Dit is het grootste werk: eerst
-  inventariseren met grep, dan per plek.
+  inventariseren met grep, dan per plek. Sessieselectie
+  (`session_cards.dart`), tellers en de blokpoort laten ontbrekende kaarten
+  weg; de media-cache ook (`wantedMedia`: alleen wat je oefent).
 - **Deck openen / instellingen**: taalkiezer met de bestaande talen en
   "Vertaal naar …" (met kostenschatting en het label "AI-vertaling"). Bij
   een andere app-taal met bestaande vertaling: voorstel, niet automatisch.
-- **Review**: klein label "AI-vertaling" bij de kaart; bij verouderd de
-  brontekst met "vertaling verouderd — bijwerken" (eigen tegoed). Menu:
-  "meld vertaalfout".
+- **Review**: klein label "AI-vertaling" bij de kaart. Menu: "meld
+  vertaalfout".
+- **Deckkaart / startpaneel**: waarschuwing "Vertaling niet up-to-date — N
+  kaarten ontbreken" met "Bijwerken" (kostenschatting, eigen tegoed).
 - **Editor**:
   - lezer: ziet de gekozen taal, alleen-lezen (zoals nu de leesmodus);
   - schrijver: taalwisselaar bovenaan (bron + vertalingen). In een vertaling
     bewerk je vraag/antwoord/varianten; label per kaart (AI / nagekeken /
-    eigen), filter "verouderd" en "AI, nog niet nagekeken". Structuur
-    (blokken, volgorde, afhankelijkheden, media) alleen in de brontaal.
+    eigen), filter "ontbreekt" en "AI, nog niet nagekeken". Structuur
+    (blokken, volgorde, afhankelijkheden, media) alleen in de brontaal;
+  - schrijver past brontekst aan of maakt een kaart: dialoogje "Ook de
+    vertalingen aanpassen? (fr, ln — ≈ €x van je tegoed) · Ja / Nee, haal
+    ze weg" met de uitleg dat volgers in die talen de kaart dan niet meer
+    krijgen tot iemand bijwerkt.
 - **Meldingen** van vertaalfouten bij de schrijvers (zelfde plek als andere
   deckmeldingen).
 
@@ -199,8 +238,9 @@ Nu: per regio 10 decks (foto/geluid × 5 talen), kaart-ids per taal.
    nl-sr om "alleen brontaal" te controleren).
 3. App: Hive, resolver, taalkiezer, review met label. (Daarna is het
    bruikbaar voor lezers.)
-4. App: editor voor schrijvers (taalwisselaar, nakijken, verouderd).
-5. Verouderd/automatisch hervertalen, fout melden.
+4. App: editor voor schrijvers (taalwisselaar, nakijken, ontbrekend).
+5. Vraag bij aanpassen (update/drop), ontbrekend overslaan + waarschuwing
+   + bijwerken door volgers, fout melden.
 6. AI-routes in de gekozen taal; bibliotheekfilter.
 7. Vogeldecks samenvoegen (na Niels' akkoord op het overzetten).
 
@@ -208,8 +248,8 @@ Migratie 056 moet op productie vóór dev.sh met deze code draait.
 
 ## Open punten (default staat erbij)
 
-1. **Hervertalen na een bronwijziging**: op het tegoed van de schrijver, en
-   anders "bijwerken" door een lezer — *default zoals hierboven*.
+1. **"Ja" overschrijft ook nagekeken/eigen vertalingen** — *default: ja,
+   alles wordt weer AI; de schrijver koos er zelf voor*.
 2. **Gratis gebruikers zonder `ai_authoring`**: kunnen geen vertaling
    aanvragen, wel gebruiken — *default: ja zo*.
 3. **Mag de eigenaar vertalen uitzetten** (`translatable`) — *default: ja,
