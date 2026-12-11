@@ -20,19 +20,18 @@ import {
   stableId, sortKey, capFirst,
 } from "./lib.mjs";
 
-// Namen in al deze talen (antwoordvarianten, reviewpagina); decks alleen in
-// DECK_LANGS — andere talen komen als vertaling van het deck
-// (TRANSLATIONS_PLAN.md, besluit Niels 2026-12-11).
+// Namen in al deze talen (antwoordvarianten, reviewpagina); per regio één
+// deck in zijn eigen taal (`lang`) — andere talen komen als vertaling van het
+// deck (TRANSLATIONS_PLAN.md, besluit Niels 2026-12-11; Europa in het Engels).
 const LANGS = ["nl", "en", "de", "fr", "es"];
-const DECK_LANGS = ["nl"];
 
 const REGIONS = {
   nl: {
-    place: 7506, count: 150, blockSize: 50,
+    lang: "nl", place: 7506, count: 150, blockSize: 50,
     title: { nl: "Vogels van Nederland", en: "Birds of the Netherlands", de: "Vögel der Niederlande", fr: "Oiseaux des Pays-Bas", es: "Aves de los Países Bajos" },
   },
   europe: {
-    place: 97391, count: 200, blockSize: 50,
+    lang: "en", place: 97391, count: 200, blockSize: 50,
     title: { nl: "Vogels van Europa", en: "Birds of Europe", de: "Vögel Europas", fr: "Oiseaux d'Europe", es: "Aves de Europa" },
   },
 };
@@ -350,7 +349,7 @@ for (const key of keys.length ? keys : Object.keys(REGIONS)) {
   const wd = await wikidata(species);
   console.log(`  Wikidata: ${wd.size} soorten gevonden`);
   const stats = await pickMedia(species, wd);
-  const decks = DECK_LANGS.flatMap((lang) => ["photo", "sound"].map((kind) => buildDeck(key, region, species, wd, lang, kind)));
+  const decks = ["photo", "sound"].map((kind) => buildDeck(key, region, species, wd, region.lang, kind));
   for (const d of decks) {
     await fs.writeFile(path.join(OUT_DIR, `birds-${key}-${d.kind === "photo" ? "photos" : "sounds"}-${d.deck.language}.json`), JSON.stringify(d, null, 1));
     console.log(`  ${d.deck.language} ${d.kind}: "${d.deck.title}", ${d.cards.length} kaarten, ${d.skipped.length} soorten overgeslagen`);
