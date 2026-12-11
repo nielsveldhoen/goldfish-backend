@@ -91,33 +91,6 @@ hoofdstad), vragen over vergelijken en onderscheiden.
   - Een goed antwoord dat lokaal fout telde maar `answer_check` goed vond, komt bij de varianten.
   - De app werkt het blob bij en zet het terug.
 
----
-
-## Deel 2 — Meerkeuze uit de sjablonen
-
-Beschikbaar voor iedereen met leestoegang zodra het deck (of de combinatie) sjablonen heeft;
-alles in de app, ook offline. In de reviewchat/oefening vier knoppen onder de vraag (met foto/geluid
-zoals nu); na de keuze meteen goed/fout, zonder AI-controle.
-
-**Telt niet mee** (besluit Niels 11-12): een meerkeuze-antwoord verandert niets aan de SRS of de
-inzichtscore. Later eventueel lichter dan een getypt antwoord.
-
-
-De afleiders zitten al in het sjabloon, en zijn beter dan willekeurige:
-
-- **Zinsbouw:** dezelfde zin met één slot fout ingevuld — de verkeerde persoon ("juče **si** bio"),
-  het verkeerde geslacht, of een vorm uit `wrong` ("u teretana"). Precies de fouten die een leerling
-  maakt, dus meerkeuze toetst hier echt inzicht.
-- **Feitentabel:** jaartallen van andere gebeurtenissen uit dezelfde tabel (dezelfde periode).
-- **Eigenschappen:** waarden die bij een ander item uit dezelfde reeks horen.
-- **Nooit een goed antwoord als afleider:** alles wat volgens de goede varianten of `CardCheck.matches`
-  ook goed is, valt af.
-- Vervangt voor decks met sjablonen de AI-call van `POST /insight/quiz`: meerkeuze wordt gratis en offline.
-- Decks zonder sjablonen: geen meerkeuze (of de bestaande AI-oefening). Later eventueel afleiders uit
-  antwoorden van andere kaarten in hetzelfde blok, zonder AI.
-- Vogeldecks: de eigenaar is de systeemgebruiker `goldfish`, dus sjablonen (soort C, "verwar je niet
-  met …", en afleiders uit hetzelfde blok) maakt de generator (scripts/decks), niet de app.
-
 ### Model: checkbox Sonnet/Haiku (besluit Niels 11-12)
 
 Bij "Kennistekst + sjablonen maken" (en "opnieuw maken") een **checkbox "Met Sonnet"**, zodat Niels
@@ -144,6 +117,33 @@ Schatting (Sonnet 5.5 $2/$10, Haiku 5.5 $0,10/$0,50 per miljoen tokens in/uit):
 
 Echte tokenaantallen: `SELECT purpose, model, count(*), round(avg(input_tokens)), round(avg(output_tokens)),
 round(avg(shadow_cost_usd),4) FROM ai_usage WHERE created_at > now() - interval '30 days' GROUP BY 1,2;`
+
+---
+
+## Deel 2 — Meerkeuze uit de sjablonen
+
+Beschikbaar voor iedereen met leestoegang zodra het deck (of de combinatie) sjablonen heeft;
+alles in de app, ook offline. In de reviewchat/oefening vier knoppen onder de vraag (met foto/geluid
+zoals nu); na de keuze meteen goed/fout, zonder AI-controle.
+
+**Telt niet mee** (besluit Niels 11-12): een meerkeuze-antwoord verandert niets aan de SRS of de
+inzichtscore. Later eventueel lichter dan een getypt antwoord.
+
+
+De afleiders zitten al in het sjabloon, en zijn beter dan willekeurige:
+
+- **Zinsbouw:** dezelfde zin met één slot fout ingevuld — de verkeerde persoon ("juče **si** bio"),
+  het verkeerde geslacht, of een vorm uit `wrong` ("u teretana"). Precies de fouten die een leerling
+  maakt, dus meerkeuze toetst hier echt inzicht.
+- **Feitentabel:** jaartallen van andere gebeurtenissen uit dezelfde tabel (dezelfde periode).
+- **Eigenschappen:** waarden die bij een ander item uit dezelfde reeks horen.
+- **Nooit een goed antwoord als afleider:** alles wat volgens de goede varianten of `CardCheck.matches`
+  ook goed is, valt af.
+- Vervangt voor decks met sjablonen de AI-call van `POST /insight/quiz`: meerkeuze wordt gratis en offline.
+- Decks zonder sjablonen: geen meerkeuze (of de bestaande AI-oefening). Later eventueel afleiders uit
+  antwoorden van andere kaarten in hetzelfde blok, zonder AI.
+- Vogeldecks: de eigenaar is de systeemgebruiker `goldfish`, dus sjablonen (soort C, "verwar je niet
+  met …", en afleiders uit hetzelfde blok) maakt de generator (scripts/decks), niet de app.
 
 ### Overige open punten
 
