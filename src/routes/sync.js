@@ -102,6 +102,8 @@ router.get("/changes", authMiddleware, async (req, res) => {
            CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
            ${TALLY_SQL}
            _ou.username AS owner_username,
+           (SELECT ch.language FROM deck_language_choice ch
+             WHERE ch.deck_id = d.id AND ch.user_id = $1) AS chosen_language,
            CASE WHEN d.user_id = $1 THEN true
                 ELSE COALESCE(sh.can_edit, false) END AS can_edit,
            CASE WHEN d.user_id = $1 THEN d.inactive
@@ -145,6 +147,9 @@ router.get("/changes", authMiddleware, async (req, res) => {
              AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
          ) sh ON true
          WHERE (d.user_id = $1 AND d.updated_at > $2)
+            OR ((d.user_id = $1 OR sh.inactive IS NOT NULL)
+                AND EXISTS (SELECT 1 FROM deck_language_choice ch
+                             WHERE ch.deck_id = d.id AND ch.user_id = $1 AND ch.updated_at > $2))
             OR (sh.inactive IS NOT NULL AND (d.updated_at > $2 OR sh.last_update > $2))
             OR ((d.user_id = $1 OR sh.inactive IS NOT NULL)
                 AND d.deleted_at IS NULL

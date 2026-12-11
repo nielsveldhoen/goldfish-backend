@@ -45,6 +45,7 @@
 // niet gesynchroniseerd te zijn). Er wordt niets opgeslagen behalve de
 // verbruiksregel die elke AI-call heeft (ai_usage: tokens en kosten, geen
 // inhoud). Entitlement: ai_answer_check; dagcap: die van ai_insight.
+import { deckLanguageSql } from "../utils/translations.js";
 import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
@@ -98,7 +99,7 @@ async function languageFor({ deckId, userId, appLanguage }) {
 // bewerken. null als het deck niet bestaat of niet leesbaar is.
 async function deckFor({ deckId, userId, appLanguage }) {
   const { rows } = await pool.query(
-    `SELECT d.language, ${canEditDeckSql("d", "$2")} AS can_edit FROM decks d
+    `SELECT ${deckLanguageSql("d", "$2")} AS language, ${canEditDeckSql("d", "$2")} AS can_edit FROM decks d
      WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
     [deckId, userId]
   );

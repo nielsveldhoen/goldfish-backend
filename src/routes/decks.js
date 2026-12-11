@@ -34,7 +34,7 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Gedeelde veldvalidatie voor POST en PUT; geeft een 400-melding of null.
-function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, speech }, { isNew }) {
+function invalidDeckFields({ title, description, tags, is_public, inactive, core_only, language, speech, translatable }, { isNew }) {
   return firstError(
     // Leeg mag: een deck zonder naam (POST eist wel dat het veld er is).
     invalidString(title, "title", LIMITS.TITLE_MAX),
@@ -43,6 +43,7 @@ function invalidDeckFields({ title, description, tags, is_public, inactive, core
     invalidBoolean(is_public, "is_public"),
     invalidBoolean(inactive, "inactive"),
     invalidBoolean(core_only, "core_only"),
+    invalidBoolean(translatable, "translatable"),
     invalidDeckLanguage(language, { required: isNew }),
     invalidSpeech(speech),
   );
@@ -174,7 +175,7 @@ router.post("/", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { title, description, is_public, tags, inactive, core_only, language, speech, client_updated_at } = req.body;
+  const { title, description, is_public, tags, inactive, core_only, language, speech, translatable, client_updated_at } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
@@ -193,7 +194,10 @@ router.put("/:id", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     const current = await client.query(
-      `SELECT d.*, _ou.username AS owner_username FROM decks d
+      `SELECT d.*, _ou.username AS owner_username,
+              (SELECT ch.language FROM deck_language_choice ch
+                WHERE ch.deck_id = d.id AND ch.user_id = $2) AS chosen_language
+       FROM decks d
        ${ownerJoinSql("d")}
        WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL
        FOR UPDATE OF d`,
@@ -205,10 +209,10 @@ router.put("/:id", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "Deck not found" });
     }
 
-    const { owner_username, ...deck } = current.rows[0];
+    const { owner_username, chosen_language, ...deck } = current.rows[0];
     // Alleen de schrijver (owner) komt hier; shape zoals GET /decks/:id zodat
     // de client één deck-vorm kent (óók in de 409-current).
-    const shape = (row) => ({ ...row, role: "owner", owner_username, can_edit: true });
+    const shape = (row) => ({ ...row, role: "owner", owner_username, can_edit: true, chosen_language });
 
     // Publiek maken is onomkeerbaar (PUBLIC_DECKS_PLAN.md): de UI biedt geen
     // uit-knop, en ook een directe API-call mag een eenmaal publiek deck niet
@@ -223,6 +227,13 @@ router.put("/:id", authMiddleware, async (req, res) => {
       return res.status(409).json({ error: "stale_write", current: shape(deck) });
     }
 
+    // De brontaal kan geen taal worden die al een vertaling is
+    // (TRANSLATIONS_PLAN.md): eerst die vertaling verwijderen.
+    if (language && language !== deck.language && deck.translations?.[language]) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "That language is a translation of this deck", code: "language_is_translation" });
+    }
+
     const result = await client.query(
       `UPDATE decks d
        SET title = $1,
@@ -234,7 +245,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
            language = $9,
            -- Ontbreekt speech in de body, dan blijft hij staan; null (of
            -- een leeg object) wist hem.
-           speech = CASE WHEN $10 THEN $11::jsonb ELSE d.speech END
+           speech = CASE WHEN $10 THEN $11::jsonb ELSE d.speech END,
+           translatable = COALESCE($12, d.translatable)
        WHERE d.id = $7 AND ${isDeckOwnerSql("d", "$8")}
        RETURNING *`,
       [
@@ -249,6 +261,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
         language !== undefined ? language : deck.language,
         speech !== undefined,
         (() => { const c = cleanSpeech(speech); return c ? JSON.stringify(c) : null; })(),
+        typeof translatable === "boolean" ? translatable : null,
       ]
     );
 

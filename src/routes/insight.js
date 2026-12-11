@@ -19,6 +19,7 @@
 //
 // De rubric (modelantwoord + criteria) blijft op de server tot het antwoord
 // binnen is. De inzichtscore staat los van de SRS-scores en raakt ze niet.
+import { deckLanguageSql } from "../utils/translations.js";
 import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
@@ -306,7 +307,7 @@ async function loadInsightDecks(ids, userId) {
   const decks = await pool.query(
     `SELECT d.id, d.title, k.content, md5(COALESCE(k.content, '')) AS knowledge_hash,
             COALESCE(k.insight_instructions, '') AS insight_instructions,
-            d.language,
+            ${deckLanguageSql("d", "$2")} AS language,
             COALESCE(
               k.based_on_cards_at IS NULL
               OR (SELECT MAX(c.updated_at) FROM cards c WHERE c.deck_id = d.id) > k.based_on_cards_at,
@@ -711,7 +712,7 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
     const found = await pool.query(
       `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
               s.language AS session_language,
-              ARRAY(SELECT d.language FROM decks d WHERE d.id = ANY(s.deck_ids))
+              ARRAY(SELECT ${deckLanguageSql("d", "$2")} FROM decks d WHERE d.id = ANY(s.deck_ids))
                 AS session_deck_languages
        FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
        WHERE q.id = $1 AND q.user_id = $2`,
@@ -832,7 +833,7 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
     const found = await pool.query(
       `SELECT q.*, s.model AS session_model, s.instructions AS session_instructions,
               s.language AS session_language,
-              ARRAY(SELECT d.language FROM decks d WHERE d.id = ANY(s.deck_ids))
+              ARRAY(SELECT ${deckLanguageSql("d", "$2")} FROM decks d WHERE d.id = ANY(s.deck_ids))
                 AS session_deck_languages
        FROM insight_questions q JOIN insight_sessions s ON s.id = q.session_id
        WHERE q.id = $1 AND q.user_id = $2`,
@@ -1019,7 +1020,7 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
     const { rows } = await pool.query(
       `SELECT d.id, d.title, k.content,
               COALESCE(k.insight_instructions, '') AS insight_instructions,
-              d.language,
+              ${deckLanguageSql("d", "$2")} AS language,
               COALESCE(
                 k.based_on_cards_at IS NULL
                 OR (SELECT MAX(c.updated_at) FROM cards c WHERE c.deck_id = d.id) > k.based_on_cards_at,

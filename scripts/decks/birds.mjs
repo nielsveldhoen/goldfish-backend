@@ -20,7 +20,11 @@ import {
   stableId, sortKey, capFirst,
 } from "./lib.mjs";
 
+// Namen in al deze talen (antwoordvarianten, reviewpagina); decks alleen in
+// DECK_LANGS — andere talen komen als vertaling van het deck
+// (TRANSLATIONS_PLAN.md, besluit Niels 2026-12-11).
 const LANGS = ["nl", "en", "de", "fr", "es"];
+const DECK_LANGS = ["nl"];
 
 const REGIONS = {
   nl: {
@@ -346,7 +350,7 @@ for (const key of keys.length ? keys : Object.keys(REGIONS)) {
   const wd = await wikidata(species);
   console.log(`  Wikidata: ${wd.size} soorten gevonden`);
   const stats = await pickMedia(species, wd);
-  const decks = LANGS.flatMap((lang) => ["photo", "sound"].map((kind) => buildDeck(key, region, species, wd, lang, kind)));
+  const decks = DECK_LANGS.flatMap((lang) => ["photo", "sound"].map((kind) => buildDeck(key, region, species, wd, lang, kind)));
   for (const d of decks) {
     await fs.writeFile(path.join(OUT_DIR, `birds-${key}-${d.kind === "photo" ? "photos" : "sounds"}-${d.deck.language}.json`), JSON.stringify(d, null, 1));
     console.log(`  ${d.deck.language} ${d.kind}: "${d.deck.title}", ${d.cards.length} kaarten, ${d.skipped.length} soorten overgeslagen`);

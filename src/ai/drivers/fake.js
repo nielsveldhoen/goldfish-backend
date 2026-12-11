@@ -172,6 +172,23 @@ function defaultAnswer(task, data, instruction) {
           : { propose: false, question: "", answer: "", reason: "" },
       };
     }
+    case "translate":
+      // Voorspelbaar: "[fr] " voor vraag en antwoord.
+      return {
+        cards: (data.cards || []).map((c) => ({
+          ref: c.ref,
+          question: `[${String(data.target_language).slice(0, 2)}] ${c.question}`,
+          answer: `[${String(data.target_language).slice(0, 2)}] ${c.answer}`,
+          accepted: c.accepted || [],
+          notes: c.notes ? `[${String(data.target_language).slice(0, 2)}] ${c.notes}` : "",
+        })),
+      };
+    case "translate_deck":
+      return {
+        title: `[${String(data.target_language).slice(0, 2)}] ${data.title}`,
+        description: data.description ? `[${String(data.target_language).slice(0, 2)}] ${data.description}` : "",
+        blocks: (data.blocks || []).map((b) => ({ ref: b.ref, name: `[${String(data.target_language).slice(0, 2)}] ${b.name}` })),
+      };
     case "check_suggest":
       return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
     case "speech_mark":

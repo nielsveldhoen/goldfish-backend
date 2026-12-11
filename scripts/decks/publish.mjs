@@ -8,6 +8,10 @@
 //   --share-with <gebruikersnaam>   (herhaalbaar) deze gebruiker volgt het deck
 //                                   (read-only, zoals een publiek deck volgen)
 //   --dry-run                       alles doen en dan terugdraaien
+//   --delete <bundel.json>…         de decks in de bundels hierna verwijderen
+//                                   (soft delete, zoals via de app; de sync
+//                                   haalt ze van elk toestel). Alles na
+//                                   --delete wordt verwijderd, niet gepubliceerd.
 //
 // Niet publiek (is_public blijft false): alleen wie het gedeeld krijgt ziet het.
 //
@@ -27,14 +31,17 @@ const GOLDFISH = "00000000-0000-4000-8000-00000000f15e";
 const args = process.argv.slice(2);
 const shareWith = [];
 const files = [];
+const deleteFiles = [];
 let dryRun = false;
+let deleting = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--share-with") shareWith.push(args[++i]);
   else if (args[i] === "--dry-run") dryRun = true;
-  else files.push(args[i]);
+  else if (args[i] === "--delete") deleting = true;
+  else (deleting ? deleteFiles : files).push(args[i]);
 }
-if (!files.length) {
-  console.error("gebruik: publish.mjs [--share-with <naam>]… [--dry-run] <bundel.json>…");
+if (!files.length && !deleteFiles.length) {
+  console.error("gebruik: publish.mjs [--share-with <naam>]… [--dry-run] <bundel.json>… [--delete <bundel.json>…]");
   process.exit(2);
 }
 if (!process.env.DATABASE_URL) {
@@ -147,6 +154,22 @@ try {
       + `${changed} gewijzigd, ${same} ongewijzigd, ${gone.rowCount} verwijderd; `
       + `${depsChanged} afhankelijkheden gezet`
       + (recipients.length ? `; gedeeld met ${recipients.map((r) => r.name).join(", ")}` : ""));
+  }
+  for (const file of deleteFiles) {
+    const b = JSON.parse(await fs.readFile(file, "utf8"));
+    const d = b.deck;
+    const gone = await q(
+      `UPDATE decks SET deleted_at = NOW()
+        WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING id`,
+      [d.id, GOLDFISH]);
+    if (gone.rowCount) {
+      // Zoals DELETE /decks/:id: de voortgang van de volgers mee.
+      await q(
+        `UPDATE user_card_progress SET deleted_at = NOW()
+          WHERE deleted_at IS NULL AND card_id IN (SELECT id FROM cards WHERE deck_id = $1)`,
+        [d.id]);
+    }
+    console.log(`${d.title} (${d.language}) — ${gone.rowCount ? "verwijderd" : "bestond niet (meer)"}`);
   }
   await q(dryRun ? "ROLLBACK" : "COMMIT");
   if (dryRun) console.log("--dry-run: niets opgeslagen");

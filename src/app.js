@@ -28,6 +28,7 @@ import topoRoutes from "./routes/topo.js";
 import adminRoutes from "./routes/admin.js";
 import srsRoutes from "./routes/srs.js";
 import mediaRoutes from "./routes/media.js";
+import translationRoutes from "./routes/translations.js";
 import { MEDIA_DIR } from "./config/media.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
@@ -142,6 +143,7 @@ api.use("/speech-lab", speechLabRoutes);
 api.use("/topo", topoRoutes);
 // Eigen foto's en geluid uploaden (migratie 054).
 api.use("/media", mediaRoutes);
+api.use("/translations", translationRoutes);
 // Beheer: alleen ADMIN_USERS (standaard niels), 404 voor de rest.
 api.use("/admin", adminRoutes);
 

@@ -64,7 +64,9 @@ export function deckShareColumnsSql(alias, userParam) {
     CASE WHEN ${alias}.user_id = ${userParam} THEN 'owner' ELSE 'recipient' END AS role,
     _ou.username AS owner_username,
     ${canEditDeckSql(alias, userParam)} AS can_edit,
-    ${effectiveInactiveSql(alias, userParam)} AS effective_inactive`;
+    ${effectiveInactiveSql(alias, userParam)} AS effective_inactive,
+    (SELECT ch.language FROM deck_language_choice ch
+      WHERE ch.deck_id = ${alias}.id AND ch.user_id = ${userParam}) AS chosen_language`;
 }
 
 // LEFT JOIN: een geörphand deck (user_id NULL) moet in élke lijst blijven

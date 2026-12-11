@@ -34,6 +34,7 @@ export const PURPOSES = Object.freeze({
   ANSWER_CHAT: "answer_chat",    // doorpraten over een antwoordcontrole
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
   SPEECH_LAB: "speech_lab",      // spraak-testlab, alleen het developer-account
+  TRANSLATE: "translate",        // deck vertalen (TRANSLATIONS_PLAN.md), tegoed van de aanvrager
 });
 
 // Alleen Haiku, voor alle doelen en alle gebruikers (niels, 2026-11-20).
@@ -49,6 +50,7 @@ const DEFAULT_MODELS = {
   [PURPOSES.DEPENDENCIES]: BULK_MODEL,
   [PURPOSES.BLOCKS]: BULK_MODEL,
   [PURPOSES.KNOWLEDGE]: BULK_MODEL,
+  [PURPOSES.TRANSLATE]: BULK_MODEL,
   [PURPOSES.INSIGHT_GENERATE]: FAST_MODEL,
   [PURPOSES.INSIGHT_GRADE]: FAST_MODEL,
   [PURPOSES.INSIGHT_CHAT]: FAST_MODEL,
@@ -115,6 +117,8 @@ export const AI_LIMITS = Object.freeze({
   // Maximaal aantal kaarten per job, en de brokgrootte per AI-call.
   MAX_JOB_CARDS: intFromEnv("AI_MAX_JOB_CARDS", 500),
   CHUNK_CARDS: intFromEnv("AI_CHUNK_CARDS", 30),
+  // Vertalen: kaarten per call.
+  TRANSLATE_CHUNK_CARDS: intFromEnv("AI_TRANSLATE_CHUNK_CARDS", 25),
   // Samenvoegen en afhankelijkheden hebben het overzicht nodig: één call.
   MAX_MERGE_CARDS: 120,
   MAX_DEPENDENCY_SOURCE_CARDS: 600,

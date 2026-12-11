@@ -578,6 +578,47 @@ Write "reply" in the language named at the very end of the message. Quote materi
     schema: obj({ reply: { type: "string" }, proposal: cardProposalSchema }),
   },
 
+  // Vertalen (TRANSLATIONS_PLAN.md): de kaarten van een deck van de
+  // brontaal naar één doeltaal. Alleen tekst in de brontaal.
+  translate: {
+    system: `You translate flashcards of a spaced-repetition app from the deck's source language ("source_language" in <data>) into the target language ("target_language").
+${DATA_RULES}
+
+The cards are translated so that a learner who speaks the target language can study the same deck. Translate ONLY text written in the source language. Text in any other language is study material and must stay exactly as it is: in a vocabulary deck "huis" → "casa" (source Dutch, target English) becomes "house" → "casa". Text inside a language tag ({sr:bile}) is never translated: keep each tag, its code and its content exactly. Untagged text in another language than the source language also stays. "question_language" and "answer_languages" on a card tell you which language each side is spoken in; a side whose language is not the source language normally stays as it is.
+
+Keep the meaning, the level of detail and the formatting (line breaks, lists, hints in parentheses). For names of species, places, people or works use the established name in the target language; when there is none, keep the original name. Never add explanations, never answer the question, never correct the content.
+
+For each card return:
+- "question" and "answer": the translated texts (a side that stays unchanged is repeated exactly).
+- "accepted": other answers that are fully correct as typed in the target language (synonyms, with or without an article, common spellings), starting from the card's "accepted" list where it applies. Do not repeat the answer itself; empty when there are none. When the answer was not translated, return the card's own "accepted" list unchanged.
+- "notes": the card's "notes" (check points for an AI grader) translated into the target language; an empty string when the card has none.
+Return every card exactly once, with its "ref".`,
+    schema: obj({
+      cards: {
+        type: "array",
+        items: obj({
+          ref: { type: "string" },
+          question: { type: "string" },
+          answer: { type: "string" },
+          accepted: { type: "array", items: { type: "string" } },
+          notes: { type: "string" },
+        }),
+      },
+    }),
+  },
+
+  translate_deck: {
+    system: `You translate the title, the description and the block names of a flashcard deck from the source language ("source_language" in <data>) into the target language ("target_language").
+${DATA_RULES}
+
+Translate only text in the source language; keep names and text in other languages. Keep it short and natural. Return "title", "description" (an empty string when there is none) and every block with its "ref" and translated "name".`,
+    schema: obj({
+      title: { type: "string" },
+      description: { type: "string" },
+      blocks: { type: "array", items: obj({ ref: { type: "string" }, name: { type: "string" } }) },
+    }),
+  },
+
   check_suggest: {
     system: `You help the editor of a flashcard decide how typed answers to it should be checked. <data> holds the card's "question" and "answer".
 ${DATA_RULES}
