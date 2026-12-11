@@ -406,6 +406,15 @@ PY
   export DATABASE_URL
   export DISABLE_BACKGROUND_JOBS=1   # geen purge-jobs vanaf een laptop op productie
   ok "Verbonden met de productie-database (opruimjobs uitgeschakeld)"
+  # Eigen foto's en geluid (migratie 054): een upload hoort bij een kaart in de
+  # echte database, dus het bestand gaat meteen ook naar de server, naast de
+  # vogelfoto's (src/utils/mediaPush.js). Niet bij de testversie: die sleutel
+  # mag alleen pg_dump/tunnel.
+  if (( ! TEST_ENV )) && [[ -f "$SSH_KEY" ]]; then
+    export MEDIA_PUSH_KEY="$SSH_KEY"
+    export MEDIA_PUSH_TARGET="$SSH_TARGET:/home/goldfish/backend/media/"
+    info "uploads gaan ook naar $SSH_TARGET:/home/goldfish/backend/media/"
+  fi
 fi
 
 # ── 2. BACKEND ────────────────────────────────────────────────────────────────

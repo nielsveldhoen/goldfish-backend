@@ -18,6 +18,7 @@ import { getEntitlements } from "../utils/entitlements.js";
 import { MEDIA_DIR } from "../config/media.js";
 import { mediaLimitsFor, mediaUsage } from "../utils/cardMedia.js";
 import { sniffImage, convertAudio } from "../utils/mediaFiles.js";
+import { pushMediaFile } from "../utils/mediaPush.js";
 
 const router = express.Router();
 
@@ -112,6 +113,16 @@ router.post("/", authMiddleware, limitsFor, readBody, async (req, res) => {
       const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
       await fs.writeFile(tmp, data);
       await fs.rename(tmp, file);
+    }
+
+    // Lokaal op de productie-DB (dev.sh): meteen ook naar de server. Lukt
+    // dat niet, dan geen upload — anders staat er straks een kaart in de
+    // echte database met een foto die de server niet heeft.
+    try {
+      await pushMediaFile(file);
+    } catch (err) {
+      console.error("[media] naar de server zetten mislukt:", err.message);
+      return res.status(502).json({ error: "Could not store file", code: "push_failed" });
     }
 
     await pool.query(

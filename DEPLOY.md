@@ -372,8 +372,10 @@ ssh -i $KEY $SRV "apt-get install -y ffmpeg && ffmpeg -version | head -1"
 
 De bestanden komen in `MEDIA_DIR` (standaard `backend/media/`), dezelfde map als de vogeldecks;
 `deploy.sh` laat die map met rust. Limieten: `src/config/media.js` (gratis 200 KB per bestand en
-10 MB totaal, Pro 500 KB en 1 GB). Lokaal (dev.sh) komen uploads in `backend/media/` op fedora;
-`./scripts/deploy-media.sh` zet ze later op de server.
+10 MB totaal, Pro 500 KB en 1 GB). Lokaal op de productie-DB (dev.sh, standaard) komt een
+upload in `backend/media/` op fedora én meteen op de server (rsync met de serversleutel,
+`src/utils/mediaPush.js`); lukt dat laatste niet, dan mislukt de upload. Let op: `.jpg` serveert
+de server pas na een backend-deploy (oude code kent alleen webp/m4a).
 
 ## Wat je op een nieuwe machine nodig hebt
 

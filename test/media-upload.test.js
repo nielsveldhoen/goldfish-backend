@@ -212,3 +212,40 @@ describe("PUT /cards/:id { media }", () => {
     }
   });
 });
+
+describe("lokaal op productie (dev.sh): meteen naar de server", () => {
+  test("het bestand komt ook in de doelmap", async () => {
+    const target = await fs.mkdtemp(path.join(os.tmpdir(), "gf-media-push-"));
+    Object.assign(process.env, {
+      MEDIA_PUSH_TARGET: `${target}/`, MEDIA_PUSH_KEY: "/dev/null",
+      MEDIA_PUSH_OWNER: os.userInfo().username,
+    });
+    try {
+      const res = await upload(free, "audio", shortMp3);
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      await fs.access(path.join(target, `${res.body.id}.m4a`));
+    } finally {
+      delete process.env.MEDIA_PUSH_TARGET;
+      delete process.env.MEDIA_PUSH_KEY;
+      delete process.env.MEDIA_PUSH_OWNER;
+      await fs.rm(target, { recursive: true, force: true });
+    }
+  });
+
+  test("lukt dat niet, dan geen upload (502 push_failed)", async () => {
+    Object.assign(process.env, {
+      MEDIA_PUSH_TARGET: "/bestaat/niet/", MEDIA_PUSH_KEY: "/dev/null",
+      MEDIA_PUSH_OWNER: os.userInfo().username,
+    });
+    try {
+      const other = Buffer.concat([jpeg, Buffer.from("x")]); // andere hash
+      const res = await upload(free, "image", other);
+      assert.equal(res.status, 502);
+      assert.equal(res.body.code, "push_failed");
+    } finally {
+      delete process.env.MEDIA_PUSH_TARGET;
+      delete process.env.MEDIA_PUSH_KEY;
+      delete process.env.MEDIA_PUSH_OWNER;
+    }
+  });
+});
