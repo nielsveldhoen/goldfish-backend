@@ -1,6 +1,8 @@
 # Vertalingen van decks — plan
 
-Status: **plan, niets gebouwd** (2026-12-11; besluit 7 aangevuld dezelfde dag). Eerst goedkeuring van Niels.
+Status: **gebouwd** (2026-12-11; backend 4557eec + 5c307e4, app a329412). Open punt 1 besloten: "Ja"
+overschrijft ook nagekeken/eigen vertalingen. Vogeldecks: niet samengevoegd maar alleen nl gehouden (zie
+"Zoals gebouwd").
 
 Eén deck, meerdere talen. Het deck wordt gemaakt in één taal (de *brontaal*,
 `decks.language`); iedereen die het deck kan zien kan er een vertaling bij
@@ -215,7 +217,34 @@ talen. Media blijven bij de kaart (gedeeld door alle talen, zie de vogeldecks).
 - **Meldingen** van vertaalfouten bij de schrijvers (zelfde plek als andere
   deckmeldingen).
 
-## Vogeldecks samenvoegen
+## Zoals gebouwd (afwijkingen van het plan hieronder)
+
+- **Datamodel**: geen tabellen `deck_translations`/`card_translations`, maar jsonb-kolommen
+  `cards.translations` (`{lang: {question, answer, accepted?, notes?, source: ai|reviewed|human, by, at}}`)
+  en `decks.translations` (`{lang: {status: running|ready|failed, title, description, blocks, by, at}}`),
+  plus `decks.translatable` en `deck_language_choice(user_id, deck_id, language NULL = bron)`,
+  `translation_reports`. Gaat zo vanzelf mee in sync/WS (`c.*`/`d.*`).
+- **"Nee" = trigger** `cards_drop_translations`: verandert vraag/antwoord/controle zonder dat de
+  vertalingen meekomen, dan worden ze NULL. De app doet lokaal hetzelfde (CardLocal.updateCard).
+- **"Ja"** = `POST /translations/cards` via de schrijfwachtrij (`translate_cards`, ná de `update_card`);
+  geen tegoed → laten vallen (kaart ontbreekt dan gewoon). De vraag komt centraal uit
+  `CardRepository.updateCard/createCard(s)` (services/translation_prompt.dart), wijzigingen binnen ~1 s
+  in één vraag.
+- **Routes**: `/v2/translations` — estimate (ook met losse `cards`-teksten), `POST /` (nieuwe taal),
+  `/fill`, `/cards`, `GET /decks/:id`, `PUT|DELETE /decks/:id/:lang`, `PUT /cards/:id/:lang`,
+  `PUT /choice/:deckId`, `/report`, `/reports/:id/resolve`. Job `translate` (ai_jobs).
+- **Tellers**: dashboard-summary en sync tellen in een vertaling alleen kaarten die in die taal bestaan.
+- **App**: `effectiveDeckCards` geeft kaarten in de gekozen taal (`FlashCard.inLanguage`) en laat
+  ontbrekende weg; talenpaneel in het deckmenu ("Talen"); taalbadge op de deckkaart (oranje = er
+  ontbreken kaarten); AI-label + "Meld vertaalfout" in de review; schrijvers bewerken vertalingen in
+  "Kaarten bekijken" of in de review (bewerkt dan de vertaling). Spraak: de brontaal in de instellingen
+  wordt de gekozen taal.
+- **Niet gebouwd**: bibliotheekfilter op taal, decktitel/blokken van een vertaling bewerken in de app
+  (route bestaat), kennistekst/inzichtvragen vertalen (open punt 4).
+- **Vogeldecks**: niet samengevoegd; `birds.mjs` bouwt alleen nl (`DECK_LANGS`), `publish.mjs --delete`
+  haalt de en/de/fr/es-decks weg. Vertalen kan nu per deck via de app.
+
+## Vogeldecks samenvoegen (oorspronkelijk plan, niet zo gedaan)
 
 Nu: per regio 10 decks (foto/geluid × 5 talen), kaart-ids per taal.
 
