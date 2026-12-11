@@ -68,12 +68,12 @@ describe("Abonnementen & entitlements", () => {
     assert.equal(res.body.subscriptions.length, 1);
     assert.equal(res.body.subscriptions[0].product_key, "pro");
     assert.equal(res.body.subscriptions[0].active, true);
-    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management"]);
+    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management", "media_large"]);
 
     const me = await request(app)
       .get("/v2/auth/me")
       .set("Authorization", `Bearer ${token}`);
-    assert.deepEqual(me.body.entitlements, ["exam_planning", "group_management"]);
+    assert.deepEqual(me.body.entitlements, ["exam_planning", "group_management", "media_large"]);
   });
 
   test("meerdere abonnementen naast elkaar: entitlements zijn de unie", async () => {
@@ -88,7 +88,7 @@ describe("Abonnementen & entitlements", () => {
       .get("/v2/subscriptions")
       .set("Authorization", `Bearer ${token}`);
     assert.equal(res.body.subscriptions.length, 3);
-    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management"]);
+    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management", "media_large"]);
   });
 
   test("verlopen of nog niet gestart telt niet mee; historie blijft zichtbaar", async () => {
@@ -113,7 +113,7 @@ describe("Abonnementen & entitlements", () => {
       .get("/v2/subscriptions")
       .set("Authorization", `Bearer ${token}`);
     assert.equal(res.body.subscriptions[0].active, true);
-    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management"]);
+    assert.deepEqual(res.body.entitlements, ["exam_planning", "group_management", "media_large"]);
   });
 
   test("onbekende product_key breekt niets en geeft geen entitlements", async () => {

@@ -13,6 +13,7 @@ import {
 } from "../utils/cardDeps.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
+import { invalidMediaInput, resolveMedia } from "../utils/cardMedia.js";
 import { invalidCardText } from "../utils/cardText.js";
 import { blockIdsOf, parentMap, blocksOf, pruneDeck } from "../utils/deckBlocks.js";
 import { touchCards } from "../utils/cardDeps.js";
@@ -366,7 +367,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
 // ========================
 router.put("/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { question, answer, client_updated_at, answer_check, speech } = req.body;
+  const { question, answer, client_updated_at, answer_check, speech, media } = req.body;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Card not found" });
@@ -374,7 +375,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
 
   const invalid = invalidCardFields(req.body, { required: false })
     ?? invalidAnswerCheck(answer_check)
-    ?? invalidSpeech(speech);
+    ?? invalidSpeech(speech)
+    ?? invalidMediaInput(media);
   if (invalid) {
     return res.status(400).json({ error: invalid });
   }
@@ -407,6 +409,18 @@ router.put("/:id", authMiddleware, async (req, res) => {
       return res.status(409).json({ error: "stale_write", current: card });
     }
 
+    // Foto's en geluid (migratie 054): alleen wat al op de kaart stond of wat
+    // de schrijver zelf geüpload heeft.
+    let nextMedia;
+    if (media !== undefined) {
+      const resolved = await resolveMedia(client, req.user.id, card.media, media);
+      if (resolved.error) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Unknown media", code: resolved.error });
+      }
+      nextMedia = resolved.media;
+    }
+
     const result = await client.query(
       `UPDATE cards c
        SET question = $1,
@@ -415,7 +429,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
            -- (of een lege controle) wist hem.
            answer_check = CASE WHEN $5 THEN $6::jsonb ELSE c.answer_check END,
            -- Idem voor de spraakinstellingen (migratie 044).
-           speech = CASE WHEN $7 THEN $8::jsonb ELSE c.speech END
+           speech = CASE WHEN $7 THEN $8::jsonb ELSE c.speech END,
+           media = CASE WHEN $9 THEN $10::jsonb ELSE c.media END
        FROM decks d
        WHERE c.id = $3
          AND c.deck_id = d.id
@@ -431,6 +446,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
         (() => { const c = cleanAnswerCheck(answer_check); return c ? JSON.stringify(c) : null; })(),
         speech !== undefined,
         (() => { const c = cleanSpeech(speech); return c ? JSON.stringify(c) : null; })(),
+        media !== undefined,
+        nextMedia ? JSON.stringify(nextMedia) : null,
       ]
     );
 

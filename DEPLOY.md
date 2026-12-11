@@ -361,6 +361,20 @@ De server heeft geen deploy-key en hoeft niet bij GitHub te kunnen.
 
 ---
 
+## Eigen foto's en geluid (migratie 054)
+
+Gebruikers uploaden foto's (de app maakt ze klein, JPEG) en geluid (de server zet het met
+**ffmpeg** om naar m4a). Op de server dus eenmalig:
+
+```bash
+ssh -i $KEY $SRV "apt-get install -y ffmpeg && ffmpeg -version | head -1"
+```
+
+De bestanden komen in `MEDIA_DIR` (standaard `backend/media/`), dezelfde map als de vogeldecks;
+`deploy.sh` laat die map met rust. Limieten: `src/config/media.js` (gratis 200 KB per bestand en
+10 MB totaal, Pro 500 KB en 1 GB). Lokaal (dev.sh) komen uploads in `backend/media/` op fedora;
+`./scripts/deploy-media.sh` zet ze later op de server.
+
 ## Wat je op een nieuwe machine nodig hebt
 
 De volledige opzet — tooling, sleutels, lokale database, `src/.env` — staat stap voor stap in

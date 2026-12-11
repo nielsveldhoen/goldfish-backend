@@ -1,0 +1,214 @@
+// Eigen foto's en geluid (migratie 054): uploaden met limieten per account,
+// geluid omzetten naar m4a, en media op een kaart zetten via PUT /cards/:id.
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import request from "supertest";
+
+// Eigen MEDIA_DIR: testbestanden horen niet in backend/media (dat gaat naar
+// de server). Vóór het importeren van de app zetten.
+const DIR = await fs.mkdtemp(path.join(os.tmpdir(), "gf-media-test-"));
+process.env.MEDIA_DIR = DIR;
+const { default: app } = await import("../src/app.js");
+const { pool } = await import("../src/db.js");
+const {
+  tokenFor, createUser, createDeck, createCardWith, createAcceptedShare,
+  cleanupUser, closePool, grantProduct,
+} = await import("./helpers.js");
+
+const ffmpeg = (args) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
+const fixture = async (name, args) => {
+  const file = path.join(DIR, name);
+  ffmpeg([...args, file]);
+  return fs.readFile(file);
+};
+
+let free, pro, reader, deck, card, jpeg, png, shortMp3, longWav, webm;
+
+before(async () => {
+  free = await createUser();
+  pro = await createUser();
+  reader = await createUser();
+  await grantProduct(pro.id, "pro");
+  deck = await createDeck(free.id);
+  card = await createCardWith(deck.id, "Welke vogel?", "Merel");
+  await createAcceptedShare(deck.id, free.id, reader.id, { kind: "subscribed" });
+
+  jpeg = await fixture("a.jpg", ["-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1"]);
+  png = await fixture("a.png", ["-f", "lavfi", "-i", "testsrc=size=32x24", "-frames:v", "1"]);
+  shortMp3 = await fixture("a.mp3", ["-f", "lavfi", "-i", "sine=f=440:d=3", "-b:a", "128k"]);
+  webm = await fixture("a.webm", ["-f", "lavfi", "-i", "sine=f=660:d=2", "-c:a", "libopus"]);
+  longWav = await fixture("a.wav", ["-f", "lavfi", "-i", "sine=f=440:d=10"]); // ~880 KB
+});
+
+after(async () => {
+  for (const u of [free, pro, reader]) await cleanupUser(u.id);
+  await closePool();
+  await fs.rm(DIR, { recursive: true, force: true });
+});
+
+const upload = (user, kind, body) => request(app)
+  .post(`/v2/media?kind=${kind}`)
+  .set("Authorization", `Bearer ${tokenFor(user.id)}`)
+  .set("X-Client-Build", "999999")
+  .set("Content-Type", "application/octet-stream")
+  .send(body);
+
+const putMedia = (user, media) => request(app)
+  .put(`/v2/cards/${card.id}`)
+  .set("Authorization", `Bearer ${tokenFor(user.id)}`)
+  .set("X-Client-Build", "999999")
+  .send({ media });
+
+describe("POST /media", () => {
+  test("zonder token: 401, en de body wordt niet gelezen", async () => {
+    const res = await request(app).post("/v2/media?kind=image")
+      .set("X-Client-Build", "999999").send(jpeg);
+    assert.equal(res.status, 401);
+  });
+
+  test("een JPEG komt erin met afmetingen en hash", async () => {
+    const res = await upload(free, "image", jpeg);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.ext, "jpg");
+    assert.equal(res.body.w, 320);
+    assert.equal(res.body.h, 240);
+    assert.match(res.body.id, /^[0-9a-f]{64}$/);
+    const served = await request(app).get(`/media/${res.body.id}.jpg`);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers["content-type"], "image/jpeg");
+  });
+
+  test("geen JPEG/WebP (png) → invalid_image", async () => {
+    const res = await upload(free, "image", png);
+    assert.equal(res.status, 400);
+    assert.equal(res.body.code, "invalid_image");
+  });
+
+  test("te groot voor gratis (200 KB) → too_large, Pro mag 500 KB", async () => {
+    const big = Buffer.concat([jpeg, Buffer.alloc(250 * 1024)]);
+    const res = await upload(free, "image", big);
+    assert.equal(res.status, 413);
+    assert.equal(res.body.code, "too_large");
+    assert.equal(res.body.max, 200 * 1024);
+    const ok = await upload(pro, "image", big);
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  });
+
+  test("mp3 en webm worden m4a", async () => {
+    for (const body of [shortMp3, webm]) {
+      const res = await upload(free, "audio", body);
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.ext, "m4a");
+      const file = await fs.readFile(path.join(DIR, `${res.body.id}.m4a`));
+      assert.equal(file.toString("latin1", 4, 8), "ftyp");
+    }
+  });
+
+  test("geluid groter dan de limiet → too_large (niet stilletjes ingekort)", async () => {
+    const res = await upload(free, "audio", longWav);
+    assert.equal(res.status, 413);
+    assert.equal(res.body.code, "too_large");
+  });
+
+  test("een afspeellijst (HLS) is geen geluid", async () => {
+    const m3u8 = Buffer.from("#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n");
+    const res = await upload(free, "audio", m3u8);
+    assert.equal(res.status, 400);
+    assert.equal(res.body.code, "invalid_audio");
+  });
+
+  test("opslag vol → quota", async () => {
+    const user = await createUser();
+    try {
+      await pool.query(
+        `INSERT INTO media_uploads (user_id, media_id, ext, kind, bytes)
+         VALUES ($1, $2, 'jpg', 'image', $3)`,
+        [user.id, "ef".repeat(32), 10 * 1024 * 1024 - 100]
+      );
+      const res = await upload(user, "image", jpeg);
+      assert.equal(res.status, 413);
+      assert.equal(res.body.code, "quota");
+      const usage = await request(app).get("/v2/media/usage")
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`)
+        .set("X-Client-Build", "999999");
+      assert.equal(usage.status, 200);
+      assert.equal(usage.body.total, 10 * 1024 * 1024);
+      assert.equal(usage.body.file_max, 200 * 1024);
+      assert.equal(usage.body.large, false);
+    } finally {
+      await cleanupUser(user.id);
+    }
+  });
+});
+
+describe("PUT /cards/:id { media }", () => {
+  test("eigen upload op de kaart; soort en afmetingen komen van de server", async () => {
+    const up = (await upload(free, "image", jpeg)).body;
+    const res = await putMedia(free, {
+      question: [{ id: up.id, ext: "jpg", kind: "audio", w: 9999 }],
+      answer: [],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.media, {
+      question: [{ id: up.id, ext: "jpg", kind: "image", w: 320, h: 240 }],
+      answer: [],
+    });
+  });
+
+  test("andermans of onbekende hash → unknown_media", async () => {
+    const res = await putMedia(free, { question: [{ id: "12".repeat(32), ext: "jpg" }] });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.code, "unknown_media");
+  });
+
+  test("wat al op de kaart stond blijft staan, met naamsvermelding", async () => {
+    const credit = { author: "Iemand", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:X.jpg" };
+    const item = { id: "34".repeat(32), ext: "m4a", kind: "audio", credit };
+    await pool.query(`UPDATE cards SET media = $2::jsonb WHERE id = $1`,
+      [card.id, JSON.stringify({ question: [], answer: [item] })]);
+    const res = await putMedia(free, { question: [], answer: [{ id: item.id, ext: "m4a", autoplay: true }] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.media.answer, [{ ...item, autoplay: true }]);
+  });
+
+  test("null of alles leeg → geen media", async () => {
+    assert.equal((await putMedia(free, { question: [], answer: [] })).body.media, null);
+    assert.equal((await putMedia(free, null)).body.media, null);
+  });
+
+  test("een lezer zonder schrijfrecht kan niets zetten", async () => {
+    const up = (await upload(reader, "image", jpeg)).body;
+    const res = await putMedia(reader, { question: [{ id: up.id, ext: "jpg" }] });
+    assert.equal(res.status, 404);
+  });
+
+  test("ongeldige vorm → 400", async () => {
+    assert.equal((await putMedia(free, { question: "x" })).status, 400);
+    assert.equal((await putMedia(free, { other: [] })).status, 400);
+    assert.equal((await putMedia(free, { question: [{ id: "x", ext: "jpg" }] })).status, 400);
+  });
+
+  test("telt mee voor de opslag zolang het op een kaart staat", async () => {
+    const user = await createUser();
+    try {
+      const d = await createDeck(user.id);
+      const c = await createCardWith(d.id, "v", "a");
+      const up = (await upload(user, "image", jpeg)).body;
+      // Ouder dan een etmaal en nergens gebruikt: telt niet.
+      await pool.query(`UPDATE media_uploads SET created_at = NOW() - INTERVAL '2 days' WHERE user_id = $1`, [user.id]);
+      const usage = () => request(app).get("/v2/media/usage")
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`).set("X-Client-Build", "999999");
+      assert.equal((await usage()).body.used, 0);
+      await request(app).put(`/v2/cards/${c.id}`)
+        .set("Authorization", `Bearer ${tokenFor(user.id)}`).set("X-Client-Build", "999999")
+        .send({ media: { question: [{ id: up.id, ext: "jpg" }] } });
+      assert.equal((await usage()).body.used, up.bytes);
+    } finally {
+      await cleanupUser(user.id);
+    }
+  });
+});

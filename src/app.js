@@ -27,6 +27,8 @@ import speechLabRoutes from "./routes/speechLab.js";
 import topoRoutes from "./routes/topo.js";
 import adminRoutes from "./routes/admin.js";
 import srsRoutes from "./routes/srs.js";
+import mediaRoutes from "./routes/media.js";
+import { MEDIA_DIR } from "./config/media.js";
 import { assertAiConfig } from "./utils/aiProvider.js";
 import { requireClientVersion, minClientBuild } from "./middleware/clientVersion.js";
 import { apiLimiter, apiIpLimiter } from "./middleware/limiters.js";
@@ -138,6 +140,8 @@ api.use("/srs", srsRoutes);
 api.use("/speech-lab", speechLabRoutes);
 // Topo-editor: topografie-decks in één keer opslaan (TOPOGRAFIE_PLAN.md).
 api.use("/topo", topoRoutes);
+// Eigen foto's en geluid uploaden (migratie 054).
+api.use("/media", mediaRoutes);
 // Beheer: alleen ADMIN_USERS (standaard niels), 404 voor de rest.
 api.use("/admin", adminRoutes);
 
@@ -160,13 +164,13 @@ app.get("/", (req, res) => {
 
 // Foto's en geluid op kaarten (migratie 053, WIKIDATA_DECKS_PLAN.md Deel A).
 // De bestandsnaam is de sha256 van de inhoud, dus de cache mag eeuwig gelden.
-// Openbaar (zonder token): het zijn vrij gelicenseerde bestanden van Commons,
-// en <img>/<audio> op web kunnen geen Authorization-header meesturen.
+// Openbaar (zonder token): <img>/<audio> op web kunnen geen Authorization-
+// header meesturen. Ook eigen uploads (migratie 054) staan hier: de naam is
+// een sha256 van de inhoud en dus niet te raden.
 // Cross-Origin-Resource-Policy: de webapp draait op een ander domein dan de
 // API, en helmet zet standaard same-origin.
-export const MEDIA_DIR = process.env.MEDIA_DIR
-  || fileURLToPath(new URL("../media", import.meta.url));
-const MEDIA_NAME = /^\/[0-9a-f]{64}\.(webp|m4a)$/;
+export { MEDIA_DIR };
+const MEDIA_NAME = /^\/[0-9a-f]{64}\.(webp|jpg|m4a)$/;
 app.use("/media", (req, res, next) => {
   if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
   if (!MEDIA_NAME.test(req.path)) return res.status(404).end();

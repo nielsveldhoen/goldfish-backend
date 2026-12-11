@@ -15,6 +15,7 @@ export const ENTITLEMENTS = Object.freeze({
   GROUP_MANAGEMENT: "group_management",     // groepen aanmaken/beheren + catalogus
   AI_AUTHORING: "ai_authoring",             // AI: kaarten maken/aanpassen, splitsen, kennistekst
   AI_INSIGHT: "ai_insight",                 // AI: inzichtsessies + inzichtscore
+  MEDIA_LARGE: "media_large",               // grotere foto's/geluiden en 1 GB opslag (config/media.js)
 });
 
 // Tier-opzet (EXAM_PLAN.md, besluit 2026-07-19): `pro` ontgrendelt alle
@@ -23,7 +24,13 @@ export const ENTITLEMENTS = Object.freeze({
 // als superset van de lagere. De getoonde namen ("Pro+"/"Pro Max") zijn puur
 // frontend; de keys hier zijn definitief.
 export const PRODUCTS = Object.freeze({
-  pro: { entitlements: [ENTITLEMENTS.EXAM_PLANNING, ENTITLEMENTS.GROUP_MANAGEMENT] },
+  pro: {
+    entitlements: [
+      ENTITLEMENTS.EXAM_PLANNING,
+      ENTITLEMENTS.GROUP_MANAGEMENT,
+      ENTITLEMENTS.MEDIA_LARGE,
+    ],
+  },
   // pro_plus: { entitlements: [...pro, ENTITLEMENTS.SPEECH_RECOGNITION] },
   // pro_max: superset van pro met de AI-functies uit AI_PLAN.md, inclusief
   // de AI-antwoordcontrole in reviewsessies. Spraak komt erbij zodra het
@@ -35,6 +42,7 @@ export const PRODUCTS = Object.freeze({
       ENTITLEMENTS.AI_AUTHORING,
       ENTITLEMENTS.AI_INSIGHT,
       ENTITLEMENTS.AI_ANSWER_CHECK,
+      ENTITLEMENTS.MEDIA_LARGE,
     ],
   },
 });

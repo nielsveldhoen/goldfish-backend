@@ -33,15 +33,15 @@ DRY=""
 
 [[ -f "$SSH_KEY" ]] || { echo "SSH-sleutel niet gevonden: $SSH_KEY" >&2; exit 1; }
 [[ -d "$LOCAL_DIR" ]] || { echo "Geen $LOCAL_DIR — eerst node scripts/decks/birds.mjs" >&2; exit 1; }
-count=$(find "$LOCAL_DIR" -maxdepth 1 -regextype posix-extended -regex '.*/[0-9a-f]{64}\.(webp|m4a)' | wc -l)
+count=$(find "$LOCAL_DIR" -maxdepth 1 -regextype posix-extended -regex '.*/[0-9a-f]{64}\.(webp|jpg|m4a)' | wc -l)
 echo "lokaal: $count bestanden, $(du -sh "$LOCAL_DIR" | cut -f1)"
 
 ssh -i "$SSH_KEY" -o ConnectTimeout=10 "$SSH_TARGET" \
   "install -d -o $APP_USER -g $APP_USER -m 755 '$REMOTE_DIR'"
-# Alleen <sha>.webp / <sha>.m4a; bestaande bestanden worden overgeslagen
+# Alleen <sha>.webp / <sha>.jpg / <sha>.m4a; bestaande bestanden worden overgeslagen
 # (--ignore-existing: zelfde naam = zelfde inhoud).
 rsync -az $DRY --ignore-existing --info=stats1 \
-  --include '*.webp' --include '*.m4a' --exclude '*' \
+  --include '*.webp' --include '*.jpg' --include '*.m4a' --exclude '*' \
   --chmod=F644 --chown="$APP_USER:$APP_USER" \
   -e "ssh -i $SSH_KEY" "$LOCAL_DIR/" "$SSH_TARGET:$REMOTE_DIR/"
 
@@ -51,7 +51,7 @@ echo "server: $remote_count bestanden in $REMOTE_DIR"
 
 # Controle via de API: één bestand moet opvraagbaar zijn. Lukt dat niet, dan
 # draait er nog een backend zonder de /media-route (eerst deploy.sh).
-sample=$(ls "$LOCAL_DIR" | grep -E '^[0-9a-f]{64}\.(webp|m4a)$' | head -1)
+sample=$(ls "$LOCAL_DIR" | grep -E '^[0-9a-f]{64}\.(webp|jpg|m4a)$' | head -1)
 code=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/media/$sample" || true)
 if [[ "$code" == "200" ]]; then
   echo "OK: $API_URL/media/$sample → 200"
