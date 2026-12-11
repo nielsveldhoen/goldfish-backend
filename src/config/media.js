@@ -23,3 +23,9 @@ export const MEDIA_LIMITS = Object.freeze({
 
 // Hoeveel media één kant van een kaart mag hebben.
 export const MAX_MEDIA_PER_SIDE = 4;
+
+// Voorvertoning van een foto (`preview` op het item): de app maakt hem zelf
+// (1–3 KB) en uploadt hem als gewone foto; op een kaart mag hij hooguit dit
+// groot zijn. Hij staat altijd op het apparaat, de foto zelf alleen zolang je
+// de kaart oefent.
+export const PREVIEW_MAX_BYTES = 4 * KB;

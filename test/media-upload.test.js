@@ -26,7 +26,7 @@ const fixture = async (name, args) => {
   return fs.readFile(file);
 };
 
-let free, pro, reader, deck, card, jpeg, png, shortMp3, longWav, webm;
+let free, pro, reader, deck, card, jpeg, tinyJpeg, png, shortMp3, longWav, webm;
 
 before(async () => {
   free = await createUser();
@@ -38,6 +38,7 @@ before(async () => {
   await createAcceptedShare(deck.id, free.id, reader.id, { kind: "subscribed" });
 
   jpeg = await fixture("a.jpg", ["-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1"]);
+  tinyJpeg = await fixture("tiny.jpg", ["-f", "lavfi", "-i", "color=c=green:size=64x48", "-frames:v", "1"]);
   png = await fixture("a.png", ["-f", "lavfi", "-i", "testsrc=size=32x24", "-frames:v", "1"]);
   shortMp3 = await fixture("a.mp3", ["-f", "lavfi", "-i", "sine=f=440:d=3", "-b:a", "128k"]);
   webm = await fixture("a.webm", ["-f", "lavfi", "-i", "sine=f=660:d=2", "-c:a", "libopus"]);
@@ -173,6 +174,34 @@ describe("PUT /cards/:id { media }", () => {
     const res = await putMedia(free, { question: [], answer: [{ id: item.id, ext: "m4a", autoplay: true }] });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepEqual(res.body.media.answer, [{ ...item, autoplay: true }]);
+  });
+
+  test("voorvertoning: eigen kleine upload, afmetingen van de server", async () => {
+    const up = (await upload(free, "image", jpeg)).body;
+    const pv = (await upload(free, "image", tinyJpeg)).body;
+    assert.ok(pv.bytes <= 4096, `testvoorvertoning is ${pv.bytes} bytes`);
+    const res = await putMedia(free, {
+      question: [{ id: up.id, ext: "jpg", preview: { id: pv.id, ext: "jpg", w: 1 } }],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.media.question[0].preview, { id: pv.id, ext: "jpg", w: 64, h: 48 });
+
+    // Oudere app stuurt geen preview mee: blijft staan. null: weg.
+    const kept = await putMedia(free, { question: [{ id: up.id, ext: "jpg" }] });
+    assert.equal(kept.body.media.question[0].preview.id, pv.id);
+    const gone = await putMedia(free, { question: [{ id: up.id, ext: "jpg", preview: null }] });
+    assert.equal(gone.body.media.question[0].preview, undefined);
+  });
+
+  test("voorvertoning te groot, van een ander of kapot → 400", async () => {
+    const up = (await upload(free, "image", jpeg)).body;
+    assert.ok(up.bytes > 4096, `testfoto is ${up.bytes} bytes`);
+    const big = await putMedia(free, { question: [{ id: up.id, ext: "jpg", preview: { id: up.id, ext: "jpg" } }] });
+    assert.equal(big.status, 400);
+    assert.equal(big.body.code, "preview_too_large");
+    const other = await putMedia(free, { question: [{ id: up.id, ext: "jpg", preview: { id: "56".repeat(32), ext: "jpg" } }] });
+    assert.equal(other.body.code, "unknown_media");
+    assert.equal((await putMedia(free, { question: [{ id: up.id, ext: "jpg", preview: { id: "x" } }] })).status, 400);
   });
 
   test("null of alles leeg → geen media", async () => {
@@ -331,6 +360,24 @@ describe("een foto hoort bij zijn kaart: weg met de kaart", () => {
     assert.ok(await settled(fileOf(up), true), "nog op c2");
     await request(app).post(`/v2/cards/bulk-delete`).set(auth(user)).send({ card_ids: [c2.id] });
     assert.ok(await settled(fileOf(up), false), "nu weg");
+  });
+
+  test("de voorvertoning gaat mee weg, en de veegronde laat hem staan zolang de kaart er is", async () => {
+    const d = await createDeck(user.id);
+    const c = await createCardWith(d.id, "v", "a");
+    const up = (await upload(user, "image", freshJpeg())).body;
+    const pv = (await upload(user, "image", Buffer.concat([tinyJpeg, Buffer.from(`pv-${n++}`)]))).body;
+    const res = await request(app).put(`/v2/cards/${c.id}`).set(auth(user))
+      .send({ media: { question: [{ id: up.id, ext: up.ext, preview: { id: pv.id, ext: pv.ext } }] } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    await pool.query(`UPDATE media_uploads SET created_at = NOW() - INTERVAL '2 days' WHERE media_id = ANY($1)`,
+      [[up.id, pv.id]]);
+    const { sweepUnusedMedia } = await import("../src/utils/mediaCleanup.js");
+    await sweepUnusedMedia();
+    assert.ok(await exists(fileOf(pv)), "voorvertoning in gebruik: blijft");
+    await request(app).delete(`/v2/cards/${c.id}`).set(auth(user));
+    assert.ok(await settled(fileOf(pv), false), "voorvertoning weg met de kaart");
+    assert.ok(await settled(fileOf(up), false));
   });
 
   test("foto van de kaart halen → weg", async () => {
