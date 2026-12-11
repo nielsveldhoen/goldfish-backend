@@ -6,6 +6,7 @@ import { pricingFor } from "../config/aiPricing.js";
 import { TASKS } from "../ai/prompts.js";
 import { LIMITS } from "./validate.js";
 import { ANSWER_CHECK_LIMITS } from "./answerCheck.js";
+import { parseCardText } from "./cardText.js";
 
 /** Bron van een kaartvertaling: AI, AI nagekeken door een schrijver, of door een schrijver zelf. */
 export const TRANSLATION_SOURCES = ["ai", "reviewed", "human"];
@@ -41,10 +42,46 @@ export function cleanCardTranslation(raw, answer) {
   return out;
 }
 
+const baseLang = (l) => (typeof l === "string" ? l.split("-")[0].toLowerCase() : null);
+
+/**
+ * Welke kant van een kaart in een andere taal dan de brontaal staat en dus
+ * letterlijk blijft (besluit Niels 2026-12-11): de vraagtaal van de kaart,
+ * en de antwoordtalen van kaart of deck (spraakinstellingen). Een
+ * Nederlands–Servisch deck met leertaal nl: het Servische antwoord blijft.
+ */
+export function keptSides(card, deckSpeech, source) {
+  const own = card.speech ?? {};
+  const q = own.question_language ?? null;
+  const a = own.answer_languages ?? deckSpeech?.answer_languages ?? null;
+  return {
+    question: q != null && baseLang(q) !== source,
+    answer: Array.isArray(a) && a.length > 0 && !a.some((l) => baseLang(l) === source),
+  };
+}
+
+/** De taaltags van [text] in een andere taal dan [source], als "lang:tekst". */
+function foreignTags(text, source) {
+  const { segments } = parseCardText(text ?? "");
+  return (segments ?? [])
+    .filter((s) => s.lang && baseLang(s.lang) !== source)
+    .map((s) => `${s.lang.toLowerCase()}:${s.text}`)
+    .sort();
+}
+
+/** Staan alle taaltags (andere taal dan de bron) van [src] ongewijzigd in [out]? */
+export function keepsForeignTags(src, out, source) {
+  const a = foreignTags(src, source);
+  if (a.length === 0) return true;
+  const b = foreignTags(out, source);
+  return a.length === b.length && a.every((t, i) => t === b[i]);
+}
+
 // Wat een kaart aan de AI meegeeft (ook de basis van de kostenschatting).
-export function cardForPrompt(card, ref, deckSpeech) {
+export function cardForPrompt(card, ref, deckSpeech, source) {
   const own = card.speech ?? {};
   const check = card.answer_check ?? {};
+  const keep = keptSides(card, deckSpeech, source);
   return {
     ref,
     question: card.question,
@@ -53,19 +90,29 @@ export function cardForPrompt(card, ref, deckSpeech) {
     notes: typeof check.notes === "string" ? check.notes : "",
     question_language: own.question_language ?? null,
     answer_languages: own.answer_languages ?? deckSpeech?.answer_languages ?? null,
+    ...(keep.question ? { keep_question: true } : {}),
+    ...(keep.answer ? { keep_answer: true } : {}),
   };
+}
+
+/** Hoeft deze kaart niet naar de AI: beide kanten blijven en er zijn geen controlepunten. */
+export function needsNoAi(card, deckSpeech, source) {
+  const keep = keptSides(card, deckSpeech, source);
+  const notes = card.answer_check?.notes;
+  return keep.question && keep.answer && !(typeof notes === "string" && notes.trim());
 }
 
 /**
  * Geschatte kosten (USD) om [cards] naar [languageCount] talen te vertalen,
  * inclusief de decktekst per taal. Ruim: uitvoer ≈ 1,3 × invoer.
  */
-export function estimateTranslationUsd(cards, languageCount, { withDeck = true } = {}) {
+export function estimateTranslationUsd(cards, languageCount, { withDeck = true, deckSpeech = null, source = null } = {}) {
   const p = pricingFor(modelFor(PURPOSES.TRANSLATE));
   if (!p || languageCount === 0) return 0;
+  const sent = cards.filter((c) => !needsNoAi(c, deckSpeech, source));
   const system = TASKS.translate.system.length;
-  const calls = Math.max(1, Math.ceil(cards.length / AI_LIMITS.TRANSLATE_CHUNK_CARDS));
-  const dataChars = cards.reduce((n, c, i) => n + JSON.stringify(cardForPrompt(c, `k${i + 1}`)).length, 0);
+  const calls = sent.length === 0 ? 0 : Math.ceil(sent.length / AI_LIMITS.TRANSLATE_CHUNK_CARDS);
+  const dataChars = sent.reduce((n, c, i) => n + JSON.stringify(cardForPrompt(c, `k${i + 1}`, deckSpeech, source)).length, 0);
   const inputTokens = (calls * system + dataChars) / 3 + (withDeck ? TASKS.translate_deck.system.length / 3 + 300 : 0);
   const outputTokens = (dataChars / 3) * 1.3 + (withDeck ? 300 : 0);
   const perLanguage = (inputTokens * p.input + outputTokens * p.output) / 1_000_000;

@@ -5,7 +5,9 @@ import request from "supertest";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import { waitForJob } from "../src/ai/jobs.js";
-import { resetFake, fakeCalls } from "../src/ai/drivers/fake.js";
+import { resetFake, fakeCalls, setFakeHandler } from "../src/ai/drivers/fake.js";
+import { AiError } from "../src/utils/aiProvider.js";
+import { AI_LIMITS } from "../src/config/ai.js";
 import {
   tokenFor, createUser, createDeck, createCardWith, createAcceptedShare,
   grantProduct, cleanupUser, closePool,
@@ -350,5 +352,74 @@ describe("schatting voor losse teksten", () => {
     const bad = await request(app).post("/v2/translations/estimate").set(auth(owner))
       .send({ deck_id: deck.id, cards: [{ question: 1 }] });
     assert.equal(bad.status, 400);
+  });
+});
+
+describe("andere talen blijven staan", () => {
+  test("antwoordtaal van het deck is niet de brontaal: antwoord blijft letterlijk", async () => {
+    const { deck, cards } = await makeDeck({ cards: 2 });
+    await pool.query(`UPDATE decks SET speech = '{"answer_languages":["sr"]}' WHERE id = $1`, [deck.id]);
+    await pool.query(`UPDATE cards SET question = 'huis', answer = 'kuća', answer_check = '{"accepted":["kuca"]}' WHERE id = $1`, [cards[0].id]);
+    await translate(owner, deck.id, "fr");
+    const t = (await cardRow(cards[0].id)).translations.fr;
+    assert.match(t.question, /huis$/);
+    assert.notEqual(t.question, "huis");
+    assert.equal(t.answer, "kuća");
+    assert.deepEqual(t.accepted, ["kuca"]);
+    const sent = fakeCalls.find((c) => c.task === "translate").data.cards[0];
+    assert.equal(sent.keep_answer, true);
+  });
+
+  test("beide kanten in een andere taal en geen controlepunten: geen AI nodig", async () => {
+    const { deck, cards } = await makeDeck({ cards: 1 });
+    await pool.query(`UPDATE decks SET speech = '{"answer_languages":["sr"]}' WHERE id = $1`, [deck.id]);
+    await pool.query(`UPDATE cards SET speech = '{"question_language":"sr"}' WHERE id = $1`, [cards[0].id]);
+    await translate(owner, deck.id, "fr");
+    const t = (await cardRow(cards[0].id)).translations.fr;
+    assert.equal(t.question, "Vraag 0");
+    assert.equal(t.answer, "Antwoord 0");
+    assert.equal(fakeCalls.filter((c) => c.task === "translate").length, 0);
+  });
+
+  test("een taaltag die de AI verandert: die kaart blijft onvertaald", async () => {
+    const { deck, cards } = await makeDeck({ cards: 2 });
+    await pool.query(`UPDATE cards SET answer = 'wit is {sr:belo}' WHERE id = ANY($1::uuid[])`,
+      [[cards[0].id, cards[1].id]]);
+    setFakeHandler(({ task, data }) => task !== "translate" ? undefined : {
+      cards: data.cards.map((c, i) => ({
+        ref: c.ref, question: `q ${c.question}`,
+        answer: i === 0 ? "blanc est {sr:blanc}" : `blanc est {sr:belo}`,
+        accepted: [], notes: "",
+      })),
+    });
+    await translate(owner, deck.id, "fr");
+    const rows = await Promise.all(cards.map((c) => cardRow(c.id)));
+    const texts = rows.map((r) => r.translations?.fr?.answer ?? null);
+    assert.equal(texts.filter((x) => x === null).length, 1);
+    assert.ok(texts.includes("blanc est {sr:belo}"));
+  });
+});
+
+describe("batches", () => {
+  test("een vastgelopen batch blijft onvertaald, de rest gaat door; voortgang weg na afloop", async () => {
+    const { deck, cards } = await makeDeck({ cards: AI_LIMITS.TRANSLATE_CHUNK_CARDS + 2 });
+    let calls = 0;
+    setFakeHandler(({ task }) => {
+      if (task === "translate" && ++calls === 1) throw new AiError("ai_failed", "vastgelopen");
+      return undefined;
+    });
+    const res = await translate(owner, deck.id, "fr");
+    assert.equal(res.status, 202);
+    const rows = await Promise.all(cards.map((c) => cardRow(c.id)));
+    const done = rows.filter((r) => r.translations?.fr).length;
+    assert.equal(done, 2);
+    const d = await deckRow(deck.id);
+    assert.equal(d.translations.fr.status, "ready");
+    assert.equal(d.translations.fr.progress, null);
+    const job = (await pool.query(`SELECT status FROM ai_jobs WHERE id = $1`, [res.body.job.id])).rows[0];
+    assert.equal(job.status, "done");
+    const ov = await request(app).get(`/v2/translations/decks/${deck.id}`).set(auth(reader));
+    assert.equal(ov.body.languages[0].missing, AI_LIMITS.TRANSLATE_CHUNK_CARDS);
+    assert.equal(ov.body.languages[0].requested_by, undefined);
   });
 });

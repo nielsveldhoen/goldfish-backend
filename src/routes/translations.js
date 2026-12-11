@@ -27,7 +27,8 @@ import { ENTITLEMENTS } from "../config/products.js";
 import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
 import { capStatus } from "../utils/aiUsage.js";
 import { enqueueJob, fetchJob } from "../ai/jobs.js";
-import { isDeckLanguage } from "../ai/language.js";
+import { isDeckLanguage, normalizeDeckLanguage } from "../ai/language.js";
+import { cleanSpeech } from "../utils/speech.js";
 import { aiEnabled } from "../config/ai.js";
 import { broadcastDeck } from "../ws.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
@@ -56,7 +57,7 @@ const isLang = (l) => typeof l === "string" && isDeckLanguage(l);
 async function loadDeck(deckId, userId, db = pool) {
   if (typeof deckId !== "string" || !UUID_RE.test(deckId)) return null;
   const { rows } = await db.query(
-    `SELECT d.id, d.language, d.translatable, d.translations, d.blocks, d.title,
+    `SELECT d.id, d.language, d.speech, d.translatable, d.translations, d.blocks, d.title,
             ${canEditDeckSql("d", "$2")} AS can_edit
      FROM decks d
      WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
@@ -83,9 +84,17 @@ async function cardsToTranslate(deckId, languages, cardIds, { missing }) {
   return languages.map((l) => (missing ? rows.filter((c) => !c.translations?.[l]) : rows));
 }
 
-async function estimateFor(userId, deckId, languages, cardIds, { missing, withDeck }) {
-  const perLang = await cardsToTranslate(deckId, languages, cardIds, { missing });
-  const estimate = perLang.reduce((n, cards) => n + estimateTranslationUsd(cards, 1, { withDeck }), 0);
+// Wat de schatting over het deck moet weten: welke kanten in een andere taal
+// blijven (die gaan niet naar de AI).
+const estimateOpts = (deck) => ({
+  deckSpeech: cleanSpeech(deck.speech) ?? {},
+  source: normalizeDeckLanguage(deck.language),
+});
+
+async function estimateFor(userId, deck, languages, cardIds, { missing, withDeck }) {
+  const perLang = await cardsToTranslate(deck.id, languages, cardIds, { missing });
+  const estimate = perLang.reduce(
+    (n, cards) => n + estimateTranslationUsd(cards, 1, { withDeck, ...estimateOpts(deck) }), 0);
   const cap = await capStatus(userId, ENTITLEMENTS.AI_AUTHORING);
   const remaining = cap.cap_usd === null ? null : Math.max(0, cap.cap_usd - cap.used_usd);
   return {
@@ -206,8 +215,11 @@ router.post("/estimate", authMiddleware, async (req, res) => {
           || raw.some((c) => !c || typeof c.question !== "string" || typeof c.answer !== "string")) {
         return res.status(400).json({ error: "cards must be {question, answer}" });
       }
-      const cards = raw.map((c) => ({ question: c.question, answer: c.answer, answer_check: c.answer_check ?? null }));
-      const estimate = langs.length === 0 ? 0 : estimateTranslationUsd(cards, langs.length, { withDeck: false });
+      const cards = raw.map((c) => ({
+        question: c.question, answer: c.answer, answer_check: c.answer_check ?? null,
+        speech: cleanSpeech(c.speech) ?? null,
+      }));
+      const estimate = langs.length === 0 ? 0 : estimateTranslationUsd(cards, langs.length, { withDeck: false, ...estimateOpts(deck) });
       const cap = await capStatus(req.user.id, ENTITLEMENTS.AI_AUTHORING);
       const remaining = cap.cap_usd === null ? null : Math.max(0, cap.cap_usd - cap.used_usd);
       return res.json({
@@ -216,7 +228,7 @@ router.post("/estimate", authMiddleware, async (req, res) => {
         cards: cards.length * langs.length, languages: langs,
       });
     }
-    const est = await estimateFor(req.user.id, deck.id, langs, ids, {
+    const est = await estimateFor(req.user.id, deck, langs, ids, {
       missing: missing === true,
       withDeck: langs.some((l) => !existing.includes(l)),
     });
@@ -249,7 +261,7 @@ router.post("/", authMiddleware, requireAi, requireEntitlement(ENTITLEMENTS.AI_A
       if (deck.translations?.[language]) {
         return res.status(409).json({ error: "Translation exists", code: "translation_exists" });
       }
-      const est = await estimateFor(req.user.id, deck.id, [language], [], { missing: true, withDeck: true });
+      const est = await estimateFor(req.user.id, deck, [language], [], { missing: true, withDeck: true });
       if (!est.affordable) return capError(res, est);
       await runStart(res, { userId: req.user.id, deck, languages: [language], cardIds: [], claim: language });
     } catch (err) {
@@ -271,7 +283,7 @@ router.post("/fill", authMiddleware, requireAi, requireEntitlement(ENTITLEMENTS.
       if (!deck.translations?.[language]) {
         return res.status(404).json({ error: "No such translation", code: "translation_not_found" });
       }
-      const est = await estimateFor(req.user.id, deck.id, [language], [], { missing: true, withDeck: false });
+      const est = await estimateFor(req.user.id, deck, [language], [], { missing: true, withDeck: false });
       if (est.cards === 0) return res.status(200).json({ job: null });
       if (!est.affordable) return capError(res, est);
       await runStart(res, { userId: req.user.id, deck, languages: [language], cardIds: [], claim: null });
@@ -306,7 +318,7 @@ router.post("/cards", authMiddleware, requireAi, requireEntitlement(ENTITLEMENTS
       if (found.rows[0].n !== ids.length) {
         return res.status(400).json({ error: "card_ids contains cards that are not in this deck" });
       }
-      const est = await estimateFor(req.user.id, deck.id, langs, ids, { missing: false, withDeck: false });
+      const est = await estimateFor(req.user.id, deck, langs, ids, { missing: false, withDeck: false });
       if (!est.affordable) return capError(res, est);
       await runStart(res, { userId: req.user.id, deck, languages: langs, cardIds: ids, claim: null });
     } catch (err) {
@@ -335,11 +347,6 @@ router.get("/decks/:deckId", authMiddleware, async (req, res) => {
       [deck.id, langs]
     );
     const byLang = new Map(counts.rows.map((r) => [r.language, r]));
-    const requesters = await pool.query(
-      `SELECT id::text, username FROM users WHERE id::text = ANY($1::text[])`,
-      [langs.map((l) => deck.translations[l]?.by).filter(Boolean)]
-    );
-    const names = new Map(requesters.rows.map((r) => [r.id, r.username]));
     const reports = deck.can_edit
       ? (await pool.query(
         `SELECT r.id, r.card_id, r.language, r.text, r.created_at, u.username
@@ -357,7 +364,8 @@ router.get("/decks/:deckId", authMiddleware, async (req, res) => {
         language: l,
         status: deck.translations[l]?.status ?? "ready",
         title: deck.translations[l]?.title ?? null,
-        requested_by: names.get(deck.translations[l]?.by) ?? null,
+        // Voortgang van een lopende vertaling: { done, total } kaarten.
+        progress: deck.translations[l]?.progress ?? null,
         created_at: deck.translations[l]?.at ?? null,
         missing: byLang.get(l)?.missing ?? 0,
         sources: { ai: byLang.get(l)?.ai ?? 0, reviewed: byLang.get(l)?.reviewed ?? 0, human: byLang.get(l)?.human ?? 0 },

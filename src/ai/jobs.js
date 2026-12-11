@@ -21,7 +21,9 @@ import { cleanSpeech, MAX_ANSWER_LANGUAGES } from "../utils/speech.js";
 import { randomUUID } from "node:crypto";
 import { MAX_BLOCKS_PER_DECK, MAX_BLOCK_NAME, hasCycle } from "../utils/deckBlocks.js";
 import { getJobImages, dropJobImages } from "./jobImages.js";
-import { cleanCardTranslation, cardForPrompt, keepKnowledgeFresh } from "../utils/translations.js";
+import {
+  cleanCardTranslation, cardForPrompt, keepKnowledgeFresh, keptSides, keepsForeignTags, needsNoAi,
+} from "../utils/translations.js";
 
 const queue = [];
 let running = 0;
@@ -829,6 +831,50 @@ async function translateDeckText(job, deck, source, lang) {
   await setDeckTranslation(deck.id, lang, patch);
 }
 
+// Eén kaartvertaling opslaan — alleen als de brontekst nog dezelfde is en de
+// taal nog bestaat. True = opgeslagen.
+async function saveCardTranslation(job, card, lang, clean) {
+  const value = { ...clean, source: "ai", by: job.user_id, at: new Date().toISOString() };
+  const saved = await pool.query(
+    `UPDATE cards c SET translations = jsonb_set(COALESCE(c.translations, '{}'::jsonb),
+       ARRAY[$2::text], $3::jsonb)
+     WHERE c.id = $1 AND c.deleted_at IS NULL
+       AND c.question = $4 AND c.answer = $5
+       AND c.answer_check IS NOT DISTINCT FROM $6::jsonb
+       AND EXISTS (SELECT 1 FROM decks d WHERE d.id = c.deck_id AND d.translations ? $2)
+     RETURNING c.*, ${dependsOnSql("c")}`,
+    [card.id, lang, JSON.stringify(value), card.question, card.answer,
+      card.answer_check ? JSON.stringify(card.answer_check) : null]
+  );
+  if (saved.rows[0]) broadcastDeck(job.deck_id, "card_updated", saved.rows[0]).catch(() => {});
+  return saved.rowCount > 0;
+}
+
+// De vertaling van één kaart uit de AI-uitvoer, met wat in een andere taal
+// staat letterlijk overgenomen (keptSides) en taaltags gecontroleerd. Null =
+// onbruikbaar; de kaart blijft dan onvertaald.
+function translatedCard(card, item, deckSpeech, source) {
+  const keep = keptSides(card, deckSpeech, source);
+  const check = card.answer_check ?? {};
+  const raw = { ...(item ?? {}) };
+  if (keep.question) raw.question = card.question;
+  if (keep.answer) {
+    raw.answer = card.answer;
+    raw.accepted = Array.isArray(check.accepted) ? check.accepted : [];
+  }
+  if (typeof raw.question === "string") raw.question = repairCardText(raw.question.trim());
+  if (typeof raw.answer === "string") raw.answer = repairCardText(raw.answer.trim());
+  const clean = cleanCardTranslation(raw);
+  if (!clean) return null;
+  if (!keepsForeignTags(card.question, clean.question, source)
+      || !keepsForeignTags(card.answer, clean.answer, source)) return null;
+  return clean;
+}
+
+// Vertaalt in batches. Loopt een batch vast (fout of onbruikbare uitvoer),
+// dan blijven die kaarten onvertaald en gaat de rest door — geen herkansing,
+// die zou opnieuw tegoed kosten; "Bijwerken" doet ze later alsnog. De
+// voortgang staat per taal in decks.translations[lang].progress.
 async function runTranslate(job, ctx) {
   const deckRow = (await pool.query(
     `SELECT id, title, description, language, speech, blocks, translations FROM decks WHERE id = $1`,
@@ -849,67 +895,84 @@ async function runTranslate(job, ctx) {
   // Opgegeven kaarten: altijd (opnieuw); anders alleen wat ontbreekt.
   const todo = new Map(langs.map((l) => [l,
     job.card_ids.length ? all : all.filter((c) => !c.translations?.[l])]));
-  await setTotal(job, [...todo.values()].reduce((n, l) => n + l.length, 0) + langs.length);
+  await setTotal(job, [...todo.values()].reduce((n, l) => n + l.length, 0));
 
   const deckSpeech = cleanSpeech(deckRow.speech) ?? {};
   let done = 0;
   let failure = null;
+  let saved = 0;
   for (const lang of langs) {
+    const cards = todo.get(lang);
+    let langDone = 0;
+    let langSaved = 0;
+    const report = async (skipped = 0) => {
+      await setDeckTranslation(job.deck_id, lang, { progress: { done: langDone, total: cards.length } });
+      await progress(job, done, skipped);
+    };
+    await report();
     try {
       await translateDeckText(job, deckRow, source, lang);
-      done++;
-      await progress(job, done);
-      for (const part of chunks(todo.get(lang), AI_LIMITS.TRANSLATE_CHUNK_CARDS)) {
+    } catch (err) {
+      // Zonder vertaalde titel toont de app de oorspronkelijke.
+      failure ??= err;
+    }
+    // Kaarten waarvan alles in een andere taal staat: zonder AI.
+    const direct = cards.filter((c) => needsNoAi(c, deckSpeech, source));
+    const sent = cards.filter((c) => !needsNoAi(c, deckSpeech, source));
+    if (direct.length) {
+      await keepKnowledgeFresh(pool, job.deck_id, async () => {
+        for (const card of direct) {
+          const clean = translatedCard(card, {}, deckSpeech, source);
+          if (clean && await saveCardTranslation(job, card, lang, clean)) langSaved++;
+        }
+      });
+      langDone += direct.length;
+      done += direct.length;
+      await report();
+    }
+    for (const part of chunks(sent, AI_LIMITS.TRANSLATE_CHUNK_CARDS)) {
+      let seen = 0;
+      try {
         const byRef = new Map(part.map((c, i) => [`k${i + 1}`, c]));
         const out = await ask(job, PURPOSES.TRANSLATE, "translate", {
           source_language: langLabel(source),
           target_language: langLabel(lang),
           deck_title: deckRow.title,
-          cards: [...byRef].map(([ref, c]) => cardForPrompt(c, ref, deckSpeech)),
+          cards: [...byRef].map(([ref, c]) => cardForPrompt(c, ref, deckSpeech, source)),
         });
-        const seen = new Set();
+        const handled = new Set();
         await keepKnowledgeFresh(pool, job.deck_id, async () => {
-        for (const item of Array.isArray(out.cards) ? out.cards : []) {
-          const card = byRef.get(item?.ref);
-          if (!card || seen.has(card.id)) continue;
-          const clean = cleanCardTranslation({
-            ...item,
-            question: typeof item.question === "string" ? repairCardText(item.question.trim()) : item.question,
-          });
-          if (!clean) continue;
-          seen.add(card.id);
-          const value = { ...clean, source: "ai", by: job.user_id, at: new Date().toISOString() };
-          // Alleen als de brontekst nog dezelfde is en de taal nog bestaat.
-          const saved = await pool.query(
-            `UPDATE cards c SET translations = jsonb_set(COALESCE(c.translations, '{}'::jsonb),
-               ARRAY[$2::text], $3::jsonb)
-             WHERE c.id = $1 AND c.deleted_at IS NULL
-               AND c.question = $4 AND c.answer = $5
-               AND c.answer_check IS NOT DISTINCT FROM $6::jsonb
-               AND EXISTS (SELECT 1 FROM decks d WHERE d.id = c.deck_id AND d.translations ? $2)
-             RETURNING c.*, ${dependsOnSql("c")}`,
-            [card.id, lang, JSON.stringify(value), card.question, card.answer,
-              card.answer_check ? JSON.stringify(card.answer_check) : null]
-          );
-          if (saved.rows[0]) broadcastDeck(job.deck_id, "card_updated", saved.rows[0]).catch(() => {});
-        }
+          for (const item of Array.isArray(out.cards) ? out.cards : []) {
+            const card = byRef.get(item?.ref);
+            if (!card || handled.has(card.id)) continue;
+            handled.add(card.id);
+            const clean = translatedCard(card, item, deckSpeech, source);
+            if (clean && await saveCardTranslation(job, card, lang, clean)) seen++;
+          }
         });
-        const skipped = part.length - seen.size;
-        done += part.length;
-        await progress(job, done, skipped);
+      } catch (err) {
+        // Deze batch blijft onvertaald; door met de volgende.
+        failure ??= err;
+        console.warn(`[ai] translate ${job.deck_id} ${lang}: batch overgeslagen:`, err.code ?? err.message);
       }
-      await setDeckTranslation(job.deck_id, lang, { status: "ready" });
-    } catch (err) {
-      // Wat klaar is blijft; de taal is bruikbaar zodra hij een titel heeft.
-      failure ??= err;
-      const has = (await pool.query(
-        `SELECT translations->$2->>'title' AS title FROM decks WHERE id = $1`,
-        [job.deck_id, lang]
-      )).rows[0]?.title;
-      await setDeckTranslation(job.deck_id, lang, { status: has ? "ready" : "failed" });
+      langSaved += seen;
+      langDone += part.length;
+      done += part.length;
+      await report(part.length - seen);
     }
+    saved += langSaved;
+    const title = (await pool.query(
+      `SELECT translations->$2->>'title' AS title FROM decks WHERE id = $1`,
+      [job.deck_id, lang]
+    )).rows[0]?.title;
+    // Bruikbaar zodra er iets vertaald is; wat ontbreekt kan later bij.
+    await setDeckTranslation(job.deck_id, lang, {
+      status: langSaved > 0 || title || cards.length === 0 ? "ready" : "failed",
+      progress: null,
+    });
   }
-  if (failure) throw failure;
+  // Alleen een fout als er niets gelukt is.
+  if (failure && saved === 0) throw failure;
 }
 
 const RUNNERS = {
