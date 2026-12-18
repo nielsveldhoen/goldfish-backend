@@ -1,8 +1,9 @@
-// Eigenaarloze decks (ACCOUNT_DELETION_PLAN.md §5/§7): een deck-delete met
-// actieve subscribers orphant het deck i.p.v. het te verwijderen — de
-// subscriber houdt toegang, progress en edit-recht; de ex-eigenaar raakt het
-// kwijt (incl. removed_deck_ids voor zijn offline apparaten). De sweep in
-// purgeTombstones ruimt orphans zonder subscribers op.
+// Een deck-delete met actieve volgers verwijdert het deck niet: het gaat naar
+// een opvolger (eerst een editor, dan de oudste volger; besluit 2026-12-17).
+// Alleen zonder geschikte opvolger wordt het eigenaarloos (ACCOUNT_DELETION_
+// PLAN.md §5/§7). De ex-eigenaar raakt het kwijt (incl. removed_deck_ids
+// voor zijn offline apparaten). De sweep in purgeTombstones ruimt orphans
+// zonder subscribers op.
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -30,8 +31,8 @@ after(async () => {
   await closePool();
 });
 
-describe("Deck-delete met subscribers → orphan", () => {
-  test("subscriber houdt deck, progress en edit-recht; ex-eigenaar raakt het kwijt", async () => {
+describe("Deck-delete met volgers → over naar een opvolger", () => {
+  test("de volger wordt eigenaar en houdt alles; ex-eigenaar raakt het kwijt", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: sub, token: subToken } = await freshUser();
 
@@ -40,7 +41,7 @@ describe("Deck-delete met subscribers → orphan", () => {
     const card = await createCard(deck.id);
     const ownerProgress = await createProgress(owner.id, card.id);
     const subProgress = await createProgress(sub.id, card.id);
-    await createAcceptedShare(deck.id, owner.id, sub.id, { canEdit: true });
+    await createAcceptedShare(deck.id, owner.id, sub.id);
 
     const since = new Date(Date.now() - 60_000).toISOString();
 
@@ -48,48 +49,34 @@ describe("Deck-delete met subscribers → orphan", () => {
       .delete(`/v2/decks/${deck.id}`)
       .set("Authorization", `Bearer ${ownerToken}`);
     assert.equal(del.status, 200);
-    assert.equal(del.body.orphaned, true);
+    assert.equal(del.body.orphaned, false);
+    assert.equal(del.body.transferred_to, sub.username);
     assert.equal(del.body.subscribers, 1);
 
-    // Deck bestaat nog, eigenaarloos, niet publiek, geen tombstone.
     const deckRow = await pool.query(`SELECT * FROM decks WHERE id = $1`, [deck.id]);
-    assert.equal(deckRow.rowCount, 1);
-    assert.equal(deckRow.rows[0].user_id, null);
-    assert.equal(deckRow.rows[0].is_public, false);
+    assert.equal(deckRow.rows[0].user_id, sub.id);
     assert.equal(deckRow.rows[0].deleted_at, null);
 
-    // Subscriber: leestoegang met role recipient, owner_username null,
-    // edit-recht intact.
     const subView = await request(app)
       .get(`/v2/decks/${deck.id}`)
       .set("Authorization", `Bearer ${subToken}`);
     assert.equal(subView.status, 200);
-    assert.equal(subView.body.role, "recipient");
-    assert.equal(subView.body.owner_username, null);
-    assert.equal(subView.body.can_edit, true);
+    assert.equal(subView.body.role, "owner");
 
-    // Editor kan nog kaarten schrijven.
-    const newCard = await request(app)
-      .post(`/v2/cards`)
-      .set("Authorization", `Bearer ${subToken}`)
-      .send({ deck_id: deck.id, question: "nog?", answer: "ja" });
-    assert.equal(newCard.status, 201);
-
-    // Progress: subscriber intact, ex-eigenaar soft-deleted.
     const progRows = await pool.query(
       `SELECT user_id, deleted_at FROM user_card_progress WHERE id = ANY($1::uuid[])`,
       [[ownerProgress.id, subProgress.id]]
     );
     const byUser = Object.fromEntries(progRows.rows.map((r) => [r.user_id, r.deleted_at]));
-    assert.equal(byUser[sub.id], null, "subscriber-progress blijft leven");
+    assert.equal(byUser[sub.id], null, "volger-progress blijft leven");
     assert.notEqual(byUser[owner.id], null, "eigenaar-progress is soft-deleted");
 
-    // Ex-eigenaar: deck weg uit zijn lijst én in removed_deck_ids voor zijn
-    // (offline) apparaten; subscriber krijgt juist géén removal maar het deck.
     const ownerList = await request(app)
       .get(`/v2/decks`)
       .set("Authorization", `Bearer ${ownerToken}`);
     assert.ok(!ownerList.body.some((d) => d.id === deck.id));
+    assert.equal((await request(app).get(`/v2/decks/${deck.id}`)
+      .set("Authorization", `Bearer ${ownerToken}`)).status, 404);
 
     const ownerSync = await request(app)
       .get(`/v2/sync/changes?since=${encodeURIComponent(since)}`)
@@ -102,8 +89,73 @@ describe("Deck-delete met subscribers → orphan", () => {
       .set("Authorization", `Bearer ${subToken}`);
     assert.deepEqual(subSync.body.removed_deck_ids, []);
     const syncedDeck = subSync.body.decks.find((d) => d.id === deck.id);
-    assert.ok(syncedDeck, "orphan komt met de sync-delta van de subscriber mee");
-    assert.equal(syncedDeck.owner_username, null);
+    assert.ok(syncedDeck);
+    assert.equal(syncedDeck.role, "owner");
+  });
+
+  test("eerst een editor, ook als een gewone volger er eerder was", async () => {
+    const { user: owner, token: ownerToken } = await freshUser();
+    const { user: early } = await freshUser();
+    const { user: editor } = await freshUser();
+    const deck = await createDeck(owner.id, "Naar de editor");
+    createdDeckIds.push(deck.id);
+    await createAcceptedShare(deck.id, owner.id, early.id);
+    await pool.query(`UPDATE deck_shares SET accepted_at = now() - interval '1 day' WHERE deck_id = $1`, [deck.id]);
+    await createAcceptedShare(deck.id, owner.id, editor.id, { canEdit: true });
+    const del = await request(app).delete(`/v2/decks/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(del.body.transferred_to, editor.username);
+    // De vroege volger houdt zijn deling, nu bij de nieuwe eigenaar.
+    const { rows } = await pool.query(
+      `SELECT owner_id FROM deck_shares WHERE deck_id = $1 AND recipient_id = $2 AND revoked_at IS NULL`,
+      [deck.id, early.id]);
+    assert.deepEqual(rows.map((r) => r.owner_id), [editor.id]);
+  });
+
+  test("zonder geschikte opvolger (volger geblokkeerd) wordt het een wees", async () => {
+    const { user: owner, token: ownerToken } = await freshUser();
+    const { user: banned } = await freshUser();
+    const deck = await createDeck(owner.id, "Wees");
+    createdDeckIds.push(deck.id);
+    await createAcceptedShare(deck.id, owner.id, banned.id);
+    await pool.query(`UPDATE users SET banned_at = now() WHERE id = $1`, [banned.id]);
+    const del = await request(app).delete(`/v2/decks/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(del.body.orphaned, true);
+    const { rows } = await pool.query(`SELECT user_id FROM decks WHERE id = $1`, [deck.id]);
+    assert.equal(rows[0].user_id, null);
+  });
+
+  test("eigenaar wijst zelf een editor aan; oud eigenaar blijft editor", async () => {
+    const { user: owner, token: ownerToken } = await freshUser();
+    const { user: editor, token: editorToken } = await freshUser();
+    const { user: reader } = await freshUser();
+    const deck = await createDeck(owner.id, "Overdragen");
+    createdDeckIds.push(deck.id);
+    await createAcceptedShare(deck.id, owner.id, editor.id, { canEdit: true });
+    await createAcceptedShare(deck.id, owner.id, reader.id);
+    const send = (token, userId) => request(app).post(`/v2/decks/${deck.id}/transfer`)
+      .set("Authorization", `Bearer ${token}`).send({ user_id: userId });
+
+    const notEditor = await send(ownerToken, reader.id);
+    assert.equal(notEditor.status, 400);
+    assert.equal(notEditor.body.code, "not_an_editor");
+    assert.equal((await send(editorToken, editor.id)).status, 404, "alleen de eigenaar");
+
+    const ok = await send(ownerToken, editor.id);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.owner_username, editor.username);
+    const asOld = await request(app).get(`/v2/decks/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(asOld.body.role, "recipient");
+    assert.equal(asOld.body.can_edit, true);
+    const asNew = await request(app).get(`/v2/decks/${deck.id}`).set("Authorization", `Bearer ${editorToken}`);
+    assert.equal(asNew.body.role, "owner");
+    // Editrechten intrekken mag wel (ook van de oud-eigenaar).
+    const perm = await request(app).put(`/v2/decks/${deck.id}/permissions/${owner.id}`)
+      .set("Authorization", `Bearer ${editorToken}`).send({ can_edit: false });
+    assert.equal(perm.status, 200);
+    // Maar eruit zetten niet.
+    const kick = await request(app).delete(`/v2/decks/${deck.id}/share/${owner.id}`)
+      .set("Authorization", `Bearer ${editorToken}`);
+    assert.equal(kick.status, 409);
   });
 
   test("zonder subscribers blijft het gewone soft-delete-pad gelden", async () => {
@@ -131,7 +183,7 @@ describe("Deck-delete met subscribers → orphan", () => {
     assert.notEqual(deckRow.rows[0].deleted_at, null);
   });
 
-  test("bulk-delete splitst per deck in orphan en tombstone", async () => {
+  test("bulk-delete splitst per deck in overdracht en tombstone", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: sub } = await freshUser();
 
@@ -154,7 +206,7 @@ describe("Deck-delete met subscribers → orphan", () => {
       [[kept.id, gone.id]]
     );
     const byId = Object.fromEntries(rows.rows.map((r) => [r.id, r]));
-    assert.equal(byId[kept.id].user_id, null);
+    assert.equal(byId[kept.id].user_id, sub.id, "over naar de volger");
     assert.equal(byId[kept.id].deleted_at, null);
     assert.notEqual(byId[gone.id].deleted_at, null);
   });

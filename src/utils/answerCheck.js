@@ -80,3 +80,14 @@ export function matchesAccepted(answer, expected, check) {
   if (a === "") return false;
   return [expected, ...(check?.accepted ?? [])].some((x) => normalizeAnswer(x, ignore) === a);
 }
+
+// Een lang antwoord (een zin, een uitleg, een opsomming) typt niemand ooit
+// letterlijk zoals het op de kaart staat. Daar hebben "goed zonder AI"-
+// varianten geen zin: de AI-controle met punten doet het werk. Grens in
+// woorden, na het weghalen van taaltags; dezelfde grens noemt de prompt.
+export const LONG_ANSWER_WORDS = 8;
+
+export function isLongAnswer(text) {
+  const plain = String(text ?? "").replace(/\{[a-z]{2,3}:([^}]*)\}/gi, "$1");
+  return plain.split(/\s+/).filter(Boolean).length > LONG_ANSWER_WORDS;
+}

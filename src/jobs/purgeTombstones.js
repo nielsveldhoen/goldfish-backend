@@ -54,7 +54,7 @@ export async function purgeTombstones(retentionDays = TOMBSTONE_RETENTION_DAYS) 
        WHERE deck_id IN (SELECT id FROM decks
                          WHERE deleted_at IS NOT NULL
                            AND deleted_at < now() - ($1 || ' days')::interval)
-          OR (revoked_at IS NOT NULL
+          OR (revoked_at IS NOT NULL AND NOT blocked
               AND revoked_at < now() - ($1 || ' days')::interval)`,
       [days]
     );

@@ -7,7 +7,7 @@ import app from "../src/app.js";
 import { tokenFor, createUser, cleanupUser, closePool } from "./helpers.js";
 import { pool } from "../src/db.js";
 import { buildSsml, localeFor, serbianLatinToCyrillic } from "../src/utils/azureSpeech.js";
-import { candidatesFor, checksIdle, compareUnits, similarity } from "../src/utils/speechCheck.js";
+import { candidatesFor, checkedNow, checksIdle, compareUnits, similarity } from "../src/utils/speechCheck.js";
 import { encodeWav, parseWav, trimSilence } from "../src/utils/wav.js";
 
 // Testopname: stilte (met wat ruis) en toonstoten, 16 kHz.
@@ -222,11 +222,11 @@ describe("POST /speech-lab/azure/tts", () => {
     const ttsCalls = mp3Calls();
     assert.equal(ttsCalls.length, 1);
     assert.equal(ttsCalls[0].init.headers["Ocp-Apim-Subscription-Key"], KEY);
-    // De nagebootste Ava kent sr-RS, geen sr-Latn-RS.
-    assert.match(ttsCalls[0].init.body, /<lang xml:lang="sr-RS">биле<\/lang>/);
-    // Eerste keer: vuistregel (sr-RS + Cyrillisch); de taalcheck loopt op
-    // de achtergrond.
-    assert.equal(decodeURIComponent(res.headers["x-tts-langs"]), "sr:bile=sr-RS");
+    // Servisch altijd met een native stem, ook al kent Ava sr-RS
+    // (niels 2026-12-15: via de hoofdstem klonk het met accent);
+    // sr-RS leest alleen Cyrillisch. De taalcheck loopt op de achtergrond.
+    assert.match(ttsCalls[0].init.body, /<voice name="sr-RS-SophieNeural">биле<\/voice>/);
+    assert.equal(decodeURIComponent(res.headers["x-tts-langs"]), "sr:bile=sr-RS@sr-RS-SophieNeural");
     assert.equal(decodeURIComponent(res.headers["x-tts-checks"]), "nl|;sr|latn");
     assert.ok(!JSON.stringify(res.headers).includes(KEY));
 
@@ -386,7 +386,8 @@ describe("taalcheck", () => {
     azureCalls = [];
     const second = await tts(devToken, body);
     assert.equal(second.headers["x-tts-checks"], "");
-    assert.equal(decodeURIComponent(second.headers["x-tts-langs"]), "sr:bile=sr-RS✓");
+    // Native stem gaat voor de (goedgekeurde) hoofdstem.
+    assert.equal(decodeURIComponent(second.headers["x-tts-langs"]), "sr:bile=sr-RS@sr-RS-SophieNeural");
     assert.equal(azureCalls.filter((c) => c.url.includes("stt.speech")).length, 0);
   });
 
@@ -428,8 +429,10 @@ describe("taalcheck", () => {
         `INSERT INTO speech_voice_checks (voice, lang, script, locale, transform, sample, score, ok)
          VALUES ('en-US-AvaMultilingualNeural', 'sr', 'latn', $1, $2, 'x', 1, true)`, [locale, transform]);
     }
-    const res = await tts(devToken, { text: "{sr:bile}", base_lang: "nl-NL", voice: "en-US-AvaMultilingualNeural" });
-    assert.match(decodeURIComponent(res.headers["x-tts-langs"]), /=sr-RS✓/);
+    // Servisch gaat nu naar een native stem; de uitslag telt nog voor
+    // talen zonder eigen stem, dus hier rechtstreeks.
+    const { checked } = await checkedNow({ name: "en-US-AvaMultilingualNeural" }, [], [{ lang: "sr", script: "latn" }]);
+    assert.equal(checked.get("sr|latn").locale, "sr-RS");
   });
 
   test("lang_voices: native stem in hetzelfde verzoek, onjuiste stem 400", async () => {

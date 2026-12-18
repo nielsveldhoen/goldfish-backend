@@ -21,7 +21,7 @@ export const PURPOSES = Object.freeze({
   EDIT: "edit",                 // kaarten aanpassen volgens een prompt
   GENERATE: "generate",         // nieuwe kaarten uit een beschrijving of tekst
   SPLIT: "split",
-  MERGE: "merge",
+  MERGE: "merge",               // vervallen (2026-12-13); alleen nog voor oud verbruik
   DEPENDENCIES: "dependencies", // afhankelijkheden voorstellen
   BLOCKS: "blocks",             // een blokindeling voorstellen (AI_PLAN §1b)
   KNOWLEDGE: "knowledge",       // kennistekst maken of bijwerken
@@ -33,6 +33,8 @@ export const PURPOSES = Object.freeze({
   ANSWER_CHECK: "answer_check",  // getypt antwoord in een gewone reviewsessie
   ANSWER_CHAT: "answer_chat",    // doorpraten over een antwoordcontrole
   CHECK_SUGGEST: "check_suggest", // controlepunten voor één kaart voorstellen
+  DESCRIPTION_SUGGEST: "description_suggest", // beschrijving van een deck voorstellen
+  TAG_SUGGEST: "tag_suggest",    // tags voor een deck voorstellen (bestaande + nieuwe)
   SPEECH_LAB: "speech_lab",      // spraak-testlab, alleen het developer-account
   TRANSLATE: "translate",        // deck vertalen (TRANSLATIONS_PLAN.md), tegoed van de aanvrager
 });
@@ -60,6 +62,8 @@ const DEFAULT_MODELS = {
   [PURPOSES.ANSWER_CHECK]: FAST_MODEL,
   [PURPOSES.ANSWER_CHAT]: FAST_MODEL,
   [PURPOSES.QUIZ_GENERATE]: FAST_MODEL,
+  [PURPOSES.DESCRIPTION_SUGGEST]: FAST_MODEL,
+  [PURPOSES.TAG_SUGGEST]: FAST_MODEL,
   [PURPOSES.SPEECH_LAB]: FAST_MODEL,
 };
 
@@ -119,8 +123,7 @@ export const AI_LIMITS = Object.freeze({
   CHUNK_CARDS: intFromEnv("AI_CHUNK_CARDS", 30),
   // Vertalen: kaarten per call.
   TRANSLATE_CHUNK_CARDS: intFromEnv("AI_TRANSLATE_CHUNK_CARDS", 25),
-  // Samenvoegen en afhankelijkheden hebben het overzicht nodig: één call.
-  MAX_MERGE_CARDS: 120,
+  // Afhankelijkheden hebben het overzicht nodig: één call.
   MAX_DEPENDENCY_SOURCE_CARDS: 600,
   // Blokindeling: per bestaand blok zoveel kaarten als voorbeeld van wat erin
   // hoort.

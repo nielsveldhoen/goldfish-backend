@@ -18,3 +18,19 @@ export const pool = new Pool({
 pool.on("error", (err) => {
   console.error(`[db] verbinding in de pool weggevallen (${err.code ?? "?"}): ${err.message}`);
 });
+
+// Is dit een fout omdat de database (even) niet bereikbaar is, in plaats van
+// een fout in de query? Lokaal gebeurt dat als de SSH-tunnel naar de
+// productie-DB hapert (dev.sh); op de server bij een herstart van Postgres.
+// De client krijgt dan een 503 met code db_unavailable en een wachttijd.
+const DB_DOWN_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "EHOSTUNREACH", "ENETUNREACH",
+  "57P01", "57P02", "57P03", // admin_shutdown, crash_shutdown, cannot_connect_now
+]);
+export const DB_RETRY_AFTER_S = 45;
+
+export function isDbUnavailable(err) {
+  if (!err) return false;
+  if (DB_DOWN_CODES.has(err.code)) return true;
+  return /Connection terminated|connection timeout/i.test(err.message ?? "");
+}

@@ -306,7 +306,9 @@ describe("opslag na deck verwijderen", () => {
       assert.equal((await del(own.id)).status, 200);
       assert.equal(await usage(), up.bytes, "staat nog in het gedeelde deck");
       const res = await del(shared.id);
-      assert.equal(res.body.orphaned, true);
+      // Gevolgd: het deck gaat over naar de volger (besluit 2026-12-17).
+      assert.equal(res.body.orphaned, false);
+      assert.equal(res.body.transferred_to, follower.username);
       assert.equal(await usage(), 0);
     } finally {
       await cleanupUser(follower.id);
@@ -390,7 +392,7 @@ describe("een foto hoort bij zijn kaart: weg met de kaart", () => {
     assert.ok(await settled(fileOf(up), false));
   });
 
-  test("deck verwijderen: weg; gedeeld (vrijgegeven) deck: blijft voor de volgers", async () => {
+  test("deck verwijderen: weg; gedeeld deck (over naar de volger): blijft", async () => {
     const own = await createDeck(user.id);
     const shared = await createDeck(user.id);
     const c1 = await createCardWith(own.id, "v", "a");
@@ -403,7 +405,7 @@ describe("een foto hoort bij zijn kaart: weg met de kaart", () => {
     await request(app).delete(`/v2/decks/${own.id}`).set(auth(user));
     assert.ok(await settled(fileOf(up1), false), "eigen deck: weg");
     const res = await request(app).delete(`/v2/decks/${shared.id}`).set(auth(user));
-    assert.equal(res.body.orphaned, true);
+    assert.equal(res.body.orphaned, false, "over naar de volger");
     assert.ok(await settled(fileOf(up2), true), "volger houdt de foto");
   });
 

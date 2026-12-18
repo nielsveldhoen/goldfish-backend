@@ -4,6 +4,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { fileURLToPath } from "node:url";
+import { errorLogContext } from "./utils/errorLog.js";
 
 import authRoutes from "./routes/auth.js";
 import passwordResetRoutes from "./routes/passwordReset.js";
@@ -14,6 +15,8 @@ import reviewRoutes from "./routes/review.js";
 import syncRoutes from "./routes/sync.js";
 import statsRoutes from "./routes/stats.js";
 import contactRoutes from "./routes/contacts.js";
+import inviteRoutes from "./routes/invites.js";
+import flagRoutes from "./routes/flags.js";
 import subscriptionRoutes from "./routes/subscriptions.js";
 import shareRoutes from "./routes/shares.js";
 import groupRoutes from "./routes/groups.js";
@@ -56,6 +59,9 @@ const app = express();
 const trustProxy = Number(process.env.TRUST_PROXY) || 0;
 if (trustProxy > 0) app.set("trust proxy", trustProxy);
 
+// Eerst: elke fout die tijdens een request gelogd wordt, krijgt methode, pad
+// en gebruiker mee in het foutlogboek (utils/errorLog.js).
+app.use(errorLogContext);
 app.use(helmet());
 
 // CORS — alleen relevant voor de browser (Flutter web). De native apps
@@ -128,6 +134,9 @@ api.use("/review", reviewRoutes);
 api.use("/sync", syncRoutes);
 api.use("/stats", statsRoutes);
 api.use("/contacts", contactRoutes);
+// Uitnodigingslinks, eventueel met decks (migratie 063).
+api.use("/invites", inviteRoutes);
+api.use("/flags", flagRoutes);
 api.use("/groups", groupRoutes);
 api.use("/exams", examRoutes);
 api.use("/subscriptions", subscriptionRoutes);
@@ -188,8 +197,18 @@ app.use("/media", (req, res, next) => {
 // Wachtwoord-reset en e-mailverificatie (browser-flows): de link uit de mail
 // opent in een browser, die geen X-Client-Build meestuurt — daarom buiten /v2
 // en buiten de versiegate, net als /version.
-app.use("/auth/reset-password", passwordResetRoutes);
-app.use("/auth/verify-email", verifyEmailRoutes);
+//
+// Referrer-Policy same-origin i.p.v. helmets no-referrer: bij no-referrer
+// stuurt de browser bij het POST-formulier `Origin: null`, en Caddy (tailnet-
+// testomgeving, thuis/gen-caddyfile.py) weigert elke Origin die niet van
+// *.home.veldhoen.me is met een 403 — de bevestigknop gaf dan "Access denied"
+// en het account bleef onbevestigd (14-12-2026).
+const sameOriginReferrer = (req, res, next) => {
+  res.set("Referrer-Policy", "same-origin");
+  next();
+};
+app.use("/auth/reset-password", sameOriginReferrer, passwordResetRoutes);
+app.use("/auth/verify-email", sameOriginReferrer, verifyEmailRoutes);
 
 // Alle API-routes zitten onder een expliciet versie-prefix en achter de
 // client-versiegate. Nu alleen /v2; een toekomstige versie krijgt een eigen

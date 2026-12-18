@@ -141,6 +141,11 @@ export function invalidDate(value, name, { required = false } = {}) {
   return null;
 }
 
+// Tags na invalidTags: zonder witruimte eromheen, zonder lege en dubbele.
+export function cleanTags(tags) {
+  return [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
+}
+
 // Geeft de eerste foutmelding uit een lijst checks, of null als alles ok is.
 // Gebruik: const err = firstError(invalidString(...), invalidTags(...));
 export function firstError(...errors) {

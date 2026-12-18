@@ -69,12 +69,12 @@ import { buildInput } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
 import { requireAi, sendAiError } from "./ai.js";
 import {
-  azureConfigured, billableChars, buildSsml, foreignBase, listVoices, localeFor, nativeVoiceFor, primaryOf, recognize, synthesize, wavBilledSeconds, SpeechError,
+  azureConfigured, billableChars, buildSsml, foreignBase, listVoices, nativeVoiceFor, primaryOf, recognize, synthesize, wavBilledSeconds, SpeechError,
 } from "../utils/azureSpeech.js";
 import { reserveSpeech, settleSpeech, failSpeech, speechUsageSummary } from "../utils/speechUsage.js";
 import { sttCostUsd, ttsCostUsd } from "../config/speechPricing.js";
 import { parseCardText } from "../utils/cardText.js";
-import { checkLanguage, checkedNow, checkedRecently, keysOf, listChecks } from "../utils/speechCheck.js";
+import { checkLanguage, checkedNow, keysOf, listChecks } from "../utils/speechCheck.js";
 import { encodeWav, parseWav, trimSilence, durationMs, WavError } from "../utils/wav.js";
 import { DECK_LANGUAGES, isDeckLanguage } from "../ai/language.js";
 
@@ -459,15 +459,15 @@ router.post("/azure/tts", ...azureGuard, async (req, res) => {
       }
       langVoices[l] = { name: v.name, locale: v.locale };
     }
-    // Talen die de hoofdstem niet kent of die de taalcheck afkeurde: een
-    // eigen stem voor dat stuk (Azure zet de stemmen in één verzoek achter
-    // elkaar), in plaats van onzin in de verkeerde uitspraak.
+    // Elke andere taal dan die van de hoofdstem: een eigen (native) stem
+    // voor dat stuk (Azure zet de stemmen in één verzoek achter elkaar).
+    // Ook als de taalcheck de hoofdstem goedkeurde: verstaanbaar is niet
+    // hetzelfde als goed uitgesproken — Servisch via Fenna met <lang>
+    // klonk Nederlands (niels 2026-12-15). Alleen zonder native stem
+    // blijft het een <lang>-wissel van de hoofdstem.
     if (voiceInfo && !parsed.error) {
       for (const { lang: l, script } of keysOf(spoken.segments, spoken.baseLang)) {
-        if (l === primaryOf(spoken.baseLang) || langVoices[l] || checked.has(`${l}|${script}`)) continue;
-        const sample = script === "cyrl" ? "а" : "";
-        const known = localeFor(l, sample, { voiceLocales: voiceInfo.locales ?? [] }).supported;
-        if (known && !(await checkedRecently(voiceInfo.name, l, script))) continue;
+        if (l === primaryOf(spoken.baseLang) || langVoices[l]) continue;
         const native = nativeVoiceFor(allVoices, l, script);
         if (native) langVoices[l] = native;
       }

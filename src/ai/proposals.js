@@ -9,8 +9,9 @@
 //   soort    | met behoud                         | zonder behoud
 //   update   | voortgang blijft staan             | voortgang van iedereen gewist
 //   split    | ieders rij gekopieerd naar elk deel| delen zonder voortgang
-//   merge    | per gebruiker de zwakste bron, mits| nieuwe kaart zonder voortgang
-//            | voortgang op álle bronnen          |
+//
+// Samenvoegen bestaat niet meer (niels, 2026-12-13): onnodig complex en zelden
+// nodig. Een oud, nog openstaand samenvoeg-voorstel kan alleen afgewezen worden.
 import { pool } from "../db.js";
 import { broadcast, broadcastDeck } from "../ws.js";
 import { LIMITS, invalidString, firstError } from "../utils/validate.js";
@@ -27,6 +28,9 @@ import {
 } from "../utils/cardDeps.js";
 import { parseBlocks, pruneDeck, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
 import { invalidCardText } from "../utils/cardText.js";
+import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
+import { mediaIds, releaseMedia } from "../utils/mediaCleanup.js";
+import { mediaFromChoice } from "./splitMedia.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -39,7 +43,7 @@ export class ProposalError extends Error {
 }
 
 const PROGRESS_COLUMNS = `due_date, repetitions, is_core, remote_score, stable_score,
-  recent_score, longest_in_streak_hours`;
+  recent_score, longest_in_streak_hours, inactive`;
 
 // ── Payload van de client (aangepast voorstel) ───────────────────────────────
 
@@ -65,8 +69,7 @@ export function mergePayload(kind, stored, override) {
 
   switch (kind) {
     case "update":
-    case "create":
-    case "merge": {
+    case "create": {
       const next = {
         ...stored,
         question: override.question ?? stored.question,
@@ -74,6 +77,13 @@ export function mergePayload(kind, stored, override) {
       };
       const err = invalidCard(next);
       if (err) fail(err);
+      // "Controle instellen": de bewerker past de punten en varianten aan.
+      // Alleen bij een voorstel dat al over de controle ging.
+      if (kind === "update" && stored.check_only && override.answer_check !== undefined) {
+        const checkErr = invalidAnswerCheck(override.answer_check);
+        if (checkErr) fail(checkErr);
+        next.answer_check = cleanAnswerCheck(override.answer_check);
+      }
       return next;
     }
     case "split": {
@@ -85,9 +95,20 @@ export function mergePayload(kind, stored, override) {
         const err = invalidCard(c);
         if (err) fail(err);
       }
+      // Foto's en geluid per deel: wat de bewerker aanvinkte (alleen items
+      // van de bronkaart), of anders wat de AI voor dat deel koos.
+      const sourceMedia = stored.before?.[0]?.media ?? null;
       return {
         ...stored,
-        cards: override.cards.map((c) => ({ question: c.question, answer: c.answer })),
+        cards: override.cards.map((c, i) => {
+          let media = stored.cards?.[i]?.media ?? null;
+          if (c.media !== undefined) {
+            const res = mediaFromChoice(c.media, sourceMedia);
+            if (res.error) fail(res.error);
+            media = res.media;
+          }
+          return { question: c.question, answer: c.answer, media };
+        }),
       };
     }
     case "dependency": {
@@ -160,14 +181,19 @@ export function mergePayload(kind, stored, override) {
 
 // ── Bouwstenen ───────────────────────────────────────────────────────────────
 
-// `blockOf`: een bronkaart waarvan de nieuwe kaart het blok erft (splitsen,
-// samenvoegen); zonder bron komt de kaart los te staan.
-async function insertCard(client, deckId, { question, answer }, blockOf = null) {
+// `blockOf`: een bronkaart waarvan de nieuwe kaart het blok erft (splitsen);
+// zonder bron komt de kaart los te staan. Bij splitsen gaan ook de
+// spraakinstellingen van de bron mee (zelfde talen), en de foto's en het
+// geluid die voor dit deel gekozen zijn. De controle-instellingen niet: die
+// horen bij het oude antwoord.
+async function insertCard(client, deckId, { question, answer, media = null }, blockOf = null) {
   const { rows } = await client.query(
-    `INSERT INTO cards (deck_id, question, answer, block_id)
-     VALUES ($1, $2, $3, (SELECT block_id FROM cards WHERE id = $4::uuid))
+    `INSERT INTO cards (deck_id, question, answer, block_id, speech, media)
+     SELECT $1, $2, $3, src.block_id, src.speech, $5::jsonb
+     FROM (SELECT NULL) AS one
+     LEFT JOIN cards src ON src.id = $4::uuid
      RETURNING id`,
-    [deckId, question, answer, blockOf]
+    [deckId, question, answer, blockOf, media ? JSON.stringify(media) : null]
   );
   return rows[0].id;
 }
@@ -177,7 +203,7 @@ async function retireCards(client, cardIds) {
   const { rows } = await client.query(
     `UPDATE cards SET deleted_at = NOW()
      WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
-     RETURNING id, deck_id, deleted_at`,
+     RETURNING id, deck_id, deleted_at, media`,
     [cardIds]
   );
   await client.query(
@@ -195,16 +221,21 @@ async function applyUpdate(client, p, payload, keepScores) {
   const id = p.source_card_ids[0];
   // Met `speech` (snelkeuze talen voor spraak): ook de spraakinstellingen.
   const hasSpeech = Object.prototype.hasOwnProperty.call(payload, "speech");
+  // Met `answer_check` ("Controle instellen"): ook de controle van de kaart.
+  const hasCheck = Object.prototype.hasOwnProperty.call(payload, "answer_check");
   await client.query(
     `UPDATE cards SET question = $2, answer = $3,
-       speech = CASE WHEN $4 THEN $5::jsonb ELSE speech END
+       speech = CASE WHEN $4 THEN $5::jsonb ELSE speech END,
+       answer_check = CASE WHEN $6 THEN $7::jsonb ELSE answer_check END
      WHERE id = $1`,
     [id, payload.question, payload.answer, hasSpeech,
-      hasSpeech && payload.speech ? JSON.stringify(payload.speech) : null]
+      hasSpeech && payload.speech ? JSON.stringify(payload.speech) : null,
+      hasCheck, hasCheck && payload.answer_check ? JSON.stringify(payload.answer_check) : null]
   );
   let progressDeleted = [];
-  // Alleen taaltags erbij: dezelfde vraag, de scores blijven altijd.
-  if (!keepScores && !payload.tags_only) {
+  // Alleen taaltags erbij of alleen de controle: dezelfde kaarttekst, de
+  // scores blijven altijd.
+  if (!keepScores && !payload.tags_only && !payload.check_only) {
     // Het pad van DELETE /review/progress/:card_id/all.
     progressDeleted = (await client.query(
       `UPDATE user_card_progress SET deleted_at = NOW()
@@ -232,13 +263,21 @@ async function applySplit(client, p, payload, keepScores) {
   for (const card of payload.cards) newIds.push(await insertCard(client, p.deck_id, card, sourceId));
 
   if (keepScores) {
-    // Ieders voortgang naar elk van de delen; de kern-vlag gaat mee.
+    // Ieders voortgang naar elk van de delen; de kern-vlag en "doet niet
+    // mee" gaan mee. Een rij die de trigger uit 062 al maakte (blok helemaal
+    // uit) wordt overschreven door die van de bron.
     await client.query(
       `INSERT INTO user_card_progress (user_id, card_id, ${PROGRESS_COLUMNS})
        SELECT pr.user_id, n.id, pr.due_date, pr.repetitions, pr.is_core, pr.remote_score,
-              pr.stable_score, pr.recent_score, pr.longest_in_streak_hours
+              pr.stable_score, pr.recent_score, pr.longest_in_streak_hours, pr.inactive
        FROM user_card_progress pr CROSS JOIN unnest($2::uuid[]) AS n(id)
-       WHERE pr.card_id = $1 AND pr.deleted_at IS NULL`,
+       WHERE pr.card_id = $1 AND pr.deleted_at IS NULL
+       ON CONFLICT (user_id, card_id) DO UPDATE SET
+         due_date = EXCLUDED.due_date, repetitions = EXCLUDED.repetitions,
+         is_core = EXCLUDED.is_core, remote_score = EXCLUDED.remote_score,
+         stable_score = EXCLUDED.stable_score, recent_score = EXCLUDED.recent_score,
+         longest_in_streak_hours = EXCLUDED.longest_in_streak_hours,
+         inactive = EXCLUDED.inactive, deleted_at = NULL`,
       [sourceId, newIds]
     );
   }
@@ -262,58 +301,6 @@ async function applySplit(client, p, payload, keepScores) {
   const deleted = await retireCards(client, [sourceId]);
   const touched = await removeEdgesOfCards(client, [sourceId]);
   return { createdIds: newIds, deleted, touched };
-}
-
-async function applyMerge(client, p, payload, keepScores) {
-  const sources = p.source_card_ids;
-  // Het blok van de eerste bron; randen naar bronnen uit een ander blok
-  // vallen verderop weg (addDependencies houdt alleen hetzelfde blok aan).
-  const newId = await insertCard(client, p.deck_id, payload, sources[0]);
-
-  if (keepScores) {
-    // Per gebruiker de zwakste bron (laagste stable_score, bij gelijk de
-    // vroegste due_date) — je kent het geheel pas als je elk deel kende. Alleen
-    // voor wie op álle bronnen voortgang heeft; anders begint de kaart nieuw.
-    // Kern als één van de bronnen kern was.
-    await client.query(
-      `INSERT INTO user_card_progress (user_id, card_id, ${PROGRESS_COLUMNS})
-       SELECT DISTINCT ON (pr.user_id)
-              pr.user_id, $2, pr.due_date, pr.repetitions, agg.any_core, pr.remote_score,
-              pr.stable_score, pr.recent_score, pr.longest_in_streak_hours
-       FROM user_card_progress pr
-       JOIN (SELECT user_id, bool_or(is_core) AS any_core
-             FROM user_card_progress
-             WHERE card_id = ANY($1::uuid[]) AND deleted_at IS NULL
-             GROUP BY user_id
-             HAVING COUNT(*) = $3) agg ON agg.user_id = pr.user_id
-       WHERE pr.card_id = ANY($1::uuid[]) AND pr.deleted_at IS NULL
-       ORDER BY pr.user_id, pr.stable_score ASC, pr.due_date ASC NULLS LAST, pr.card_id`,
-      [sources, newId, sources.length]
-    );
-  }
-
-  // Vereniging van de randen, zonder de bronnen zelf. Anders dan bij splitsen
-  // kan dit wél een cyclus geven (A→B en B→X, A en X samengevoegd):
-  // addDependencies slaat de rand over die de cyclus zou sluiten.
-  await lockDependencyGraph(client);
-  const outgoing = await client.query(
-    `SELECT DISTINCT depends_on_card_id AS id FROM card_dependencies
-     WHERE card_id = ANY($1::uuid[]) AND depends_on_card_id <> ALL($1::uuid[])`,
-    [sources]
-  );
-  const incoming = await client.query(
-    `SELECT DISTINCT card_id AS id FROM card_dependencies
-     WHERE depends_on_card_id = ANY($1::uuid[]) AND card_id <> ALL($1::uuid[])`,
-    [sources]
-  );
-
-  const deleted = await retireCards(client, sources);
-  const touched = await removeEdgesOfCards(client, sources);
-
-  await addDependencies(client, newId, outgoing.rows.map((r) => r.id));
-  for (const dep of incoming.rows) await addDependencies(client, dep.id, [newId]);
-
-  return { createdIds: [newId], deleted, touched };
 }
 
 async function applyDependency(client, p, payload) {
@@ -431,9 +418,10 @@ async function applyKnowledge(client, p, payload, userId, edited) {
 async function cardsForUser(cardIds, userId) {
   if (cardIds.length === 0) return [];
   const { rows } = await pool.query(
-    `SELECT c.id, c.deck_id, c.question, c.answer, c.speech, c.block_id, c.created_at, c.updated_at,
+    `SELECT c.id, c.deck_id, c.question, c.answer, c.speech, c.answer_check, c.block_id,
+            c.created_at, c.updated_at, c.media, c.translations,
             ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-            ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours,
+            ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours,
             ucp.updated_at AS progress_updated_at,
             ${dependsOnSql("c")}
      FROM cards c
@@ -513,7 +501,8 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
       case "create": result = await applyCreate(client, p, payload); break;
       case "delete": result = await applyDelete(client, p); break;
       case "split": result = await applySplit(client, p, payload, keepScores); break;
-      case "merge": result = await applyMerge(client, p, payload, keepScores); break;
+      case "merge":
+        throw new ProposalError(409, "proposal_kind_removed", "Merging is no longer supported");
       case "dependency": result = await applyDependency(client, p, payload); break;
       case "blocks": result = await applyBlocks(client, p, payload); break;
       case "knowledge":
@@ -542,6 +531,12 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
   const updatedIds = result.updatedIds ?? [];
   const deleted = result.deleted ?? [];
   const touched = result.touched ?? [];
+
+  // Foto's en geluid van verwijderde kaarten die geen enkele kaart meer
+  // gebruikt (bij splitsen: wat geen deel meekreeg) meteen opruimen.
+  const goneMedia = deleted.flatMap((d) => mediaIds(d.media));
+  if (goneMedia.length > 0) releaseMedia(goneMedia, userId);
+  for (const d of deleted) delete d.media;
 
   // WS: dezelfde events als handwerk, zodat andere apparaten en deelnemers
   // niets van AI hoeven te weten.

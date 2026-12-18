@@ -17,7 +17,11 @@ import { LIMITS } from "../utils/validate.js";
 import { TASKS, buildInput } from "./prompts.js";
 import { aiLanguage, languageRule, normalizeDeckLanguage, isDeckLanguage, DECK_LANGUAGES } from "./language.js";
 import { repairCardText, plainCardText } from "../utils/cardText.js";
-import { cleanSpeech, MAX_ANSWER_LANGUAGES } from "../utils/speech.js";
+import { cleanSpeech } from "../utils/speech.js";
+import { mediaForAi, mediaFromRefs } from "./splitMedia.js";
+import {
+  ANSWER_CHECK_LIMITS, cleanAnswerCheck, isLongAnswer, matchesAccepted, normalizeAnswer, DEFAULT_IGNORE,
+} from "../utils/answerCheck.js";
 import { randomUUID } from "node:crypto";
 import { MAX_BLOCKS_PER_DECK, MAX_BLOCK_NAME, hasCycle } from "../utils/deckBlocks.js";
 import { getJobImages, dropJobImages } from "./jobImages.js";
@@ -170,7 +174,7 @@ async function runJob(jobId) {
 
 // ── Context ──────────────────────────────────────────────────────────────────
 
-const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.speech, c.block_id, c.updated_at::text AS version`;
+const CARD_SELECT = `c.id, c.deck_id, c.question, c.answer, c.speech, c.answer_check, c.block_id, c.media, c.updated_at::text AS version`;
 
 async function loadContext(job) {
   const deck = await pool.query(
@@ -353,7 +357,9 @@ async function runEdit(job, ctx) {
 // Snelkeuze "Talen voor spraak": per kaart taaltags in de vraag, een eigen
 // vraagtaal als die afwijkt van het deck, en de antwoordtaal (talen). Eén
 // "update"-voorstel per kaart met de nieuwe tekst plus `speech`; de tekst
-// mag alleen in zijn tags verschillen (anders blijft de oude staan), dus
+// mag alleen in zijn tags verschillen (anders blijft de oude staan), plus
+// eventueel "(in het Servisch)" erachter als de antwoordtaal niet uit de
+// vraag blijkt; precies één antwoordtaal. Dus
 // accepteren houdt de scores altijd (tags_only).
 async function runLanguages(job, ctx) {
   // Deck zonder taal: de app-taal bij het starten (ai_jobs.language).
@@ -396,6 +402,15 @@ async function runLanguages(job, ctx) {
         const fixed = repairCardText(change.question.trim());
         if (norm(fixed) === norm(card.question)) question = fixed;
       }
+      // Blijkt de antwoordtaal niet uit de vraag, dan noemt de AI hem
+      // (niels 2026-12-15): "(in het Servisch)" achter de vraag. Kort en
+      // zonder accolades; niet als het er al staat.
+      const hint = typeof change.answer_hint === "string"
+        ? change.answer_hint.replace(/[{}()\[\]\n]/g, "").replace(/\s+/g, " ").trim() : "";
+      if (hint && hint.length <= 40 && !norm(question).toLowerCase().includes(hint.toLowerCase())
+          && question.length + hint.length + 3 <= LIMITS.QUESTION_MAX) {
+        question = `${question.trimEnd()} (${hint})`;
+      }
 
       const own = cleanSpeech(card.speech) ?? {};
       const next = { ...own };
@@ -404,8 +419,9 @@ async function runLanguages(job, ctx) {
         if (q === deckLang) delete next.question_language;
         else next.question_language = q;
       }
+      // Eén antwoordtaal: de leerling antwoordt in één taal (niels 2026-12-15).
       const answers = [...new Set((Array.isArray(change.answer_languages) ? change.answer_languages : [])
-        .map(normalizeDeckLanguage).filter((l) => l && isDeckLanguage(l)))].slice(0, MAX_ANSWER_LANGUAGES);
+        .map(normalizeDeckLanguage).filter((l) => l && isDeckLanguage(l)))].slice(0, 1);
       if (answers.length > 0) {
         if (same(answers, deckAnswers)) delete next.answer_languages;
         else next.answer_languages = answers;
@@ -421,6 +437,69 @@ async function runLanguages(job, ctx) {
         tags_only: true,
         note: note(change.note),
         before: [{ ...snapshot(card), speech: cleanSpeech(card.speech) }],
+      });
+    }
+    done += part.length;
+    await progress(job, done, part.length - seen.size);
+  }
+}
+
+// "Controle instellen" voor een reeks kaarten: per kaart controlepunten en
+// goede varianten. Eén "update"-voorstel per kaart met de complete nieuwe
+// `answer_check`; de tekst blijft gelijk, dus de scores blijven altijd
+// (check_only). Wat de kaart al had blijft: de varianten worden aangevuld,
+// de punten zijn de bijgewerkte lijst (de AI houdt de goede eigen punten).
+// Bij een lang antwoord geen varianten (isLongAnswer).
+async function runCheck(job, ctx) {
+  const lang = aiLanguage([ctx.deck.language], job.language);
+  await setTotal(job, ctx.cards.length);
+  let done = 0;
+  for (const part of chunks(ctx.cards, AI_LIMITS.CHUNK_CARDS)) {
+    const byRef = new Map();
+    const cards = part.map((c, i) => {
+      const ref = `k${i + 1}`;
+      byRef.set(ref, c);
+      const own = cleanAnswerCheck(c.answer_check);
+      return {
+        ref, question: plainCardText(c.question), answer: plainCardText(c.answer),
+        notes: own?.notes ?? "", accepted: own?.accepted ?? [],
+      };
+    });
+    const out = await ask(job, PURPOSES.CHECK_SUGGEST, "check", { ...deckData(ctx), cards },
+      job.prompt, languageRule("checkNotes", lang));
+
+    const seen = new Set();
+    for (const change of Array.isArray(out.checks) ? out.checks : []) {
+      const card = byRef.get(change?.ref);
+      if (!card || seen.has(card.id)) continue;
+      const old = cleanAnswerCheck(card.answer_check);
+      const ignore = old?.ignore ?? { ...DEFAULT_IGNORE };
+      const notes = typeof change.notes === "string" && change.notes.trim() !== ""
+        ? change.notes.trim().slice(0, ANSWER_CHECK_LIMITS.NOTES_MAX)
+        : (old?.notes ?? "");
+      const accepted = [...(old?.accepted ?? [])];
+      if (!isLongAnswer(card.answer)) {
+        for (const a of Array.isArray(change.accepted) ? change.accepted : []) {
+          if (typeof a !== "string" || a.trim() === "") continue;
+          const item = a.trim().slice(0, ANSWER_CHECK_LIMITS.ACCEPTED_ITEM_MAX);
+          // De eigen achterkant en wat er al staat niet nog eens.
+          if (matchesAccepted(item, card.answer, { ignore })) continue;
+          if (accepted.some((h) => normalizeAnswer(h, ignore) === normalizeAnswer(item, ignore))) continue;
+          accepted.push(item);
+        }
+      }
+      const next = cleanAnswerCheck({
+        notes, accepted: accepted.slice(0, ANSWER_CHECK_LIMITS.ACCEPTED_MAX), ignore,
+      });
+      if (JSON.stringify(next) === JSON.stringify(old)) continue;
+
+      seen.add(card.id);
+      await addProposal(job, "update", [card], {
+        question: card.question,
+        answer: card.answer,
+        answer_check: next,
+        check_only: true,
+        before: [{ ...snapshot(card), answer_check: old }],
       });
     }
     done += part.length;
@@ -464,6 +543,13 @@ async function runSplit(job, ctx) {
   let done = 0;
   for (const part of chunks(ctx.cards, AI_LIMITS.CHUNK_CARDS)) {
     const { items, byRef } = withRefs(part);
+    // Foto's en geluid: de AI kiest per deel welke mee gaan (splitMedia.js).
+    const mediaOf = new Map();
+    for (const item of items) {
+      const m = mediaForAi(byRef.get(item.ref).media);
+      mediaOf.set(item.ref, m.byRef);
+      if (m.items.length > 0) item.media = m.items;
+    }
     const out = await ask(job, PURPOSES.SPLIT, "split", { ...deckData(ctx), cards: items });
 
     const seen = new Set();
@@ -473,38 +559,20 @@ async function runSplit(job, ctx) {
       const parts = (Array.isArray(split.cards) ? split.cards : []).filter(validCard);
       if (parts.length < 2 || parts.length > 20) continue; // één deel is geen splitsing
       seen.add(card.id);
+      const byMediaRef = mediaOf.get(split.ref);
       await addProposal(job, "split", [card], {
-        cards: parts.map((p) => ({ question: p.question, answer: p.answer })),
+        cards: parts.map((p) => ({
+          question: p.question,
+          answer: p.answer,
+          media: mediaFromRefs(p.media, byMediaRef),
+        })),
         note: note(split.note),
-        before: [snapshot(card)],
+        before: [{ ...snapshot(card), media: card.media ?? null }],
       });
     }
     done += part.length;
     await progress(job, done, part.length - seen.size);
   }
-}
-
-async function runMerge(job, ctx) {
-  await setTotal(job, ctx.cards.length);
-  const { items, byRef } = withRefs(ctx.cards);
-  const out = await ask(job, PURPOSES.MERGE, "merge", { ...deckData(ctx), cards: items });
-
-  const used = new Set();
-  for (const merge of Array.isArray(out.merges) ? out.merges : []) {
-    const refs = Array.isArray(merge?.refs) ? [...new Set(merge.refs)] : [];
-    const sources = refs.map((r) => byRef.get(r)).filter(Boolean);
-    // Elke kaart in hoogstens één samenvoeging; minstens twee geldige bronnen.
-    if (sources.length < 2 || sources.length !== refs.length) continue;
-    if (sources.some((c) => used.has(c.id)) || !validCard(merge)) continue;
-    sources.forEach((c) => used.add(c.id));
-    await addProposal(job, "merge", sources, {
-      question: merge.question,
-      answer: merge.answer,
-      note: note(merge.note),
-      before: sources.map(snapshot),
-    });
-  }
-  await progress(job, ctx.cards.length, ctx.cards.length - used.size);
 }
 
 async function runDependencies(job, ctx) {
@@ -762,8 +830,21 @@ async function runKnowledge(job, ctx) {
     throw new AiError("ai_bad_output", "AI returned no usable knowledge text");
   }
 
-  if (existing?.edited_by_user) {
-    // Met de hand bewerkt: de uitkomst is een voorstel en overschrijft niets.
+  if (existing?.content && existing.content.trim() === content.trim()) {
+    // De AI kwam op precies dezelfde tekst uit: niets te beoordelen, alleen het
+    // ijkpunt verschuift (de tekst is weer bij).
+    await pool.query(
+      `UPDATE deck_knowledge SET based_on_cards_at = $2::timestamptz WHERE deck_id = $1`,
+      [job.deck_id, basedOn]
+    );
+    return;
+  }
+
+  if (existing?.content) {
+    // Er is al een tekst: de uitkomst is een voorstel en overschrijft niets.
+    // De app toont het verschil (rood weg, groen erbij) en de eigenaar
+    // accepteert, past aan of weigert. Ook als de AI de vorige versie maakte:
+    // bijwerken kan dingen weglaten die er wel in hoorden.
     await addProposal(job, "knowledge", [], {
       content,
       previous: existing.content,
@@ -808,7 +889,11 @@ async function translateDeckText(job, deck, source, lang) {
   const current = deck.translations?.[lang] ?? {};
   const names = current.blocks ?? {};
   const blocks = (Array.isArray(deck.blocks) ? deck.blocks : []).filter((b) => b?.id && !names[b.id]);
-  if (current.title && blocks.length === 0) return;
+  // De tags gaan mee (migratie 059); een vertaling van vóór die tijd krijgt
+  // ze bij de eerstvolgende ronde alsnog.
+  const sourceTags = Array.isArray(deck.tags) ? deck.tags : [];
+  const needTags = !Array.isArray(current.tags) && sourceTags.length > 0;
+  if (current.title && blocks.length === 0 && !needTags) return;
   const refs = new Map(blocks.map((b, i) => [`b${i + 1}`, b]));
   const out = await ask(job, PURPOSES.TRANSLATE, "translate_deck", {
     source_language: langLabel(source),
@@ -816,8 +901,17 @@ async function translateDeckText(job, deck, source, lang) {
     title: deck.title,
     description: deck.description ?? "",
     blocks: [...refs].map(([ref, b]) => ({ ref, name: b.name })),
+    tags: needTags ? sourceTags : [],
   });
   const patch = {};
+  if (needTags) {
+    // Eén op één: precies zoveel tags terug, anders de bron (liever
+    // onvertaald dan kwijt).
+    const got = Array.isArray(out.tags) ? out.tags : [];
+    const ok = got.length === sourceTags.length
+      && got.every((t) => validText(t, LIMITS.TAG_MAX));
+    patch.tags = ok ? [...new Set(got.map((t) => t.trim().toLowerCase()))] : sourceTags;
+  }
   if (!current.title) {
     patch.title = validText(out.title, LIMITS.TITLE_MAX) ? out.title.trim() : deck.title;
     if (validText(out.description, LIMITS.DESCRIPTION_MAX)) patch.description = out.description.trim();
@@ -829,6 +923,18 @@ async function translateDeckText(job, deck, source, lang) {
   }
   patch.blocks = nextNames;
   await setDeckTranslation(deck.id, lang, patch);
+  if (patch.tags) {
+    // Wie het deck al in deze taal had, kreeg toen de brontags: nu de
+    // vertaalde, zolang hij ze niet zelf aanpaste. Eén keer — latere
+    // wijzigingen van de eigenaar komen niet meer door.
+    await pool.query(
+      `UPDATE deck_language_choice ch SET tags = $3, updated_at = NOW()
+       FROM decks d
+       WHERE ch.deck_id = $1 AND ch.language = $2 AND NOT ch.tags_edited
+         AND d.id = ch.deck_id AND d.user_id IS DISTINCT FROM ch.user_id`,
+      [deck.id, lang, patch.tags]
+    );
+  }
 }
 
 // Eén kaartvertaling opslaan — alleen als de brontekst nog dezelfde is en de
@@ -877,7 +983,7 @@ function translatedCard(card, item, deckSpeech, source) {
 // voortgang staat per taal in decks.translations[lang].progress.
 async function runTranslate(job, ctx) {
   const deckRow = (await pool.query(
-    `SELECT id, title, description, language, speech, blocks, translations FROM decks WHERE id = $1`,
+    `SELECT id, title, description, tags, language, speech, blocks, translations FROM decks WHERE id = $1`,
     [job.deck_id]
   )).rows[0];
   const source = normalizeDeckLanguage(deckRow.language);
@@ -981,9 +1087,9 @@ const RUNNERS = {
   translate: runTranslate,
   edit: runEdit,
   languages: runLanguages,
+  check: runCheck,
   generate: runGenerate,
   split: runSplit,
-  merge: runMerge,
   dependencies: runDependencies,
   blocks: runBlocks,
   knowledge: runKnowledge,

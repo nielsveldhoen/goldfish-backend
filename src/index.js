@@ -1,4 +1,7 @@
 import "./config/env.js";
+import { installErrorLog } from "./utils/errorLog.js";
+// Zo vroeg mogelijk: ook een fout tijdens het opstarten hoort in het logboek.
+installErrorLog();
 import http from "http";
 import app from "./app.js";
 import { createWsServer } from "./ws.js";

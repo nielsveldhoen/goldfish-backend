@@ -16,6 +16,11 @@
 //   POST /ai/jobs/:id/reject-all
 //   POST /ai/proposals/:id/accept { keep_scores, payload? }
 //   POST /ai/proposals/:id/reject
+//   POST /ai/suggest-description { deck_id, title?, tags?, description?, language?, model? }
+//        voorstel voor de beschrijving van een eigen deck → { description }
+//        (er wordt niets bewaard; dat doet de eigenaar bij opslaan)
+//   POST /ai/suggest-tags { deck_id, title?, description?, tags?, existing_tags?, language?, model? }
+//        tags voorstellen → { existing, new } (bestaande tags eerst; niets bewaard)
 //
 // AI doet nooit zelf een mutatie: een job levert rijen in ai_proposals, pas
 // `accept` voert uit. Alles is online-only (geen write-queue).
@@ -32,9 +37,12 @@ import { aiLimiter } from "../middleware/limiters.js";
 import { ENTITLEMENTS } from "../config/products.js";
 import { AI_LIMITS, PURPOSES, aiEnabled, aiIsLocal, aiProviderName, modelFor, modelChoices, isModelChoice } from "../config/ai.js";
 import { PRICING_DATE, pricingFor } from "../config/aiPricing.js";
-import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
-import { invalidString, invalidBoolean } from "../utils/validate.js";
-import { AiError } from "../utils/aiProvider.js";
+import { canReadDeckSql, canEditDeckSql, isDeckOwnerSql } from "../utils/deckAccess.js";
+import { invalidString, invalidBoolean, invalidTags, LIMITS } from "../utils/validate.js";
+import { AiError, complete } from "../utils/aiProvider.js";
+import { TASKS, buildInput } from "../ai/prompts.js";
+import { aiLanguage, languageRule } from "../ai/language.js";
+import { plainCardText } from "../utils/cardText.js";
 import { capStatus, usageSummary, assertWithinCap } from "../utils/aiUsage.js";
 import { JOB_COLUMNS, enqueueJob, fetchJob, setRefineParent } from "../ai/jobs.js";
 import { acceptProposal, rejectProposal, ProposalError } from "../ai/proposals.js";
@@ -48,9 +56,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // Gelijktijdig actieve jobs (queued + running) per gebruiker.
 const MAX_ACTIVE_JOBS_PER_USER = 2;
 
-const KINDS = ["edit", "languages", "generate", "split", "merge", "dependencies", "knowledge", "blocks"];
+const KINDS = ["edit", "languages", "check", "generate", "split", "dependencies", "knowledge", "blocks"];
 // Soorten die op een selectie kaarten werken.
-const NEEDS_CARDS = new Set(["edit", "languages", "split", "merge", "dependencies", "blocks"]);
+const NEEDS_CARDS = new Set(["edit", "languages", "check", "split", "dependencies", "blocks"]);
 // Soorten die niet zonder opdracht kunnen.
 const NEEDS_PROMPT = new Set(["edit", "generate"]);
 
@@ -247,12 +255,9 @@ router.post(
         return res.status(400).json({ error: "card_ids must be an array of card ids" });
       }
       ids = [...new Set(card_ids.map((id) => id.toLowerCase()))];
-      const max = kind === "merge" ? AI_LIMITS.MAX_MERGE_CARDS : AI_LIMITS.MAX_JOB_CARDS;
+      const max = AI_LIMITS.MAX_JOB_CARDS;
       if (ids.length > max) {
         return res.status(400).json({ error: `Too many cards (max ${max})`, code: "too_many_cards", max });
-      }
-      if (kind === "merge" && ids.length < 2) {
-        return res.status(400).json({ error: "Merging needs at least two cards" });
       }
     }
 
@@ -285,6 +290,27 @@ router.post(
       // Cap vóór het aanmaken: een job die meteen zou stranden hoeft er niet
       // te komen. (De runner controleert opnieuw vóór elke call.)
       await assertWithinCap(req.user.id, PURPOSES.EDIT);
+
+      // Eén kennistekst-voorstel tegelijk: wacht er nog een AI-versie op
+      // accepteren of afwijzen (of wordt er al een gemaakt), dan eerst die.
+      // Anders vergelijk je twee voorstellen met dezelfde oude tekst.
+      if (kind === "knowledge") {
+        const busy = await pool.query(
+          `SELECT
+             EXISTS (SELECT 1 FROM ai_proposals p
+                      WHERE p.deck_id = $1 AND p.kind = 'knowledge' AND p.status = 'pending') AS pending,
+             EXISTS (SELECT 1 FROM ai_jobs
+                      WHERE deck_id = $1 AND kind = 'knowledge' AND status IN ('queued', 'running')) AS running`,
+          [deck_id]
+        );
+        const { pending, running } = busy.rows[0];
+        if (pending || running) {
+          return res.status(409).json({
+            error: pending ? "A knowledge proposal is waiting" : "The knowledge text is already being made",
+            code: pending ? "knowledge_proposal_pending" : "knowledge_job_running",
+          });
+        }
+      }
 
       // Kennistekst helemaal opnieuw (bijv. in een nieuw formaat) in plaats
       // van alleen bij te werken: het ijkpunt los, dan maakt de runner hem uit
@@ -629,5 +655,223 @@ router.post("/jobs/:id/reject-all", authMiddleware, async (req, res) => {
     sendAiError(res, err);
   }
 });
+
+// ========================
+// BESCHRIJVING VOORSTELLEN
+// ========================
+// Een voorstel voor de beschrijving van een eigen deck (deckinstellingen), op
+// basis van naam, tags, een steekproef van de kaarten en de kennistekst. De
+// app stuurt de naam/tags/beschrijving mee zoals ze nu in het paneel staan
+// (nog niet opgeslagen); ontbreken ze, dan die van het deck. Er wordt niets
+// bewaard. Alleen de eigenaar: de beschrijving is deck-metadata.
+const DESCRIPTION_SAMPLE_CARDS = 60;
+const DESCRIPTION_CARD_CHARS = 200;
+const DESCRIPTION_KNOWLEDGE_CHARS = 4000;
+// De prompt vraagt om hooguit 400; dit is de harde grens voor wat terugkomt.
+const DESCRIPTION_SUGGEST_MAX = 1000;
+
+// Een gelijkmatige steekproef over het hele deck, niet alleen het begin;
+// vraag en antwoord als platte tekst, ingekort.
+async function cardSample(deckId) {
+  const { rows } = await pool.query(
+    `WITH c AS (
+       SELECT question, answer, created_at, id,
+              NTILE(${DESCRIPTION_SAMPLE_CARDS}) OVER (ORDER BY created_at, id) AS bucket
+       FROM cards WHERE deck_id = $1 AND deleted_at IS NULL),
+     r AS (
+       SELECT *, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY created_at, id) AS rn FROM c)
+     SELECT question, answer FROM r WHERE rn = 1 ORDER BY created_at, id`,
+    [deckId]
+  );
+  return rows.map((c) => ({
+    question: plainCardText(c.question).slice(0, DESCRIPTION_CARD_CHARS),
+    answer: plainCardText(c.answer).slice(0, DESCRIPTION_CARD_CHARS),
+  }));
+}
+
+router.post(
+  "/suggest-description",
+  authMiddleware,
+  requireAi,
+  requireEntitlement(ENTITLEMENTS.AI_AUTHORING),
+  aiLimiter,
+  async (req, res) => {
+    const { deck_id, title, tags, description, language, model } = req.body ?? {};
+    if (typeof deck_id !== "string" || !UUID_RE.test(deck_id)) {
+      return res.status(404).json({ error: "Deck not found" });
+    }
+    const invalid = invalidString(title, "title", LIMITS.TITLE_MAX)
+      ?? invalidString(description, "description", LIMITS.DESCRIPTION_MAX)
+      ?? invalidTags(tags);
+    if (invalid) return res.status(400).json({ error: invalid });
+    if (model !== undefined && model !== null && !isModelChoice(model)) {
+      return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+    }
+
+    try {
+      const { rows } = await pool.query(
+        `SELECT d.title, d.tags, d.description, d.language,
+                (SELECT COUNT(*)::int FROM cards c
+                 WHERE c.deck_id = d.id AND c.deleted_at IS NULL) AS card_count,
+                (SELECT LEFT(k.content, ${DESCRIPTION_KNOWLEDGE_CHARS}) FROM deck_knowledge k
+                 WHERE k.deck_id = d.id) AS knowledge
+         FROM decks d
+         WHERE d.id = $1 AND d.deleted_at IS NULL AND ${isDeckOwnerSql("d", "$2")}`,
+        [deck_id, req.user.id]
+      );
+      const deck = rows[0];
+      if (!deck) return res.status(404).json({ error: "Deck not found" });
+
+      const cards = await cardSample(deck_id);
+
+      const lang = aiLanguage([deck.language], language);
+      await assertWithinCap(req.user.id, PURPOSES.DESCRIPTION_SUGGEST);
+      const result = await complete({
+        purpose: PURPOSES.DESCRIPTION_SUGGEST,
+        system: TASKS.description_suggest.system,
+        input: buildInput("description_suggest", {
+          title: typeof title === "string" ? title.trim() : deck.title,
+          tags: Array.isArray(tags) ? tags : deck.tags ?? [],
+          description: typeof description === "string" ? description.trim() : deck.description ?? "",
+          card_count: deck.card_count,
+          cards,
+          ...(deck.knowledge ? { knowledge: deck.knowledge } : {}),
+        }, "", languageRule("description", lang)),
+        schema: TASKS.description_suggest.schema,
+        userId: req.user.id,
+        model: model ?? null,
+      });
+
+      const suggestion = typeof result.json?.description === "string"
+        ? result.json.description.trim().slice(0, DESCRIPTION_SUGGEST_MAX) : "";
+      if (!suggestion) {
+        return res.status(502).json({ error: "AI returned no description", code: "ai_bad_output" });
+      }
+      res.json({ description: suggestion, model: result.model, language: lang });
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  }
+);
+
+// ===============
+// TAGS VOORSTELLEN
+// ===============
+// Tags voor een deck (deckinstellingen): eerst passende tags die de gebruiker
+// al op zijn decks heeft, dan een paar nieuwe voor wat die nog niet dekken.
+// Op basis van naam, beschrijving, een steekproef van de kaarten en de
+// kennistekst. Er wordt niets bewaard: de app toont de voorstellen en de
+// gebruiker tikt aan wat hij wil. Ook voor een deck van een ander dat je mag
+// lezen: tags zijn daar je eigen tags (migratie 059).
+//
+// De bestaande tags stuurt de app mee (die kent ze al, ook van decks die
+// alleen lokaal staan); de server houdt van "existing" alleen wat daar echt
+// in staat, en wat als "nieuw" binnenkomt maar al bestaat, schuift door.
+const TAG_SUGGEST_EXISTING_INPUT_MAX = 500;
+const TAG_SUGGEST_EXISTING_MAX = 8;
+const TAG_SUGGEST_NEW_MAX = 4;
+// Nieuwe tags zijn een tot drie woorden; langer is geen tag meer.
+const TAG_SUGGEST_NEW_CHARS = 40;
+
+const normTag = (t) => t.trim().toLowerCase();
+
+router.post(
+  "/suggest-tags",
+  authMiddleware,
+  requireAi,
+  requireEntitlement(ENTITLEMENTS.AI_AUTHORING),
+  aiLimiter,
+  async (req, res) => {
+    const { deck_id, title, description, tags, existing_tags, language, model } = req.body ?? {};
+    if (typeof deck_id !== "string" || !UUID_RE.test(deck_id)) {
+      return res.status(404).json({ error: "Deck not found" });
+    }
+    let invalid = invalidString(title, "title", LIMITS.TITLE_MAX)
+      ?? invalidString(description, "description", LIMITS.DESCRIPTION_MAX)
+      ?? invalidTags(tags);
+    if (!invalid && existing_tags !== undefined && existing_tags !== null) {
+      if (!Array.isArray(existing_tags) || existing_tags.length > TAG_SUGGEST_EXISTING_INPUT_MAX) {
+        invalid = `existing_tags must be an array of at most ${TAG_SUGGEST_EXISTING_INPUT_MAX} strings`;
+      } else {
+        // Dezelfde regels per tag als bij tags zelf, zonder de grens van 50.
+        invalid = existing_tags.some((t) => typeof t !== "string" || t.length > LIMITS.TAG_MAX || t.includes("\0"))
+          ? "existing_tags must be an array of strings" : null;
+      }
+    }
+    if (invalid) return res.status(400).json({ error: invalid });
+    if (model !== undefined && model !== null && !isModelChoice(model)) {
+      return res.status(400).json({ error: "Unknown model", code: "model_not_allowed" });
+    }
+
+    try {
+      const { rows } = await pool.query(
+        `SELECT d.title, d.tags, d.description, d.language,
+                (SELECT COUNT(*)::int FROM cards c
+                 WHERE c.deck_id = d.id AND c.deleted_at IS NULL) AS card_count,
+                (SELECT LEFT(k.content, ${DESCRIPTION_KNOWLEDGE_CHARS}) FROM deck_knowledge k
+                 WHERE k.deck_id = d.id) AS knowledge
+         FROM decks d
+         WHERE d.id = $1 AND d.deleted_at IS NULL AND ${canReadDeckSql("d", "$2")}`,
+        [deck_id, req.user.id]
+      );
+      const deck = rows[0];
+      if (!deck) return res.status(404).json({ error: "Deck not found" });
+
+      const current = (Array.isArray(tags) ? tags : deck.tags ?? [])
+        .map(normTag).filter(Boolean);
+      const currentSet = new Set(current);
+      // Uniek, zonder wat het deck al heeft: die hoeft de AI niet te kiezen.
+      const existing = [...new Set((existing_tags ?? []).map(normTag).filter(Boolean))]
+        .filter((t) => !currentSet.has(t));
+      const existingSet = new Set(existing);
+
+      const cards = await cardSample(deck_id);
+      const lang = aiLanguage([deck.language], language);
+      await assertWithinCap(req.user.id, PURPOSES.TAG_SUGGEST);
+      const result = await complete({
+        purpose: PURPOSES.TAG_SUGGEST,
+        system: TASKS.tag_suggest.system,
+        input: buildInput("tag_suggest", {
+          title: typeof title === "string" ? title.trim() : deck.title,
+          description: typeof description === "string" ? description.trim() : deck.description ?? "",
+          current_tags: current,
+          existing_tags: existing,
+          card_count: deck.card_count,
+          cards,
+          ...(deck.knowledge ? { knowledge: deck.knowledge } : {}),
+        }, "", languageRule("tags", lang)),
+        schema: TASKS.tag_suggest.schema,
+        userId: req.user.id,
+        model: model ?? null,
+      });
+
+      const strings = (v) => (Array.isArray(v) ? v.filter((t) => typeof t === "string") : []);
+      const seen = new Set(currentSet);
+      const outExisting = [];
+      const outNew = [];
+      // Een "nieuwe" tag die al bestaat telt als bestaande: dan schuift hij door.
+      for (const raw of [...strings(result.json?.existing), ...strings(result.json?.new)]) {
+        const t = normTag(raw);
+        if (!t || seen.has(t) || !existingSet.has(t)) continue;
+        if (outExisting.length >= TAG_SUGGEST_EXISTING_MAX) break;
+        seen.add(t);
+        outExisting.push(t);
+      }
+      for (const raw of strings(result.json?.new)) {
+        const t = normTag(raw).replace(/^#+/, "").replace(/[.,;:!?]+$/, "").trim();
+        if (!t || seen.has(t) || t.length > TAG_SUGGEST_NEW_CHARS) continue;
+        if (outNew.length >= TAG_SUGGEST_NEW_MAX) break;
+        seen.add(t);
+        outNew.push(t);
+      }
+      if (outExisting.length === 0 && outNew.length === 0) {
+        return res.status(502).json({ error: "AI returned no tags", code: "ai_bad_output" });
+      }
+      res.json({ existing: outExisting, new: outNew, model: result.model, language: lang });
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  }
+);
 
 export default router;

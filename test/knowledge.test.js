@@ -20,9 +20,9 @@ const get = (token, deckId) => request(app).get(`/v2/decks/${deckId}/knowledge`)
 const put = (token, deckId, content) =>
   request(app).put(`/v2/decks/${deckId}/knowledge`).set(auth(token)).send({ content });
 
-async function knowledgeJob(deckId) {
+async function knowledgeJob(deckId, prompt) {
   const start = await request(app).post("/v2/ai/jobs").set(auth(ownerToken))
-    .send({ deck_id: deckId, kind: "knowledge" });
+    .send({ deck_id: deckId, kind: "knowledge", ...(prompt ? { prompt } : {}) });
   assert.equal(start.status, 202, JSON.stringify(start.body));
   await waitForJob(start.body.job.id);
   return (await request(app).get(`/v2/ai/jobs/${start.body.job.id}/proposals`).set(auth(ownerToken))).body;
@@ -155,17 +155,49 @@ describe("kennistekst maken met AI", () => {
     assert.equal((await get(ownerToken, deck.id)).body.stale, true);
 
     resetFake();
-    await knowledgeJob(deck.id);
+    const { proposals } = await knowledgeJob(deck.id);
     assert.equal(fakeCalls.length, 1);
     assert.equal(fakeCalls[0].task, "knowledge_update");
     assert.deepEqual(fakeCalls[0].data.changed_cards, [{ question: "nieuw", answer: "kaart" }]);
     assert.deepEqual(fakeCalls[0].data.removed_cards, [{ question: "weg", answer: "straks" }]);
     assert.match(fakeCalls[0].data.current, /blijft: ja/);
 
+    // Er stond al een tekst: de bijgewerkte versie is een voorstel, met de
+    // vorige erbij voor het verschil. Tot het accepteren blijft alles staan.
+    assert.equal(proposals.length, 1);
+    assert.match(proposals[0].payload.previous, /blijft: ja/);
+    assert.match(proposals[0].payload.content, /nieuw: kaart/);
+    assert.equal((await get(ownerToken, deck.id)).body.stale, true);
+
+    await request(app).post(`/v2/ai/proposals/${proposals[0].id}/accept`).set(auth(ownerToken)).send({});
     const k = (await get(ownerToken, deck.id)).body;
     assert.equal(k.stale, false);
     assert.match(k.content, /nieuw: kaart/);
     assert.ok(blijft);
+  });
+
+  test("wachtend voorstel: zichtbaar in GET en geen nieuw voorstel tot het besluit", async () => {
+    const deck = await createDeck(owner.id, "Wacht");
+    await createCardWith(deck.id, "een", "1");
+    await knowledgeJob(deck.id);
+    assert.equal((await get(ownerToken, deck.id)).body.pending_proposal, null);
+    await request(app).post("/v2/cards").set(auth(ownerToken))
+      .send({ deck_id: deck.id, question: "twee", answer: "2" });
+
+    const { job, proposals } = await knowledgeJob(deck.id);
+    const k = (await get(ownerToken, deck.id)).body;
+    assert.deepEqual(k.pending_proposal, { job_id: job.id, proposal_id: proposals[0].id });
+
+    const again = await request(app).post("/v2/ai/jobs").set(auth(ownerToken))
+      .send({ deck_id: deck.id, kind: "knowledge" });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, "knowledge_proposal_pending");
+
+    await request(app).post(`/v2/ai/proposals/${proposals[0].id}/reject`).set(auth(ownerToken)).send({});
+    assert.equal((await get(ownerToken, deck.id)).body.pending_proposal, null);
+    await request(app).post("/v2/cards").set(auth(ownerToken))
+      .send({ deck_id: deck.id, question: "drie", answer: "3" });
+    await knowledgeJob(deck.id);
   });
 
   test("met de hand bewerkt: de AI-versie is een voorstel en overschrijft niets", async () => {
@@ -189,6 +221,29 @@ describe("kennistekst maken met AI", () => {
     assert.match(k.content, /twee: 2/);
     assert.equal(k.edited_by_user, false);
     assert.equal(k.stale, false);
+  });
+
+  test("instructies bij het maken gaan mee naar de AI", async () => {
+    const deck = await createDeck(owner.id, "Met wensen");
+    await createCardWith(deck.id, "een", "1");
+    await knowledgeJob(deck.id, "Leg de nadruk op uitzonderingen.");
+    assert.equal(fakeCalls[0].task, "knowledge_chunk");
+    assert.equal(fakeCalls[0].instruction, "Leg de nadruk op uitzonderingen.");
+    assert.match(fakeCalls[0].input, /<instruction>\nLeg de nadruk op uitzonderingen\.\n<\/instruction>/);
+    assert.match(fakeCalls[0].system, /The <instruction>, when present, comes from the deck's editor/);
+  });
+
+  test("opnieuw maken met dezelfde uitkomst: geen voorstel, wel weer bij", async () => {
+    const deck = await createDeck(owner.id, "Zelfde");
+    await createCardWith(deck.id, "een", "1");
+    await knowledgeJob(deck.id);
+    const start = await request(app).post("/v2/ai/jobs").set(auth(ownerToken))
+      .send({ deck_id: deck.id, kind: "knowledge", rebuild: true });
+    await waitForJob(start.body.job.id);
+    const { proposals } = (await request(app)
+      .get(`/v2/ai/jobs/${start.body.job.id}/proposals`).set(auth(ownerToken))).body;
+    assert.equal(proposals.length, 0);
+    assert.equal((await get(ownerToken, deck.id)).body.stale, false);
   });
 
   test("leeg deck: job mislukt met deck_empty", async () => {

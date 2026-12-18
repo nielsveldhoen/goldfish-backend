@@ -16,6 +16,8 @@
 //   GET  /insight/history?tz_offset=60             → per deck de score per dag
 //   POST /insight/quiz { deck_ids, count }         → meerkeuzevragen om te
 //                                                     oefenen (niets bewaard)
+//   GET  /insight/prior-knowledge                  → { items } (migratie 060)
+//   PUT  /insight/prior-knowledge { items }        → { items }
 //
 // De rubric (modelantwoord + criteria) blijft op de server tot het antwoord
 // binnen is. De inzichtscore staat los van de SRS-scores en raakt ze niet.
@@ -141,6 +143,8 @@ export function insightInstructions(decks, extra, ideas = "") {
   const together = (ideas ?? "").trim();
   if (together) parts.push(`For questions about these decks together:\n${together}`);
   const own = (extra ?? "").trim();
+  // Het eigen verzoek van de leerling; gaat voor alles (rangorde in
+  // insight_generate, prompts.js). Het label leest aiInstructions.js terug.
   if (own) parts.push(`For this session:\n${own}`);
   return parts.join("\n\n");
 }
@@ -339,6 +343,69 @@ function knowledgeMissing(decks) {
 // lezen. stale: een deck heeft kaarten die zijn kennistekst nog niet kent.
 //
 //   GET  /insight/combined?deck_ids=a,b → { deck_ids, content, stale }
+// ── Voorkennis (migratie 060) ────────────────────────────────────────────────
+// Wat de gebruiker al weet buiten zijn decks ("Engels A1"). Gaat mee naar het
+// maken en beoordelen van inzichtvragen en naar meerkeuze; alleen als steun:
+// de kern van elke vraag komt uit de kennistekst. Bewerken mag zonder
+// AI-abonnement: het is gewoon een lijst.
+
+export const PRIOR_KNOWLEDGE_MAX_ITEMS = 30;
+// Per item: het onderwerp op de eerste regel, daaronder eventueel een
+// omschrijving van wat de gebruiker ervan weet.
+export const PRIOR_KNOWLEDGE_MAX_LENGTH = 2000;
+
+function cleanPriorItem(raw) {
+  return raw.replace(/\r\n?/g, "\n")
+    .split("\n").map((line) => line.trim().replace(/[ \t]+/g, " ")).join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function priorKnowledgeOf(userId) {
+  const { rows } = await pool.query(
+    `SELECT items FROM user_prior_knowledge WHERE user_id = $1`, [userId]);
+  return rows[0]?.items ?? [];
+}
+
+router.get("/prior-knowledge", authMiddleware, async (req, res) => {
+  try {
+    res.json({ items: await priorKnowledgeOf(req.user.id) });
+  } catch (err) {
+    console.error("[insight] voorkennis lezen mislukt:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.put("/prior-knowledge", authMiddleware, async (req, res) => {
+  const items = req.body?.items;
+  if (!Array.isArray(items) || items.some((i) => typeof i !== "string" || i.includes("\u0000"))) {
+    return res.status(400).json({ error: "items must be an array of strings" });
+  }
+  const clean = [];
+  for (const raw of items) {
+    const item = cleanPriorItem(raw);
+    if (item === "") continue;
+    if (item.length > PRIOR_KNOWLEDGE_MAX_LENGTH) {
+      return res.status(400).json({ error: `items must be at most ${PRIOR_KNOWLEDGE_MAX_LENGTH} characters` });
+    }
+    if (!clean.some((c) => c.toLowerCase() === item.toLowerCase())) clean.push(item);
+  }
+  if (clean.length > PRIOR_KNOWLEDGE_MAX_ITEMS) {
+    return res.status(400).json({ error: `At most ${PRIOR_KNOWLEDGE_MAX_ITEMS} items` });
+  }
+  try {
+    await pool.query(
+      `INSERT INTO user_prior_knowledge (user_id, items, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (user_id) DO UPDATE SET items = EXCLUDED.items, updated_at = NOW()`,
+      [req.user.id, clean]
+    );
+    res.json({ items: clean });
+  } catch (err) {
+    console.error("[insight] voorkennis opslaan mislukt:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 router.get("/combined", authMiddleware, async (req, res) => {
   const raw = typeof req.query.deck_ids === "string" ? req.query.deck_ids.split(",") : null;
   const { ids, error } = parseDeckIds(raw);
@@ -557,11 +624,13 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
     } else if (rows.length > 1) {
       plan = insightPlan(n, rows.length).map((focus) => ({ focus }));
     }
+    const prior = await priorKnowledgeOf(req.user.id);
     const { json } = await complete({
       purpose: PURPOSES.INSIGHT_GENERATE,
       system: TASKS.insight_generate.system,
       input: buildInput("insight_generate", {
         count: n,
+        ...(prior.length > 0 ? { prior_knowledge: prior } : {}),
         decks: decks.rows.map((d, i) => ({
           ref: `d${i + 1}`,
           title: d.title,
@@ -570,7 +639,8 @@ router.post("/sessions", ...guards, aiLimiter, async (req, res) => {
         ...knowledge,
         ...(plan ? { plan: plan.map((p, i) => ({ question: i + 1, ...p })) } : {}),
         previous_questions: previous.rows.map((r) => r.question),
-      }, sessionInstructions, insightClosing(lang, languageRule("insight", lang))),
+      }, sessionInstructions,
+      insightClosing(lang, languageRule("insight", lang), { prior: prior.length > 0 })),
       schema: insightSchema(lang),
       userId: req.user.id,
       model: model ?? null,
@@ -727,11 +797,13 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
     await assertWithinCap(req.user.id, PURPOSES.INSIGHT_GRADE);
 
     const lang = questionLanguage(question, language);
+    const prior = await priorKnowledgeOf(req.user.id);
     const { json } = await complete({
       purpose: PURPOSES.INSIGHT_GRADE,
       system: TASKS.insight_grade.system,
       input: buildInput("insight_grade", {
         question: question.question,
+        ...(prior.length > 0 ? { prior_knowledge: prior } : {}),
         model_answer: question.rubric?.model_answer ?? "",
         criteria: question.rubric?.criteria ?? [],
         answer,
@@ -1048,15 +1120,18 @@ router.post("/quiz", ...guards, aiLimiter, async (req, res) => {
     const refs = new Map(decks.map((d, i) => [`d${i + 1}`, d.id]));
     const lang = sessionLanguage(decks, language);
 
+    const prior = await priorKnowledgeOf(req.user.id);
     const { json } = await complete({
       purpose: PURPOSES.QUIZ_GENERATE,
       system: TASKS.quiz_generate.system,
       input: buildInput("quiz_generate", {
         count: n,
+        ...(prior.length > 0 ? { prior_knowledge: prior } : {}),
         kinds: [...new Set(allowedKinds)],
         decks: decks.map((d, i) => ({ ref: `d${i + 1}`, title: d.title, knowledge: d.content })),
         previous_questions: previous,
-      }, insightInstructions(decks, ""), quizClosing(lang, languageRule("quiz", lang))),
+      }, insightInstructions(decks, ""),
+      quizClosing(lang, languageRule("quiz", lang), { prior: prior.length > 0 })),
       schema: quizSchema(lang),
       userId: req.user.id,
       model: model ?? null,

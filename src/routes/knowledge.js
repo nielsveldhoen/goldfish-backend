@@ -46,7 +46,13 @@ export async function fetchKnowledge(db, deckId, userId) {
             COALESCE(
               k.based_on_cards_at IS NULL
               OR (SELECT MAX(c.updated_at) FROM cards c WHERE c.deck_id = d.id) > k.based_on_cards_at,
-              false) AS stale
+              false) AS stale,
+            -- Een AI-versie die nog op een besluit wacht: zolang die er is
+            -- maak je geen nieuwe (zie POST /ai/jobs).
+            (SELECT json_build_object('job_id', p.job_id, 'proposal_id', p.id)
+               FROM ai_proposals p
+              WHERE p.deck_id = d.id AND p.kind = 'knowledge' AND p.status = 'pending'
+              ORDER BY p.created_at DESC LIMIT 1) AS pending_proposal
      FROM decks d
      LEFT JOIN deck_knowledge k ON k.deck_id = d.id
      WHERE d.id = $1 AND d.deleted_at IS NULL`,

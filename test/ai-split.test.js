@@ -1,5 +1,6 @@
-// Splitsen en samenvoegen met scorekopie (AI_PLAN.md §4): de bewerker kiest,
-// de server past het toe op de voortgang van álle gebruikers van het deck.
+// Splitsen met scorekopie (AI_PLAN.md §4): de bewerker kiest, de server past
+// het toe op de voortgang van álle gebruikers van het deck. Plus foto's en
+// geluid per deel (splitMedia.js). Samenvoegen bestaat niet meer.
 import { test, describe, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -147,103 +148,126 @@ describe("splitsen 1 → N", () => {
   });
 });
 
-describe("samenvoegen N → 1", () => {
-  const mergeAll = ({ data }) => ({
-    merges: [{ refs: data.cards.map((c) => c.ref), question: "samen", answer: "geheel", note: "dubbel" }],
-  });
+const PHOTO = { id: "a".repeat(64), ext: "webp", kind: "image", w: 800, h: 600,
+  credit: { source: "https://commons.wikimedia.org/wiki/File:Turdus_merula_male.jpg" } };
+const SOUND = { id: "b".repeat(64), ext: "m4a", kind: "audio", autoplay: true };
 
-  test("met behoud: de zwakste bron per gebruiker, alleen bij voortgang op alle bronnen", async () => {
-    const a = await createCardWith(deck.id, "a", "1", { blockId: block });
-    const b = await createCardWith(deck.id, "b", "2", { blockId: block });
-    // Eigenaar: voortgang op beide; b is het zwakst en a is kern.
-    await createProgressWith(owner.id, a.id, { stable: 8, core: true, repetitions: "sterk" });
-    await createProgressWith(owner.id, b.id, { stable: 2, repetitions: "zwak" });
-    // Lezer: alleen op a → begint nieuw op de samengevoegde kaart.
-    await createProgressWith(reader.id, a.id, { stable: 9 });
+async function birdCard() {
+  const card = await createCardWith(deck.id, "Welke vogel zie en hoor je?", "Merel", { blockId: block });
+  await pool.query(
+    `UPDATE cards SET media = $2, speech = $3, answer_check = $4 WHERE id = $1`,
+    [card.id, JSON.stringify({ question: [PHOTO, SOUND], answer: [] }),
+      JSON.stringify({ question_language: "nl" }), JSON.stringify({ notes: "merel" })]
+  );
+  return card;
+}
 
-    setFakeHandler(mergeAll);
-    const { proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [a.id, b.id] });
-    assert.equal(proposals[0].kind, "merge");
-    assert.deepEqual(proposals[0].source_card_ids, [a.id, b.id]);
+describe("splitsen met foto en geluid", () => {
+  test("de AI ziet de media en kiest per deel; spraak gaat mee, controle niet", async () => {
+    const card = await birdCard();
+    let seen;
+    setFakeHandler(({ data }) => {
+      seen = data.cards[0].media;
+      return {
+        splits: [{
+          ref: data.cards[0].ref,
+          cards: [
+            { question: "Welke vogel zie je?", answer: "Merel", media: ["m1"] },
+            { question: "Welke vogel hoor je?", answer: "Merel", media: ["m2", "m9"] },
+            { question: "Wanneer broedt hij?", answer: "Maart", media: [] },
+          ],
+          note: "zien, horen, broeden",
+        }],
+      };
+    });
+    const { proposals } = await runJob({ deck_id: deck.id, kind: "split", card_ids: [card.id] });
+    assert.deepEqual(seen, [
+      { ref: "m1", side: "question", kind: "image", name: "Turdus merula male.jpg" },
+      { ref: "m2", side: "question", kind: "audio" },
+    ]);
+    const parts = proposals[0].payload.cards;
+    assert.deepEqual(parts[0].media, { question: [PHOTO], answer: [] });
+    assert.deepEqual(parts[1].media, { question: [SOUND], answer: [] }); // m9 bestaat niet
+    assert.equal(parts[2].media, null);
+    assert.deepEqual(proposals[0].payload.before[0].media.question.length, 2);
 
-    const res = await accept(proposals[0].id, { keep_scores: true });
-    assert.equal(res.status, 200);
-    const merged = res.body.cards[0];
-    assert.equal(merged.question, "samen");
-    assert.equal(merged.repetitions, "zwak");
-    assert.equal(merged.stable_score, 2);
-    assert.equal(merged.is_core, true); // kern als één bron kern was
-    assert.deepEqual([...res.body.deleted_card_ids].sort(), [a.id, b.id].sort());
-
-    const rows = await liveProgress(merged.id);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].user_id, owner.id);
-  });
-
-  test("bij gelijke score wint de vroegste due_date; zonder behoud geen voortgang", async () => {
-    const a = await createCardWith(deck.id, "c", "1", { blockId: block });
-    const b = await createCardWith(deck.id, "d", "2", { blockId: block });
-    await createProgressWith(owner.id, a.id, { stable: 4, due: "2026-03-01", repetitions: "later" });
-    await createProgressWith(owner.id, b.id, { stable: 4, due: "2026-02-01", repetitions: "eerder" });
-    setFakeHandler(mergeAll);
-    let { proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [a.id, b.id] });
-    let res = await accept(proposals[0].id, { keep_scores: true });
-    assert.equal(res.body.cards[0].repetitions, "eerder");
-
-    const c = await createCardWith(deck.id, "e", "1", { blockId: block });
-    const d = await createCardWith(deck.id, "f", "2", { blockId: block });
-    await createProgressWith(owner.id, c.id);
-    await createProgressWith(owner.id, d.id);
-    ({ proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [c.id, d.id] }));
-    res = await accept(proposals[0].id, { keep_scores: false });
-    assert.equal((await liveProgress(res.body.cards[0].id)).length, 0);
-  });
-
-  test("randen: vereniging zonder zelfverwijzing, en geen cyclus", async () => {
-    const base = await createCardWith(deck.id, "basis2", "b", { blockId: block });
-    const a = await createCardWith(deck.id, "g", "1", { blockId: block });
-    const b = await createCardWith(deck.id, "h", "2", { blockId: block });
-    const top = await createCardWith(deck.id, "top2", "t", { blockId: block });
-    await setDeps(a.id, [base.id]);
-    await setDeps(b.id, [a.id]); // onderlinge rand: mag geen zelfverwijzing worden
-    await setDeps(top.id, [b.id]);
-
-    setFakeHandler(mergeAll);
-    const { proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [a.id, b.id] });
     const res = await accept(proposals[0].id);
     assert.equal(res.status, 200);
-    const merged = res.body.cards.find((c) => c.question === "samen");
-    assert.deepEqual(merged.depends_on, [base.id]);
-    assert.deepEqual(await depsOf(top.id), [merged.id]);
-
-    // A→B en B→X; A en X samenvoegen zou N→B→N geven: één rand valt weg.
-    const x = await createCardWith(deck.id, "x", "1", { blockId: block });
-    const mid = await createCardWith(deck.id, "mid", "2", { blockId: block });
-    const y = await createCardWith(deck.id, "y", "3", { blockId: block });
-    await setDeps(mid.id, [x.id]);
-    await setDeps(y.id, [mid.id]);
-    const second = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [x.id, y.id] });
-    const res2 = await accept(second.proposals[0].id);
-    assert.equal(res2.status, 200);
-    const cycle = await pool.query(
-      `SELECT 1 FROM card_dependencies a JOIN card_dependencies b
-         ON a.card_id = b.depends_on_card_id AND a.depends_on_card_id = b.card_id`);
-    assert.equal(cycle.rowCount, 0);
+    const byQ = Object.fromEntries(res.body.cards.map((c) => [c.question, c]));
+    assert.deepEqual(byQ["Welke vogel zie je?"].media, { question: [PHOTO], answer: [] });
+    assert.deepEqual(byQ["Welke vogel hoor je?"].media, { question: [SOUND], answer: [] });
+    assert.equal(byQ["Wanneer broedt hij?"].media, null);
+    for (const c of res.body.cards) {
+      assert.deepEqual(c.speech, { question_language: "nl" });
+      assert.equal(c.answer_check, null);
+    }
   });
 
-  test("een model dat een kaart in twee samenvoegingen stopt: alleen de eerste telt", async () => {
-    const a = await createCardWith(deck.id, "i", "1", { blockId: block });
-    const b = await createCardWith(deck.id, "j", "2", { blockId: block });
-    const c = await createCardWith(deck.id, "k", "3", { blockId: block });
-    setFakeHandler(() => ({
-      merges: [
-        { refs: ["k1", "k2"], question: "ij", answer: "12", note: "" },
-        { refs: ["k2", "k3"], question: "jk", answer: "23", note: "" },
-        { refs: ["k3"], question: "alleen", answer: "3", note: "" },
-      ],
+  test("aanpassen: eigen keuze per deel, alleen media van de bronkaart", async () => {
+    const card = await birdCard();
+    setFakeHandler(({ data }) => ({
+      splits: [{
+        ref: data.cards[0].ref,
+        cards: [
+          { question: "zie", answer: "Merel", media: ["m1"] },
+          { question: "hoor", answer: "Merel", media: ["m2"] },
+        ],
+        note: "",
+      }],
     }));
-    const { job, proposals } = await runJob({ deck_id: deck.id, kind: "merge", card_ids: [a.id, b.id, c.id] });
-    assert.equal(proposals.length, 1);
-    assert.equal(job.unchanged_count, 1);
+    const { proposals } = await runJob({ deck_id: deck.id, kind: "split", card_ids: [card.id] });
+
+    const foreign = await accept(proposals[0].id, { payload: { cards: [
+      { question: "zie", answer: "Merel", media: [{ side: "question", id: "c".repeat(64) }] },
+      { question: "hoor", answer: "Merel" },
+    ] } });
+    assert.equal(foreign.status, 400);
+    const wrongSide = await accept(proposals[0].id, { payload: { cards: [
+      { question: "zie", answer: "Merel", media: [{ side: "answer", id: PHOTO.id }] },
+      { question: "hoor", answer: "Merel" },
+    ] } });
+    assert.equal(wrongSide.status, 400);
+
+    // Deel 1: foto weg; deel 2 zonder `media`: houdt de keuze van de AI.
+    const res = await accept(proposals[0].id, { payload: { cards: [
+      { question: "zie", answer: "Merel", media: [] },
+      { question: "hoor (aangepast)", answer: "Merel" },
+    ] } });
+    assert.equal(res.status, 200);
+    const byQ = Object.fromEntries(res.body.cards.map((c) => [c.question, c]));
+    assert.equal(byQ.zie.media, null);
+    assert.deepEqual(byQ["hoor (aangepast)"].media, { question: [SOUND], answer: [] });
+  });
+});
+
+describe("samenvoegen is weg", () => {
+  test("een merge-job starten kan niet meer", async () => {
+    const a = await createCardWith(deck.id, "x", "y");
+    const b = await createCardWith(deck.id, "x2", "y2");
+    const res = await request(app).post("/v2/ai/jobs").set(auth(ownerToken))
+      .send({ deck_id: deck.id, kind: "merge", card_ids: [a.id, b.id] });
+    assert.equal(res.status, 400);
+  });
+
+  test("een oud samenvoeg-voorstel: accepteren 409, afwijzen kan", async () => {
+    const a = await createCardWith(deck.id, "oud 1", "y");
+    const b = await createCardWith(deck.id, "oud 2", "y");
+    setFakeHandler(splitInTwo);
+    const { job } = (await request(app).post("/v2/ai/jobs").set(auth(ownerToken))
+      .send({ deck_id: deck.id, kind: "split", card_ids: [a.id] })).body;
+    await waitForJob(job.id);
+    const { rows } = await pool.query(
+      `INSERT INTO ai_proposals (job_id, deck_id, kind, source_card_ids, source_versions, payload, position)
+       SELECT $1, $2, 'merge', ARRAY[$3::uuid, $4::uuid],
+              ARRAY[(SELECT updated_at FROM cards WHERE id = $3), (SELECT updated_at FROM cards WHERE id = $4)],
+              '{"question":"q","answer":"a"}', 999
+       RETURNING id`,
+      [job.id, deck.id, a.id, b.id]
+    );
+    const res = await accept(rows[0].id);
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, "proposal_kind_removed");
+    const rej = await request(app).post(`/v2/ai/proposals/${rows[0].id}/reject`).set(auth(ownerToken));
+    assert.equal(rej.status, 200);
   });
 });

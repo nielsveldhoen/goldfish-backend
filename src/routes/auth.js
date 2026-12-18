@@ -1,7 +1,7 @@
 import express from "express";
 import argon2 from "argon2";
 import crypto from "crypto";
-import { pool } from "../db.js";
+import { pool, isDbUnavailable, DB_RETRY_AFTER_S } from "../db.js";
 import { generateToken } from "../utils/generateToken.js";
 import { sendVerificationEmail, mailer } from "../utils/sendVerificationEmail.js";
 import { authMiddleware } from "../middleware/auth.js";
@@ -13,6 +13,7 @@ import { ACCOUNT_DELETION_GRACE_DAYS } from "../config/retention.js";
 import { getEntitlements } from "../utils/entitlements.js";
 import { closeUserSockets } from "../ws.js";
 import { allowMail } from "../utils/mailThrottle.js";
+import { findInvite, redeemPendingInvite } from "../utils/invites.js";
 
 const router = express.Router();
 
@@ -110,6 +111,17 @@ router.post("/register", authLimiter, async (req, res) => {
        VALUES ($1, $2, $3)`,
       [result.rows[0].id, hashToken(token), expiresAt]
     );
+
+    // Via een uitnodigingslink: onthouden, de eerste login levert de decks uit
+    // (utils/invites.js). Een link die niet (meer) werkt houdt het registreren
+    // niet tegen.
+    const invite = await findInvite(client, req.body.invite);
+    if (invite) {
+      await client.query(
+        `INSERT INTO invite_claims (invite_id, user_id) VALUES ($1, $2)`,
+        [invite.id, result.rows[0].id]
+      );
+    }
 
     await client.query("COMMIT");
 
@@ -238,7 +250,19 @@ router.post("/login", authLimiter, async (req, res) => {
       return res.status(403).json({ error: "Email not verified" });
     }
 
+    // Door een moderator geblokkeerd (routes/flags.js, delete_account): het
+    // account wordt na de bedenktijd gewist; inloggen kan niet meer.
+    if (user.banned_at) {
+      securityEvent("login_blocked", {
+        ip: clientIp(req),
+        user_id: user.id,
+        reason: "banned",
+      });
+      return res.status(403).json({ error: "Account blocked", code: "account_blocked" });
+    }
+
     const token = generateToken(user.id);
+    const inviteResult = await redeemPendingInvite(pool, user.id);
 
     // Staat er een verwijderaanvraag open, dan mag de eigenaar gewoon
     // inloggen (bedenktijd): de client toont de deadline en de
@@ -250,6 +274,7 @@ router.post("/login", authLimiter, async (req, res) => {
         username: user.username
       },
       token,
+      ...(inviteResult && { invite_result: inviteResult }),
       ...(user.deletion_requested_at && {
         deletion_pending_until: deletionEffectiveAt(user.deletion_requested_at),
       }),
@@ -257,6 +282,16 @@ router.post("/login", authLimiter, async (req, res) => {
 
   } catch (err) {
     console.error(err);
+    // Database even weg (haperende tunnel, herstart): zeg dat, met een
+    // wachttijd, zodat de app "probeer het over 45 s opnieuw" kan tonen.
+    if (isDbUnavailable(err)) {
+      res.set("Retry-After", String(DB_RETRY_AFTER_S));
+      return res.status(503).json({
+        error: "Server temporarily unavailable",
+        code: "db_unavailable",
+        retry_after_s: DB_RETRY_AFTER_S,
+      });
+    }
     res.status(500).json({ error: "Server error" });
   }
 });
@@ -524,7 +559,7 @@ router.post("/me/restore", authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `UPDATE users SET deletion_requested_at = NULL
-       WHERE id = $1 AND deletion_requested_at IS NOT NULL
+       WHERE id = $1 AND deletion_requested_at IS NOT NULL AND banned_at IS NULL
        RETURNING id`,
       [req.user.id]
     );

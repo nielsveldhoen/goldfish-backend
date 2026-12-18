@@ -32,9 +32,11 @@ import { cleanSpeech } from "../utils/speech.js";
 import { aiEnabled } from "../config/ai.js";
 import { broadcastDeck } from "../ws.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
-import { LIMITS, invalidString } from "../utils/validate.js";
+import { LIMITS, invalidString, invalidTags, cleanTags } from "../utils/validate.js";
 import { MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
-import { cleanCardTranslation, estimateTranslationUsd, keepKnowledgeFresh } from "../utils/translations.js";
+import {
+  cleanCardTranslation, estimateTranslationUsd, keepKnowledgeFresh, setLanguageChoice,
+} from "../utils/translations.js";
 
 const router = express.Router();
 
@@ -415,8 +417,8 @@ router.get("/decks/:deckId/cards/:lang", authMiddleware, async (req, res) => {
 // ========================
 router.put("/decks/:deckId/:lang", authMiddleware, async (req, res) => {
   const { lang } = req.params;
-  const { title, description, blocks } = req.body ?? {};
-  const invalid = invalidString(title, "title", LIMITS.TITLE_MAX)
+  const { title, description, blocks, tags } = req.body ?? {};
+  const invalid = invalidTags(tags) ?? invalidString(title, "title", LIMITS.TITLE_MAX)
     ?? (description !== undefined && description !== null
       ? invalidString(description, "description", LIMITS.DESCRIPTION_MAX) : null);
   if (invalid) return res.status(400).json({ error: invalid });
@@ -433,6 +435,7 @@ router.put("/decks/:deckId/:lang", authMiddleware, async (req, res) => {
     if (typeof title === "string" && title.trim()) patch.title = title.trim();
     if (description !== undefined) patch.description = description ?? "";
     if (blocks !== undefined) patch.blocks = Object.fromEntries(Object.entries(blocks).map(([k, v]) => [k, v.trim()]));
+    if (Array.isArray(tags)) patch.tags = cleanTags(tags);
     await pool.query(
       `UPDATE decks SET translations = jsonb_set(translations, ARRAY[$2::text],
          (translations->$2) || $3::jsonb)
@@ -553,12 +556,13 @@ router.put("/choice/:deckId", authMiddleware, async (req, res) => {
     if (value !== null && !deck.translations?.[value]) {
       return res.status(404).json({ error: "No such translation", code: "translation_not_found" });
     }
-    await pool.query(
-      `INSERT INTO deck_language_choice (user_id, deck_id, language) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, deck_id) DO UPDATE SET language = EXCLUDED.language, updated_at = NOW()`,
-      [req.user.id, deck.id, value]
+    await setLanguageChoice(pool, req.user.id, deck.id, value);
+    // Een ontvanger heeft nu misschien tags in die taal (migratie 059).
+    const { rows: [ch] } = await pool.query(
+      `SELECT tags FROM deck_language_choice WHERE user_id = $1 AND deck_id = $2`,
+      [req.user.id, deck.id]
     );
-    res.json({ deck_id: deck.id, chosen_language: value });
+    res.json({ deck_id: deck.id, chosen_language: value, ...(ch?.tags ? { tags: ch.tags } : {}) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });

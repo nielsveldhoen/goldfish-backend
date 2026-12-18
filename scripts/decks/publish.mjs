@@ -7,13 +7,19 @@
 //
 //   --share-with <gebruikersnaam>   (herhaalbaar) deze gebruiker volgt het deck
 //                                   (read-only, zoals een publiek deck volgen)
+//   --public                        is_public = true: het deck is te vinden via
+//                                   zoeken en te volgen. Decks van goldfish
+//                                   alleen door beheerders (ADMIN_USERS, zie
+//                                   routes/admin.js) tot dat er weer uit gaat.
+//                                   Publiek is onomkeerbaar, net als in de app.
 //   --dry-run                       alles doen en dan terugdraaien
 //   --delete <bundel.json>…         de decks in de bundels hierna verwijderen
 //                                   (soft delete, zoals via de app; de sync
 //                                   haalt ze van elk toestel). Alles na
 //                                   --delete wordt verwijderd, niet gepubliceerd.
 //
-// Niet publiek (is_public blijft false): alleen wie het gedeeld krijgt ziet het.
+// Zonder --public niet publiek (is_public false): alleen wie het gedeeld
+// krijgt ziet het. Zonder --public blijft een al publiek deck publiek.
 //
 // Herhaalbaar: ids zijn stabiel (lib.mjs stableId), dus een nieuwe run werkt
 // dezelfde kaarten bij en de voortgang blijft. Alleen wat echt verandert
@@ -33,15 +39,17 @@ const shareWith = [];
 const files = [];
 const deleteFiles = [];
 let dryRun = false;
+let makePublic = false;
 let deleting = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--share-with") shareWith.push(args[++i]);
   else if (args[i] === "--dry-run") dryRun = true;
+  else if (args[i] === "--public") makePublic = true;
   else if (args[i] === "--delete") deleting = true;
   else (deleting ? deleteFiles : files).push(args[i]);
 }
 if (!files.length && !deleteFiles.length) {
-  console.error("gebruik: publish.mjs [--share-with <naam>]… [--dry-run] <bundel.json>… [--delete <bundel.json>…]");
+  console.error("gebruik: publish.mjs [--share-with <naam>]… [--public] [--dry-run] <bundel.json>… [--delete <bundel.json>…]");
   process.exit(2);
 }
 if (!process.env.DATABASE_URL) {
@@ -75,14 +83,17 @@ try {
     if (old && old.user_id !== GOLDFISH) throw new Error(`deck ${d.id} bestaat al van iemand anders`);
     const deck = await q(
       `INSERT INTO decks (id, user_id, title, description, tags, language, blocks, is_public)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title, description = EXCLUDED.description, tags = EXCLUDED.tags,
-         language = EXCLUDED.language, blocks = EXCLUDED.blocks, deleted_at = NULL, updated_at = NOW()
-       WHERE (decks.title, decks.description, decks.tags, decks.language, decks.blocks, decks.deleted_at)
-             IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.description, EXCLUDED.tags, EXCLUDED.language, EXCLUDED.blocks, NULL::timestamptz)
+         language = EXCLUDED.language, blocks = EXCLUDED.blocks, deleted_at = NULL,
+         is_public = decks.is_public OR EXCLUDED.is_public, updated_at = NOW()
+       WHERE (decks.title, decks.description, decks.tags, decks.language, decks.blocks, decks.deleted_at,
+              decks.is_public OR EXCLUDED.is_public)
+             IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.description, EXCLUDED.tags, EXCLUDED.language, EXCLUDED.blocks, NULL::timestamptz,
+              decks.is_public)
        RETURNING (xmax = 0) AS inserted`,
-      [d.id, GOLDFISH, d.title, d.description, d.tags, d.language, JSON.stringify(d.blocks)]);
+      [d.id, GOLDFISH, d.title, d.description, d.tags, d.language, JSON.stringify(d.blocks), makePublic]);
     const deckState = !old ? "nieuw" : deck.rowCount ? "bijgewerkt" : "ongewijzigd";
 
     // ── kaarten ──
@@ -138,6 +149,24 @@ try {
         WHERE deck_id = $1 AND deleted_at IS NULL AND NOT (id = ANY($2::uuid[]))`,
       [d.id, b.cards.map((c) => c.id)]);
 
+    // ── kennistekst ──
+    // Met de hand geschreven (rocks.mjs): edited_by_user = true, zodat een
+    // AI-run in de app er een voorstel van maakt en niets overschrijft. Hij
+    // hoort bij precies deze kaarten, dus nooit verouderd.
+    let knowledgeState = "";
+    if (b.knowledge) {
+      const k = await q(
+        `INSERT INTO deck_knowledge (deck_id, content, insight_instructions, based_on_cards_at, edited_by_user)
+         VALUES ($1, $2, $3, (SELECT MAX(updated_at) FROM cards WHERE deck_id = $1), true)
+         ON CONFLICT (deck_id) DO UPDATE SET
+           content = EXCLUDED.content, insight_instructions = EXCLUDED.insight_instructions,
+           based_on_cards_at = EXCLUDED.based_on_cards_at, edited_by_user = true
+         WHERE (deck_knowledge.content, deck_knowledge.insight_instructions, deck_knowledge.based_on_cards_at)
+               IS DISTINCT FROM (EXCLUDED.content, EXCLUDED.insight_instructions, EXCLUDED.based_on_cards_at)`,
+        [d.id, b.knowledge.content, b.knowledge.insight_instructions ?? ""]);
+      knowledgeState = `; kennistekst ${k.rowCount ? "gezet" : "ongewijzigd"}`;
+    }
+
     // ── delen ──
     for (const r of recipients) {
       await q(
@@ -152,7 +181,7 @@ try {
 
     console.log(`${d.title} (${d.language}) — deck ${deckState}; kaarten: ${added} nieuw, `
       + `${changed} gewijzigd, ${same} ongewijzigd, ${gone.rowCount} verwijderd; `
-      + `${depsChanged} afhankelijkheden gezet`
+      + `${depsChanged} afhankelijkheden gezet${knowledgeState}`
       + (recipients.length ? `; gedeeld met ${recipients.map((r) => r.name).join(", ")}` : ""));
   }
   for (const file of deleteFiles) {

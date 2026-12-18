@@ -1,12 +1,15 @@
 import express from "express";
-import { cardInChosenLanguageSql } from "../utils/translations.js";
+import { cardInChosenLanguageSql, studiedTranslationSql } from "../utils/translations.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
 import { broadcast } from "../ws.js";
+import { INACTIVE_BATCH_MAX, cardActiveSql } from "../utils/cardInactive.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { LIMITS, invalidString, invalidBoolean, invalidScore, invalidDate, invalidHours, firstError } from "../utils/validate.js";
-import { canReadDeckSql, canEditDeckSql, effectiveInactiveSql, ownerJoinSql } from "../utils/deckAccess.js";
+import {
+  canReadDeckSql, canEditDeckSql, effectiveInactiveSql, effectiveTagsSql, ownerJoinSql,
+} from "../utils/deckAccess.js";
 
 const router = express.Router();
 
@@ -24,16 +27,18 @@ router.get("/due", authMiddleware, async (req, res) => {
     let query = `
       SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
              c.answer_check, c.speech, c.geo, c.media,
+             ${studiedTranslationSql("c", "$1")} AS translations,
              ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-             ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
+             ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
       FROM cards c
       JOIN user_card_progress ucp ON c.id = ucp.card_id
       JOIN decks d ON c.deck_id = d.id
       WHERE ucp.user_id = $1
         AND ucp.due_date <= NOW()
         AND ucp.deleted_at IS NULL
+        AND NOT ucp.inactive
         AND c.deleted_at IS NULL
-        AND d.deleted_at IS NULL
+        AND d.deleted_at IS NULL AND d.blocked_at IS NULL
     `;
 
     const values = [req.user.id];
@@ -85,8 +90,9 @@ router.get("/new", authMiddleware, async (req, res) => {
        WHERE c.deck_id = $2
          AND ${canReadDeckSql("d", "$1")}
          AND c.deleted_at IS NULL
-         AND d.deleted_at IS NULL
+         AND d.deleted_at IS NULL AND d.blocked_at IS NULL
          AND (ucp.id IS NULL OR ucp.repetitions = '')
+         AND NOT COALESCE(ucp.inactive, false)
        LIMIT 50`,
       [req.user.id, deck_id]
     );
@@ -112,8 +118,9 @@ router.get("/deck/:deck_id", authMiddleware, async (req, res) => {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
              c.answer_check, c.speech, c.geo, c.media,
+             ${studiedTranslationSql("c", "$1")} AS translations,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
               ${dependsOnSql("c")}
        FROM cards c
        JOIN decks d ON c.deck_id = d.id
@@ -167,6 +174,7 @@ router.get("/deck/:deck_id/scores", authMiddleware, async (req, res) => {
          c.id AS card_id,
          c.deck_id,
          COALESCE(ucp.is_core, false) AS is_core,
+         COALESCE(ucp.inactive, false) AS inactive,
          (ucp.id IS NULL OR ucp.repetitions IS NULL OR ucp.repetitions = '') AS is_new,
          CASE WHEN ucp.id IS NULL OR ucp.repetitions IS NULL OR ucp.repetitions = ''
               THEN NULL ELSE ucp.remote_score END AS remote_score,
@@ -214,9 +222,10 @@ router.get("/progress/:card_id", authMiddleware, async (req, res) => {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
              c.answer_check, c.speech, c.geo, c.media,
+             ${studiedTranslationSql("c", "$1")} AS translations,
               ${canReadDeckSql("d", "$1")} AS has_access,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
               ${dependsOnSql("c")}
        FROM cards c
        JOIN decks d ON c.deck_id = d.id
@@ -297,7 +306,9 @@ router.post("/progress", authMiddleware, async (req, res) => {
       `SELECT c.id FROM cards c
        JOIN decks d ON c.deck_id = d.id
        WHERE c.id = $1 AND ${canReadDeckSql("d", "$2")}
-         AND c.deleted_at IS NULL AND d.deleted_at IS NULL`,
+         AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+         -- Geblokkeerd door een moderator (066): niet te oefenen.
+         AND d.blocked_at IS NULL`,
       [card_id, req.user.id]
     );
 
@@ -374,6 +385,68 @@ router.post("/progress", authMiddleware, async (req, res) => {
     res.status(500).json({ error: "Server error" });
   } finally {
     client.release();
+  }
+});
+
+// ========================
+// KAARTEN UIT- OF AANZETTEN ("doet niet mee", CARD_INACTIVE_PLAN.md)
+// ========================
+// { card_ids: [...], inactive: bool } — één kaart of een heel blok in één
+// transactie. Alleen de eigen rij; een kaart zonder voortgang krijgt er een
+// (scores 0, nieuw). Een gereset rij (deleted_at) begint opnieuw, zoals de
+// trigger uit 062 doet. Kaarten waar je geen leestoegang toe hebt (of die weg
+// zijn) worden overgeslagen; ze staan in `skipped`.
+router.post("/progress/inactive", authMiddleware, async (req, res) => {
+  const { card_ids, inactive } = req.body ?? {};
+  if (typeof inactive !== "boolean") {
+    return res.status(400).json({ error: "inactive must be a boolean" });
+  }
+  if (!Array.isArray(card_ids) || card_ids.length === 0
+      || card_ids.length > INACTIVE_BATCH_MAX
+      || !card_ids.every((id) => typeof id === "string" && isUUID(id))) {
+    return res.status(400).json({ error: `card_ids must be 1–${INACTIVE_BATCH_MAX} card ids` });
+  }
+  const ids = [...new Set(card_ids.map((id) => id.toLowerCase()))];
+
+  try {
+    const result = await pool.query(
+      `WITH allowed AS (
+         SELECT c.id FROM cards c
+           JOIN decks d ON d.id = c.deck_id
+          WHERE c.id = ANY($2::uuid[])
+            AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+            AND ${canReadDeckSql("d", "$1")}
+       )
+       INSERT INTO user_card_progress (user_id, card_id, remote_score, stable_score, inactive)
+       SELECT $1, id, 0, 0, $3 FROM allowed
+       ON CONFLICT (user_id, card_id) DO UPDATE SET
+         inactive = EXCLUDED.inactive,
+         remote_score = CASE WHEN user_card_progress.deleted_at IS NULL
+                             THEN user_card_progress.remote_score ELSE 0 END,
+         stable_score = CASE WHEN user_card_progress.deleted_at IS NULL
+                             THEN user_card_progress.stable_score ELSE 0 END,
+         recent_score = CASE WHEN user_card_progress.deleted_at IS NULL
+                             THEN user_card_progress.recent_score ELSE 0 END,
+         due_date = CASE WHEN user_card_progress.deleted_at IS NULL
+                         THEN user_card_progress.due_date END,
+         repetitions = CASE WHEN user_card_progress.deleted_at IS NULL
+                            THEN user_card_progress.repetitions ELSE '' END,
+         longest_in_streak_hours = CASE WHEN user_card_progress.deleted_at IS NULL
+                                        THEN user_card_progress.longest_in_streak_hours END,
+         deleted_at = NULL
+       RETURNING user_card_progress.*,
+         (SELECT deck_id FROM cards WHERE id = user_card_progress.card_id) AS deck_id`,
+      [req.user.id, ids, inactive]
+    );
+
+    const done = new Set(result.rows.map((r) => r.card_id));
+    if (result.rows.length > 0) {
+      broadcast(req.user.id, "inactive_set", result.rows);
+    }
+    res.json({ progress: result.rows, skipped: ids.filter((id) => !done.has(id)) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
   }
 });
 
@@ -488,7 +561,8 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
       `SELECT
         d.id,
         d.title,
-        d.tags,
+        -- Een ontvanger heeft zijn eigen tags (migratie 059).
+        ${effectiveTagsSql("d", "$1")} AS tags,
         -- De blokken horen bij het deck: de app slaat deze rij over zijn
         -- lokale kopie heen, dus zonder dit veld zou hij ze kwijtraken.
         d.blocks,
@@ -508,12 +582,13 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         _ou.username AS owner_username,
         ${canEditDeckSql("d", "$1")} AS can_edit,
 
+        -- Geblokkeerd door een moderator (066): due en nieuw op 0.
         COUNT(ucp.card_id) FILTER (
-          WHERE ucp.due_date <= NOW()
+          WHERE ucp.due_date <= NOW() AND d.blocked_at IS NULL
         ) AS due_count,
 
         COUNT(c.id) FILTER (
-          WHERE ucp.repetitions IS NULL OR ucp.repetitions = ''
+          WHERE (ucp.repetitions IS NULL OR ucp.repetitions = '') AND d.blocked_at IS NULL
         ) AS new_count,
 
         COUNT(c.id) AS total_count,
@@ -524,12 +599,12 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
 
         COUNT(ucp.card_id) FILTER (
           WHERE ucp.is_core = true
-            AND ucp.due_date <= NOW()
+            AND ucp.due_date <= NOW() AND d.blocked_at IS NULL
         ) AS core_due_count,
 
         COUNT(c.id) FILTER (
           WHERE ucp.is_core = true
-            AND (ucp.repetitions IS NULL OR ucp.repetitions = '')
+            AND (ucp.repetitions IS NULL OR ucp.repetitions = '') AND d.blocked_at IS NULL
         ) AS core_new_count,
 
         ROUND(AVG(ucp.remote_score)::numeric, 2) AS avg_remote_score,
@@ -547,6 +622,8 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
       LEFT JOIN cards c ON c.deck_id = d.id
         -- In een vertaling tellen alleen de kaarten in die taal (056).
         AND ${cardInChosenLanguageSql("c", "d", "$1")}
+        -- Kaarten die de kijker uit heeft staan tellen nergens mee (062).
+        AND ${cardActiveSql("c", "$1")}
       LEFT JOIN user_card_progress ucp
         ON c.id = ucp.card_id
         AND ucp.user_id = $1
@@ -588,6 +665,7 @@ router.get("/core/summary", authMiddleware, async (req, res) => {
        JOIN decks d ON c.deck_id = d.id
        WHERE ucp.user_id = $1
          AND ucp.is_core = true
+         AND NOT ucp.inactive
          AND ucp.deleted_at IS NULL
          AND c.deleted_at IS NULL
          AND d.deleted_at IS NULL
@@ -657,8 +735,9 @@ router.get("/core", authMiddleware, async (req, res) => {
     const cardsResult = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
              c.answer_check, c.speech, c.geo, c.media,
+             ${studiedTranslationSql("c", "$1")} AS translations,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
-              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
+              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
               ${dependsOnSql("c")}
        FROM cards c
        JOIN user_card_progress ucp ON c.id = ucp.card_id
@@ -707,6 +786,7 @@ router.get("/core/scores", authMiddleware, async (req, res) => {
        JOIN decks d ON c.deck_id = d.id
        WHERE ucp.user_id = $1
          AND ucp.is_core = true
+         AND NOT ucp.inactive
          AND ucp.deleted_at IS NULL
          AND c.deleted_at IS NULL
          AND d.deleted_at IS NULL

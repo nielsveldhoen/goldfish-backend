@@ -937,3 +937,59 @@ describe("POST /insight/quiz (meerkeuzevragen om te oefenen)", () => {
       { kind: "match", question: "V", pairs: [{ left: "a", right: "b" }, { left: "c", right: "d" }] }), null);
   });
 });
+
+describe("voorkennis (migratie 060)", () => {
+  const getPrior = (t) => request(app).get("/v2/insight/prior-knowledge").set(auth(t));
+  const putPrior = (t, items) =>
+    request(app).put("/v2/insight/prior-knowledge").set(auth(t)).send({ items });
+
+  test("lezen en opslaan: leeg begin, opgeschoond, ontdubbeld, ook zonder abonnement", async () => {
+    assert.deepEqual((await getPrior(freeToken)).body, { items: [] });
+    const res = await putPrior(freeToken, [
+      "  Engels   A1 ", "", "engels a1",
+      "Geologische tijdschalen \r\n  Eonen en  era's \n\n\n\nnog geen tijdvakken ",
+    ]);
+    assert.equal(res.status, 200);
+    const want = ["Engels A1", "Geologische tijdschalen\nEonen en era's\n\nnog geen tijdvakken"];
+    assert.deepEqual(res.body.items, want);
+    assert.deepEqual((await getPrior(freeToken)).body.items, want);
+    assert.equal((await putPrior(freeToken, "Engels")).status, 400);
+    assert.equal((await putPrior(freeToken, ["x".repeat(2001)])).status, 400);
+    assert.equal((await putPrior(freeToken, Array.from({ length: 31 }, (_, i) => `k${i}`))).status, 400);
+    assert.equal((await request(app).get("/v2/insight/prior-knowledge")).status, 401);
+  });
+
+  test("gaat mee naar inzicht (maken, beoordelen) en meerkeuze; leeg = niet in de data", async () => {
+    await putPrior(token, []);
+    const plain = await start(token, { deck_ids: [deckA.id], count: 1 });
+    assert.equal(plain.status, 201, JSON.stringify(plain.body));
+    assert.equal(fakeCalls.at(-1).data.prior_knowledge, undefined);
+    assert.doesNotMatch(fakeCalls.at(-1).input, /Exception: words, phrases/);
+
+    await putPrior(token, ["Engels A1"]);
+    const res = await start(token, { deck_ids: [deckA.id], count: 1 });
+    assert.equal(res.status, 201);
+    assert.deepEqual(fakeCalls.at(-1).data.prior_knowledge, ["Engels A1"]);
+    assert.match(fakeCalls.at(-1).system, /prior_knowledge/);
+    // De uitzondering op de taalregel staat als laatste in het bericht.
+    assert.match(fakeCalls.at(-1).input, /Exception: words, phrases and grammar[^]*$/);
+
+    await answer(token, res.body.questions[0].id, "mijn antwoord");
+    const grade = fakeCalls.at(-1);
+    assert.equal(grade.task, "insight_grade");
+    assert.deepEqual(grade.data.prior_knowledge, ["Engels A1"]);
+
+    // Meerkeuze ook; de kern van de vraag komt uit de kennistekst.
+    const q = await request(app).post("/v2/insight/quiz").set(auth(token))
+      .send({ deck_ids: [deckA.id], count: 1 });
+    assert.equal(q.status, 200, JSON.stringify(q.body));
+    const call = fakeCalls.at(-1);
+    assert.equal(call.task, "quiz_generate");
+    assert.deepEqual(call.data.prior_knowledge, ["Engels A1"]);
+    assert.match(call.system, /main element of every question/);
+    assert.match(call.input, /Exception: words, phrases and grammar/);
+    await putPrior(token, []);
+    await request(app).post("/v2/insight/quiz").set(auth(token)).send({ deck_ids: [deckA.id], count: 1 });
+    assert.equal(fakeCalls.at(-1).data.prior_knowledge, undefined);
+  });
+});

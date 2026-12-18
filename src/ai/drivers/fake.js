@@ -67,24 +67,13 @@ function defaultAnswer(task, data, instruction) {
         splits: (data.cards || []).map((c) => ({
           ref: c.ref,
           cards: [
-            { question: `${c.question} (deel 1)`, answer: c.answer },
-            { question: `${c.question} (deel 2)`, answer: c.answer },
+            // Foto en geluid naar het eerste deel.
+            { question: `${c.question} (deel 1)`, answer: c.answer, media: (c.media || []).map((m) => m.ref) },
+            { question: `${c.question} (deel 2)`, answer: c.answer, media: [] },
           ],
           note: "nep-splitsing",
         })),
       };
-    case "merge": {
-      const cards = data.cards || [];
-      if (cards.length < 2) return { merges: [] };
-      return {
-        merges: [{
-          refs: cards.map((c) => c.ref),
-          question: cards.map((c) => c.question).join(" + "),
-          answer: cards.map((c) => c.answer).join(" + "),
-          note: "nep-samenvoeging",
-        }],
-      };
-    }
     case "dependencies": {
       const first = (data.candidates || [])[0];
       return {
@@ -158,7 +147,11 @@ function defaultAnswer(task, data, instruction) {
     case "answer_check": {
       const norm = (s) => String(s ?? "").trim().toLowerCase();
       const same = norm(data.answer) === norm(data.expected);
-      return { verdict: same ? "correct" : "wrong", feedback: same ? "Goed." : "Nep-controle: niet hetzelfde." };
+      return {
+        verdict: same ? "correct" : "wrong", feedback: same ? "Goed." : "Nep-controle: niet hetzelfde.",
+        // Live mode: het voor te lezen antwoord, de eerste regel van de achterkant.
+        ...(data.say_language ? { say_answer: String(data.expected ?? "").split("\n")[0] } : {}),
+      };
     }
     case "answer_chat": {
       // Vraagt de leerling om een "voorstel", dan stelt de nep-AI een ander
@@ -188,7 +181,12 @@ function defaultAnswer(task, data, instruction) {
         title: `[${String(data.target_language).slice(0, 2)}] ${data.title}`,
         description: data.description ? `[${String(data.target_language).slice(0, 2)}] ${data.description}` : "",
         blocks: (data.blocks || []).map((b) => ({ ref: b.ref, name: `[${String(data.target_language).slice(0, 2)}] ${b.name}` })),
+        tags: (data.tags || []).map((t) => `${String(data.target_language).slice(0, 2)}-${t}`),
       };
+    case "description_suggest":
+      return { description: `Een deck over ${data.title} met ${data.card_count} kaarten.` };
+    case "tag_suggest":
+      return { existing: (data.existing_tags || []).slice(0, 1), new: [String(data.title).toLowerCase()] };
     case "check_suggest":
       return { notes: "- noemt het kernwoord", accepted: [`${data.answer} (variant)`] };
     case "speech_mark":

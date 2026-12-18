@@ -4,6 +4,7 @@
 import express from "express";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
+import { clearErrorEntries, readErrorEntries } from "../utils/errorLog.js";
 
 const router = express.Router();
 
@@ -13,11 +14,20 @@ export function adminNames() {
   return fromEnv.length > 0 ? fromEnv : ["niels"];
 }
 
+export async function isAdmin(userId, db = pool) {
+  const { rows } = await db.query(`SELECT username FROM users WHERE id = $1`, [userId]);
+  return adminNames().includes((rows[0]?.username || "").toLowerCase());
+}
+
+// Publieke decks van de systeemgebruiker goldfish (scripts/decks/publish.mjs
+// --public) zijn voorlopig alleen voor beheerders te vinden en te volgen:
+// Niels test ze eerst. Voor de rest bestaan ze niet (zoeken: niet in de
+// lijst; volgen: 404).
+export const GOLDFISH_USER_ID = "00000000-0000-4000-8000-00000000f15e";
+
 export async function requireAdmin(req, res, next) {
   try {
-    const { rows } = await pool.query(`SELECT username FROM users WHERE id = $1`, [req.user.id]);
-    const name = (rows[0]?.username || "").toLowerCase();
-    if (!adminNames().includes(name)) return res.status(404).json({ error: "Not found" });
+    if (!(await isAdmin(req.user.id))) return res.status(404).json({ error: "Not found" });
     next();
   } catch (err) {
     console.error(err);
@@ -28,7 +38,9 @@ export async function requireAdmin(req, res, next) {
 // ========================
 // GET /admin/users 🔒 admin
 // ========================
-// Per gebruiker: account, wat hij heeft (decks, kaarten, geleerde kaarten),
+// Per gebruiker: account, wat hij heeft (decks, kaarten, blokken in zijn
+// decks, examens die hij heeft aangemaakt — ook groepsexamens —, geleerde
+// kaarten),
 // hoeveel hij oefent (deck_stats: kaarten per dag, totaal / 7 / 30 dagen,
 // actieve dagen in 30), wanneer voor het laatst, en AI-gebruik (aantal calls
 // en kosten in USD, totaal en 30 dagen). Nieuwste activiteit eerst.
@@ -52,6 +64,14 @@ router.get("/users", authMiddleware, requireAdmin, async (req, res) => {
           LEFT JOIN cards c ON c.deck_id = d.id AND c.deleted_at IS NULL
          WHERE d.deleted_at IS NULL
          GROUP BY d.user_id
+      ),
+      bl AS (
+        SELECT user_id, SUM(jsonb_array_length(blocks))::int AS blocks
+          FROM decks WHERE deleted_at IS NULL GROUP BY user_id
+      ),
+      ex AS (
+        SELECT owner_id AS user_id, COUNT(*)::int AS exams
+          FROM exams WHERE owner_id IS NOT NULL GROUP BY owner_id
       ),
       sh AS (
         SELECT recipient_id AS user_id, COUNT(*)::int AS shared_with_me
@@ -82,10 +102,13 @@ router.get("/users", authMiddleware, requireAdmin, async (req, res) => {
          ORDER BY user_id, started_at DESC
       )
       SELECT u.id, u.username, u.email, u.created_at, u.email_verified,
-             u.deletion_requested_at,
+             u.deletion_requested_at, u.is_moderator,
+             (lower(u.username) = ANY($1::text[])) AS is_admin,
              sub.product_key AS subscription,
              COALESCE(dk.decks, 0) AS decks,
              COALESCE(dk.cards, 0) AS cards,
+             COALESCE(bl.blocks, 0) AS blocks,
+             COALESCE(ex.exams, 0) AS exams,
              COALESCE(sh.shared_with_me, 0) AS shared_with_me,
              COALESCE(pr.cards_studied, 0) AS cards_studied,
              COALESCE(ds.practiced_total, 0) AS practiced_total,
@@ -102,17 +125,67 @@ router.get("/users", authMiddleware, requireAdmin, async (req, res) => {
         FROM users u
         LEFT JOIN ds ON ds.user_id = u.id
         LEFT JOIN dk ON dk.user_id = u.id
+        LEFT JOIN bl ON bl.user_id = u.id
+        LEFT JOIN ex ON ex.user_id = u.id
         LEFT JOIN sh ON sh.user_id = u.id
         LEFT JOIN pr ON pr.user_id = u.id
         LEFT JOIN ai ON ai.user_id = u.id
         LEFT JOIN sub ON sub.user_id = u.id
        ORDER BY last_active_at DESC NULLS LAST, u.created_at DESC
-    `);
+    `, [adminNames()]);
     res.json({ server_time: new Date().toISOString(), users: rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });
   }
+});
+
+// ========================
+// PUT /admin/users/:id/moderator 🔒 admin  { is_moderator: bool }
+// ========================
+// Moderators krijgen meldingen over illegale of ongepaste inhoud op hun Te
+// doen-lijst en mogen die afhandelen (routes/flags.js). Beheerders zijn dat
+// altijd, ook zonder deze vlag.
+router.put("/users/:id/moderator", authMiddleware, requireAdmin, async (req, res) => {
+  const value = req.body?.is_moderator;
+  if (typeof value !== "boolean") return res.status(400).json({ error: "is_moderator must be a boolean" });
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(404).json({ error: "User not found" });
+  try {
+    const { rows: [user] } = await pool.query(
+      `UPDATE users SET is_moderator = $2 WHERE id = $1 RETURNING id, is_moderator`,
+      [req.params.id, value]
+    );
+    if (!user) return res.status(404).json({ error: "User not found" });
+    res.json(user);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ========================
+// GET /admin/errors 🔒 admin
+// ========================
+// Het foutlogboek van DEZE backend (utils/errorLog.js): console.error/warn en
+// crashes, nieuwste eerst. ?limit= (1–1000, standaard 200), ?level=error,fatal
+// (komma's; leeg = alles).
+const LOG_LEVELS = ["fatal", "error", "warn"];
+router.get("/errors", authMiddleware, requireAdmin, (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 1000);
+  const levels = String(req.query.level || "")
+    .split(",").map((l) => l.trim()).filter((l) => LOG_LEVELS.includes(l));
+  res.json({
+    server_time: new Date().toISOString(),
+    entries: readErrorEntries({ limit, levels }),
+  });
+});
+
+// ========================
+// DELETE /admin/errors 🔒 admin
+// ========================
+router.delete("/errors", authMiddleware, requireAdmin, (req, res) => {
+  clearErrorEntries();
+  res.status(204).end();
 });
 
 export default router;

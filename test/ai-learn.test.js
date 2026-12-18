@@ -63,6 +63,38 @@ describe("POST /ai/check-answer", () => {
     assert.deepEqual(usage.rows.map((r) => r.purpose), ["answer_check"]);
   });
 
+  test("live mode: say_answer alleen het relevante deel, met taaltags, Servisch Cyrillisch", async () => {
+    await pool.query(`UPDATE decks SET language = 'nl' WHERE id = $1`, [deck.id]);
+    setFakeHandler(({ data }) => {
+      assert.equal(data.say_language, "nl");
+      return { verdict: "wrong", distance: "far", feedback: "Nee.", say_answer: "{sr:Ona je bila kod kuće.} {x" };
+    });
+    const res = await check(token, {
+      deck_id: deck.id, question: "Zij was thuis.", answer: "top", spoken: true, say_language: "nl",
+      expected: "Она је била код куће.\n\no-na je bie-la kod koe-tsje.\n\nOna betekent 'zij'.",
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.say_answer, "{sr:Она је била код куће.} \\{x");
+    assert.match(fakeCalls.at(-1).input, /Read-aloud answer/);
+
+    // Zonder say_language geen say_answer en geen extra regels.
+    resetFake();
+    const plain = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", spoken: true });
+    assert.equal(plain.body.say_answer, undefined);
+    assert.doesNotMatch(fakeCalls.at(-1).input, /Read-aloud answer/);
+    // Alleen met spoken en een geldige taal.
+    assert.equal((await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", say_language: "nl" })).status, 400);
+    assert.equal((await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "b", spoken: true, say_language: "xx" })).status, 400);
+  });
+
+  test("sayText: tags in de basistaal weg, ongeldig of leeg = null", async () => {
+    const { sayText } = await import("../src/routes/answerCheck.js");
+    assert.equal(sayText("Het is {nl:huis} en {sr:kuća}", "nl"), "Het is huis en {sr:кућа}");
+    assert.equal(sayText("Dobro jutro", "sr"), "Добро јутро");
+    assert.equal(sayText("  ", "nl"), null);
+    assert.equal(sayText(undefined, "nl"), null);
+  });
+
   test("leeg antwoord zonder AI-call; validatie", async () => {
     const empty = await check(token, { deck_id: deck.id, question: "q", expected: "a", answer: "  " });
     assert.equal(empty.status, 200);
@@ -382,5 +414,110 @@ describe("/ai/instructions", () => {
     assert.equal((await list(token, { purpose: "x" })).status, 400);
     assert.equal((await list(token, { purpose: "edit", deck_ids: "nope" })).status, 400);
     assert.equal((await save(token, { purpose: "edit", text: "  " })).status, 400);
+  });
+});
+
+describe("POST /ai/suggest-description", () => {
+  const suggest = (t, body) => request(app).post("/v2/ai/suggest-description").set(auth(t)).send(body);
+
+  test("voorstel uit naam en kaarten, niets bewaard; alleen eigenaar met ai_authoring", async () => {
+    assert.equal((await suggest(freeToken, { deck_id: deck.id })).status, 403);
+
+    const own = (await pool.query(
+      `INSERT INTO decks (user_id, title, language) VALUES ($1, 'Vogels', 'en') RETURNING id`, [user.id])).rows[0];
+    try {
+      for (let i = 0; i < 70; i++) {
+        await pool.query(`INSERT INTO cards (deck_id, question, answer) VALUES ($1, $2, 'a')`, [own.id, `vraag ${i}`]);
+      }
+      let seen;
+      setFakeHandler(({ task, data, input }) => {
+        if (task !== "description_suggest") return undefined;
+        seen = { data, input };
+        return { description: "  Een deck over vogels.  " };
+      });
+      const res = await suggest(token, { deck_id: own.id, title: "Vogels van Europa", tags: ["natuur"] });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.description, "Een deck over vogels.");
+      // De nog niet opgeslagen naam uit het paneel, de steekproef en de decktaal.
+      assert.equal(seen.data.title, "Vogels van Europa");
+      assert.deepEqual(seen.data.tags, ["natuur"]);
+      assert.equal(seen.data.card_count, 70);
+      assert.equal(seen.data.cards.length, 60);
+      assert.equal(seen.data.cards[0].question, "vraag 0");
+      assert.match(seen.input, /Write the description in English/);
+      assert.equal(fakeCalls.at(-1).purpose, "description_suggest");
+      const { rows } = await pool.query(`SELECT description FROM decks WHERE id = $1`, [own.id]);
+      assert.equal(rows[0].description, null);
+
+      // Lege uitkomst → 502.
+      setFakeHandler(({ task }) => (task === "description_suggest" ? { description: " " } : undefined));
+      assert.equal((await suggest(token, { deck_id: own.id })).status, 502);
+
+      // Een deck van een ander → 404.
+      const foreign = await createDeck(other.id, "Niet van jou");
+      assert.equal((await suggest(token, { deck_id: foreign.id })).status, 404);
+    } finally {
+      await pool.query(`DELETE FROM cards WHERE deck_id = $1`, [own.id]);
+      await pool.query(`DELETE FROM decks WHERE id = $1`, [own.id]);
+    }
+  });
+});
+
+describe("POST /ai/suggest-tags", () => {
+  const suggest = (t, body) => request(app).post("/v2/ai/suggest-tags").set(auth(t)).send(body);
+
+  test("bestaande tags eerst, nieuwe erbij; gefilterd, niets bewaard", async () => {
+    assert.equal((await suggest(freeToken, { deck_id: deck.id })).status, 403);
+
+    const own = (await pool.query(
+      `INSERT INTO decks (user_id, title, language, tags) VALUES ($1, 'Vogels', 'nl', '{natuur}') RETURNING id`,
+      [user.id])).rows[0];
+    try {
+      await pool.query(`INSERT INTO cards (deck_id, question, answer) VALUES ($1, 'merel', 'zwart')`, [own.id]);
+      let seen;
+      setFakeHandler(({ task, data, input }) => {
+        if (task !== "tag_suggest") return undefined;
+        seen = { data, input };
+        return {
+          // "Natuur" staat er al op, "verzonnen" bestaat niet, "Dieren" komt
+          // als nieuw binnen maar bestaat al.
+          existing: ["biologie", "Natuur", "verzonnen", "biologie"],
+          new: ["Dieren", "#vogels.", "zang", "een tag die veel te lang is om nog een tag te zijn hoor"],
+        };
+      });
+      const res = await suggest(token, {
+        deck_id: own.id,
+        title: "Vogels van Europa",
+        tags: ["natuur"],
+        existing_tags: ["natuur", "biologie", "dieren", "talen"],
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.existing, ["biologie", "dieren"]);
+      assert.deepEqual(res.body.new, ["vogels", "zang"]);
+      // Wat het deck al heeft gaat niet als keuze mee.
+      assert.deepEqual(seen.data.existing_tags, ["biologie", "dieren", "talen"]);
+      assert.deepEqual(seen.data.current_tags, ["natuur"]);
+      assert.equal(seen.data.title, "Vogels van Europa");
+      assert.equal(seen.data.cards.length, 1);
+      assert.match(seen.input, /Schrijf nieuwe tags in het Nederlands/);
+      assert.equal(fakeCalls.at(-1).purpose, "tag_suggest");
+      const { rows } = await pool.query(`SELECT tags FROM decks WHERE id = $1`, [own.id]);
+      assert.deepEqual(rows[0].tags, ["natuur"]);
+
+      // Niets bruikbaars → 502.
+      setFakeHandler(({ task }) => (task === "tag_suggest" ? { existing: ["natuur"], new: [] } : undefined));
+      assert.equal((await suggest(token, { deck_id: own.id })).status, 502);
+
+      // Validatie.
+      assert.equal((await suggest(token, { deck_id: own.id, existing_tags: "x" })).status, 400);
+      assert.equal((await suggest(token, { deck_id: own.id, existing_tags: [1] })).status, 400);
+
+      // Een deck van een ander dat je niet mag lezen → 404.
+      const foreign = await createDeck(other.id, "Niet van jou");
+      assert.equal((await suggest(token, { deck_id: foreign.id })).status, 404);
+    } finally {
+      await pool.query(`DELETE FROM cards WHERE deck_id = $1`, [own.id]);
+      await pool.query(`DELETE FROM decks WHERE id = $1`, [own.id]);
+    }
   });
 });

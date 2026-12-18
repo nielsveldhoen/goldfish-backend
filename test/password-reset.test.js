@@ -112,6 +112,16 @@ describe("GET /auth/reset-password (browser-formulier)", () => {
     assert.match(res.text, /<form method="POST"/);
   });
 
+  // Bij no-referrer stuurt de browser `Origin: null` mee met het formulier, en
+  // Caddy op de tailnet weigert dat (403 "Access denied"). Geldt ook voor
+  // de pagina van /auth/verify-email.
+  test("formulierpagina's sturen Referrer-Policy same-origin", async () => {
+    for (const path of ["/auth/reset-password?token=x", "/auth/verify-email?token=x"]) {
+      const res = await request(app).get(path);
+      assert.equal(res.headers["referrer-policy"], "same-origin", path);
+    }
+  });
+
   test("onbekend of verlopen token → 400 foutpagina", async () => {
     const user = await trackUser();
     const expiredRaw = await plantResetToken(user.id, { expired: true });

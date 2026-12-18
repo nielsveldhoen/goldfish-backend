@@ -9,7 +9,7 @@
 // meer kaarten staan, en een vrijgegeven gedeeld deck (de eigenaar is weg,
 // de volgers houden het) houdt zijn kaarten en dus zijn foto's.
 //
-// Wat langs een andere weg verdwijnt (AI splitst/voegt samen, topo, een
+// Wat langs een andere weg verdwijnt (topo, een
 // verwijderd account, een upload die nooit op een kaart kwam) ruimt
 // sweepUnusedMedia op, dagelijks vanuit purgeTombstones.
 import { execFile } from "node:child_process";

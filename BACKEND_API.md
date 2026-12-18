@@ -252,7 +252,7 @@ Een geslaagde aanvraag:
 
 Tijdens de bedenktijd kan de eigenaar gewoon opnieuw inloggen (de login-response bevat dan `deletion_pending_until`) en de aanvraag annuleren via `POST /auth/me/restore`. Nogmaals aanvragen reset de klok.
 
-**Wat er bij de definitieve wis gebeurt:** alle persoonsgegevens (e-mail, username, wachtwoord, voortgang, contacten, groepslidmaatschappen) verdwijnen. Decks **zonder** actieve volgers verdwijnen mee. Decks **mét** actieve volgers blijven **eigenaarloos** bestaan: volgers houden het deck, hun voortgang en een eventueel edit-recht; `owner_username` wordt `null` en het deck is niet langer publiek vindbaar. Groepen van de gebruiker worden opgeheven (leden krijgen `group_removed`/`deck_removed`).
+**Wat er bij de definitieve wis gebeurt:** alle persoonsgegevens (e-mail, username, wachtwoord, voortgang, contacten, groepslidmaatschappen) verdwijnen. Decks **zonder** actieve volgers verdwijnen mee. Decks **mét** actieve volgers gaan over naar een opvolger (eerst een editor, anders de oudste volger; zie `DELETE /decks/:id`); alleen zonder geschikte opvolger blijven ze **eigenaarloos** bestaan (`owner_username` → `null`, niet langer publiek vindbaar). Volgers houden in beide gevallen het deck, hun voortgang en een eventueel edit-recht. Groepen van de gebruiker worden opgeheven (leden krijgen `group_removed` en houden hun decks). Een account dat een moderator verwijderde (`banned_at`) wordt nooit gewist.
 
 **Rate limit:** 20 verzoeken per 15 minuten.
 
@@ -321,7 +321,7 @@ Alle decks waar de ingelogde gebruiker toegang toe heeft (eigen + gedeeld), geso
 >
 > **Eigenaarloze decks** (sinds de account-deletion-release/migratie 020): verwijdert een eigenaar zijn deck of account terwijl anderen het actief volgen, dan blijft het deck bestaan **zonder eigenaar** — `user_id` en `owner_username` zijn dan `null`, iedereen heeft `role: "recipient"`, en bestaande `can_edit`-rechten blijven werken. Toon in dat geval "verwijderde gebruiker" als eigenaar. Niemand kan zo'n deck nog hernoemen, delen of publiek maken; een dagelijkse sweep ruimt het op zodra de laatste volger afhaakt.
 >
-> **`inactive` voor recipients:** bij een gedeeld deck bevat `inactive` de archiefvlag van de **ontvanger zelf** (gezet via `PUT /decks/:id/share-state`), niet die van de eigenaar — archiveren van een gedeeld deck raakt de eigenaar dus niet, en andersom.
+> **`inactive` en `core_only` voor recipients:** bij een gedeeld deck bevatten `inactive` en (sinds migratie 064) `core_only` de stand van de **ontvanger zelf** (gezet via `PUT /decks/:id/share-state`), niet die van de eigenaar — archiveren van een gedeeld deck raakt de eigenaar dus niet, en andersom.
 
 > **`inactive`** (boolean, standaard `false`): een deck dat is "gearchiveerd". De client verbergt inactieve decks en sluit hun kaarten uit van de due/new-weergave. Sinds juli 2026 tellen **óók de core-kaarten** van een inactief deck **niet** meer mee: `/review/core`, `/review/core/summary` en `/review/core/scores` sluiten kaarten uit decks met `inactive = true` uit — analoog aan hoe kaarten in een soft-deleted deck al uit de core-stats vallen.
 >
@@ -420,14 +420,14 @@ Deck bijwerken. Alleen meegestuurde velden worden bijgewerkt — niet-meegestuur
 
 Alle velden optioneel; onbekende velden of een ongeldige tag → `400`. `null` of `{}` wist de instelling (opgeslagen als `null`). Los van `language`: dat is de taal waarin de AI uitlegt en inzichtvragen stelt. Gaat mee in elke deckrij (sync, `deck_updated`, `/review/decks/summary`).
 
-**`is_public` is onomkeerbaar** (owner-only, zoals alle deck-metadata): een deck publiek maken kan (`is_public: true`, idempotent), maar een publiek deck terug privé zetten wordt geweigerd met `400` `is_public_irreversible`. Een publiek deck uit de bibliotheek halen kan alleen door het deck te verwijderen.
+**`is_public` is onomkeerbaar zodra iemand het deck heeft** (owner-only, zoals alle deck-metadata; besluit 2026-12-17: gebruikers verliezen nooit hun toegang): publiek maken kan altijd (`is_public: true`, idempotent); terug naar privé alleen zolang er **0 actieve, geaccepteerde deelrijen** zijn, anders `400` `{ "error": "is_public_irreversible", "followers": n }`.
 
 Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie, wordt `409` teruggegeven. De conflict-check en de update zijn atomair (rij-lock in één transactie): twee apparaten die tegelijk schrijven kunnen elkaars write niet meer stilzwijgend overschrijven.
 
 **Response `200`:** bijgewerkt deck-object
 
 **Foutcodes:**
-- `400` — veld boven de maximale lengte, veld met een nulbyte erin, of veld van het verkeerde type (zelfde limieten als `POST /decks`), of `{ "error": "is_public_irreversible" }` bij `is_public: false` op een publiek deck
+- `400` — veld boven de maximale lengte, veld met een nulbyte erin, of veld van het verkeerde type (zelfde limieten als `POST /decks`), of `{ "error": "is_public_irreversible", "followers": n }` bij `is_public: false` op een publiek deck dat iemand heeft
 - `404` — deck niet gevonden (ook bij een malformed id)
 - `409` — conflict: de server heeft een nieuwere versie
   ```json
@@ -492,16 +492,22 @@ Het gedrag hangt af van of het deck **actieve volgers** heeft (geaccepteerde, ni
 
 **Cascade:** de voortgangsrecords van alle kaarten in dit deck worden mee-gesoftdelete (`deleted_at` gezet). Ze verschijnen daarmee in `/sync/changes` met `deleted_at != null` — behandel ze als "verwijder het lokale voortgangsrecord" (zoals bij een progress-reset). Hierdoor tellen kaarten in een verwijderd deck ook niet meer mee in de core-stats (`/review/core/summary`).
 
-**Mét volgers — orphan:** het deck wordt **niet** verwijderd maar eigenaarloos gemaakt (`user_id`/`owner_username` → `null`, `is_public` → `false`). Volgers en editors houden alles; alleen de eigen voortgang van de ex-eigenaar wordt gesoftdelete. Voor de ex-eigenaar verdwijnt het deck: zijn devices krijgen een `deck_removed`-event en zijn (offline) apparaten zien het deck in `removed_deck_ids` van `/sync/changes`. De client hoort vóór deze call te waarschuwen ("N mensen gebruiken dit deck; het blijft voor hen beschikbaar").
+**Mét volgers — overdracht** (besluit 2026-12-17): het deck wordt **niet** verwijderd maar gaat over naar een opvolger: eerst een editor, anders de oudste volger (actieve, geaccepteerde deelrij; geblokkeerde of te verwijderen accounts tellen niet; bij gelijke rol wie het eerst accepteerde). De deelrij van de opvolger verdwijnt, `decks.user_id` en alle `deck_shares.owner_id` wijzen naar hem; volgers houden alles. Alleen de eigen voortgang van de ex-eigenaar wordt gesoftdelete; voor hem verdwijnt het deck (`deck_removed`, en `removed_deck_ids` in `/sync/changes`). De opvolger krijgt `share_resolved` (zijn sync levert het deck met `role: "owner"`), de rest `shares_updated`. **Zonder geschikte opvolger** valt het terug op het oude **orphan**-gedrag (`user_id`/`owner_username` → `null`, `is_public` → `false`). De client hoort vóór deze call te waarschuwen ("N mensen hebben dit deck; het gaat over naar een editor of de eerste volger").
 
 **Response `200`:**
 ```json
-{ "message": "Deck deleted", "orphaned": false, "subscribers": 0 }
+{ "message": "Deck deleted", "orphaned": false, "transferred_to": null, "subscribers": 0 }
 ```
 of
 ```json
-{ "message": "Deck released", "orphaned": true, "subscribers": 3 }
+{ "message": "Deck released", "orphaned": false, "transferred_to": "anna", "subscribers": 3 }
 ```
+(`orphaned: true`, `transferred_to: null` als er geen opvolger was.)
+
+---
+
+### POST `/decks/:id/transfer`
+Eigenaar maakt een **editor** eigenaar: body `{ "user_id": "uuid" }` → `200 { "id", "owner_username" }`. De oude eigenaar krijgt een geaccepteerde directe deling met `can_edit: true` (de nieuwe eigenaar kan dat recht intrekken, niet de toegang). `400` `not_an_editor` (geen actieve editor, of geblokkeerd/te verwijderen account), `404` (niet jouw deck), `409` `deck_blocked`. **Realtime:** `share_resolved` naar oud en nieuw, `shares_updated` naar het deck.
 
 **Foutcodes:**
 - `404` — deck niet gevonden
@@ -509,7 +515,7 @@ of
 ---
 
 ### POST `/decks/bulk-delete`
-Meerdere decks tegelijk verwijderen (max **100** ids per request), in één transactie. Per deck exact dezelfde semantiek als `DELETE /decks/:id`, inclusief de orphan-splitsing (decks met actieve volgers worden eigenaarloos i.p.v. verwijderd) en de cascade: de voortgangsrecords van alle kaarten in elk verwijderd deck worden mee-gesoftdelete, zodat ze via `/sync/changes` en de core-stats correct verdwijnen.
+Meerdere decks tegelijk verwijderen (max **100** ids per request), in één transactie. Per deck exact dezelfde semantiek als `DELETE /decks/:id`, inclusief de splitsing (decks met actieve volgers gaan naar een opvolger, of worden zonder opvolger eigenaarloos, i.p.v. verwijderd) en de cascade: de voortgangsrecords van alle kaarten in elk verwijderd deck worden mee-gesoftdelete, zodat ze via `/sync/changes` en de core-stats correct verdwijnen.
 
 **Idempotent en tolerant:** ids die niet bestaan, al soft-deleted zijn of van een andere gebruiker zijn worden **stilzwijgend genegeerd** (zelfde stijl als het `ids`-filter van `GET /stats/decks`). Er komt géén `404` voor individuele ids — bij een `200` mag de client de hele batch als geslaagd behandelen. Een tweede call met dezelfde ids geeft gewoon `200` met `"deleted": 0`.
 
@@ -528,7 +534,7 @@ Meerdere decks tegelijk verwijderen (max **100** ids per request), in één tran
   "orphaned_ids": ["uuid"]
 }
 ```
-`ids` bevat de ids die daadwerkelijk verwerkt zijn (genegeerde ids ontbreken); `orphaned_ids` is de deelverzameling die eigenaarloos werd i.p.v. verwijderd. Voor de aanroeper is het effect gelijk: al deze decks zijn van zíjn dashboard verdwenen.
+`ids` bevat de ids die daadwerkelijk verwerkt zijn (genegeerde ids ontbreken); `orphaned_ids` is de deelverzameling die niet verwijderd werd maar overging naar een opvolger (of eigenaarloos werd). Voor de aanroeper is het effect gelijk: al deze decks zijn van zíjn dashboard verdwenen.
 
 **Realtime:** er wordt **één** `deck_deleted`-event gebroadcast met als payload een array van `{ "id": "uuid", "deleted_at": "…" }`-objecten voor alle daadwerkelijk soft-deleted decks, plus **één** `deck_removed`-event (payload `{ "id": "uuid" }`-objecten) voor de geörphande decks. Genegeerde ids zitten niet in de arrays; wordt er niets verwijderd, dan komt er geen event.
 
@@ -925,6 +931,23 @@ De backend interpreteert `longest_in_streak_hours` niet (client-owned, de v3-sch
 
 ---
 
+### POST `/review/progress/inactive` 🔒
+
+Kaarten uit- of aanzetten ("doet niet mee", migratie 062, [CARD_INACTIVE_PLAN.md](CARD_INACTIVE_PLAN.md)). Dit gaat alleen over je eigen voortgangsrij.
+
+```json
+{ "card_ids": ["uuid", "..."], "inactive": true }
+```
+
+- `card_ids`: 1 tot 2000 kaarten, bijvoorbeeld een heel blok. `inactive`: verplicht, een boolean.
+- Heeft een kaart nog geen voortgang, dan krijgt hij een rij (scores 0, `repetitions` leeg, zodat hij nieuw is). Een gereset rij (`deleted_at`) begint opnieuw; `is_core` blijft staan.
+- Kaarten zonder leestoegang, en kaarten die weg zijn, worden overgeslagen.
+- Antwoord `200`: `{ "progress": [rij + deck_id, ...], "skipped": ["uuid", ...] }`. Je andere apparaten krijgen de rijen via WebSocket als `inactive_set`.
+
+Een kaart met `inactive = true` doet nergens meer mee: niet in `/review/due`, `/review/new`, `/review/core*`, de tellingen van `/review/decks/summary` en `/sync/changes`, en ook niet in het verlopen van kaarten bij een examen. De rijvormen (`/review/deck/:id`, `/review/progress/:id`, `/review/core`, sync-`progress`) dragen `inactive` mee.
+
+Komt er een kaart bij in een blok, of verhuist hij erheen, en staan bij een gebruiker alle andere levende kaarten van dat blok uit, dan zet de database hem voor die gebruiker ook uit. Losse kaarten (`block_id` null) gelden als één blok. Dit gebeurt met een trigger uit 062.
+
 ### DELETE `/review/progress/:card_id` 🔒
 Reset de voortgang van één kaart voor de ingelogde gebruiker (soft-delete van het voortgangsrecord). De kaart zelf blijft bestaan en telt daarna weer als "nieuw".
 
@@ -1162,7 +1185,7 @@ De client moet in dat geval zijn lokale state wegdoen en een **volledige** load 
 }
 ```
 
-> **Gedeelde decks in de delta:** accepteer je een deck-uitnodiging, volg je een publiek deck of voeg je een groepsdeck toe, dan komt het deck **én al zijn kaarten integraal** mee in de eerstvolgende delta — ook al zijn hun `updated_at`'s ouder dan `since` (het nieuw-gedeeld-venster kijkt naar de share-rij). Een nog niet geaccepteerde uitnodiging reist **niet** mee. Voor recipients bevat `inactive` de eigen archiefvlag (share-state), niet die van de eigenaar, en `can_edit` het effectieve edit-recht — een toggle door de eigenaar (`PUT /decks/:id/permissions/:user_id`) bumpt de share-rij en brengt het deck dus vanzelf met de nieuwe `can_edit` in de delta.
+> **Gedeelde decks in de delta:** accepteer je een deck-uitnodiging, volg je een publiek deck of voeg je een groepsdeck toe, dan komt het deck **én al zijn kaarten integraal** mee in de eerstvolgende delta — ook al zijn hun `updated_at`'s ouder dan `since` (het nieuw-gedeeld-venster kijkt naar de share-rij). Een nog niet geaccepteerde uitnodiging reist **niet** mee. Voor recipients bevatten `inactive` en `core_only` de eigen stand (share-state), niet die van de eigenaar, en `can_edit` het effectieve edit-recht — een toggle door de eigenaar (`PUT /decks/:id/permissions/:user_id`) bumpt de share-rij en brengt het deck dus vanzelf met de nieuwe `can_edit` in de delta.
 >
 > **`removed_deck_ids`:** decks waarvoor de toegang sinds `since` is **ingetrokken** (revoke door de eigenaar, zelf ontvolgd, kick uit een groep, groep opgeheven). Er is dan geen tombstone — het deck bestaat nog bij de eigenaar. De client verwijdert deck + kaarten + eigen progress lokaal. Alleen decks zonder énige resterende toegangsbron staan erin. Bij `full_resync` is dit veld irrelevant (de client herbouwt toch alles). Oudere clients mogen het veld negeren.
 
@@ -1474,7 +1497,6 @@ Overal waar een contact wordt teruggegeven of ge-pusht, is dit het object, **ber
   "id": "uuid",                 // relatie-id — hiermee doet de client accept/delete
   "user_id": "uuid",            // de ANDERE gebruiker (t.o.v. de ontvanger)
   "username": "niels",          // van die andere gebruiker
-  "email": "niels@example.com", // van die andere gebruiker
   "status": "pending_outgoing", // zie afleiding
   "created_at": "2026-07-09T12:00:00.000Z"
 }
@@ -1485,7 +1507,7 @@ Overal waar een contact wordt teruggegeven of ge-pusht, is dit het object, **ber
 - relatie `pending` en U heeft uitgenodigd → `"pending_outgoing"`
 - relatie `pending` en U moet nog reageren → `"pending_incoming"`
 
-`user_id`/`username`/`email` zijn altijd die van de **andere** persoon dan U. Het relatie-`id` is voor beide gebruikers hetzelfde.
+`user_id`/`username` zijn altijd die van de **andere** persoon dan U. Het e-mailadres van de ander staat er bewust niet bij (2026-12-16). Het relatie-`id` is voor beide gebruikers hetzelfde.
 
 ### GET `/contacts`
 Alle relaties waarin de ingelogde gebruiker betrokken is (als uitnodiger óf uitgenodigde). Elk item als het contact-object hierboven, berekend t.o.v. de ingelogde gebruiker.
@@ -1533,6 +1555,39 @@ Accepteer een openstaand **inkomend** verzoek. `:id` = relatie-id.
 
 ---
 
+## Uitnodigingslinks
+
+Migratie 063. Een link nodigt iemand uit voor Goldfish en geeft eventueel meteen decks mee. De uitnodiger verstuurt hem zelf; de server mailt niets. Adres: `<app>/invite/<code>`. Een link werkt 30 dagen en voor hooguit 50 mensen.
+
+- **Nieuw account:** stuur `"invite": "<code>"` mee met `POST /auth/register`. De decks komen bij de **eerste login** (ook als de mail op een ander apparaat is bevestigd); het loginantwoord heeft dan eenmalig `invite_result`. Een ongeldige code houdt registreren niet tegen.
+- **Bestaand account:** `POST /invites/:code/claim`.
+- Alleen eigen decks van de uitnodiger en publieke decks mogen mee; een besloten deck dat met hem gedeeld is niet. Wordt een deck verwijderd, dan gaat het niet meer mee en staat de titel in `missing`.
+- Alleen lezen, direct geaccepteerd. De eigenaar kan de toegang intrekken; de link nog eens openen geeft die niet terug.
+- Decks van `goldfish` zelf kunnen nog niet mee (`403` `deck_not_shareable`).
+
+**`invite_result` / antwoord op claim:**
+
+```json
+{
+  "invite_id": "uuid", "inviter_username": "niels",
+  "valid": true,        // false: link ingetrokken of vol sinds het registreren
+  "already": false,     // true: al eerder gebruikt, niets veranderd
+  "added": [{ "id": "uuid", "title": "Frans" }],
+  "missing": ["Duits"]  // titels van decks die er niet meer zijn
+}
+```
+
+| Route | Wat |
+|-------|-----|
+| `POST /invites` 🔒 | `{ "deck_ids": [] }` (max 50) → `201` `{ id, code, expires_at, max_uses }`. De code komt alleen hier terug. Deck onbekend, of besloten en niet van jou → `404` `deck_not_found`. |
+| `GET /invites` 🔒 | Eigen links die nog werken: `id, created_at, expires_at, uses, max_uses, deck_titles`. |
+| `DELETE /invites/:id` 🔒 | Link intrekken, `204`. Wie hem al gebruikte houdt zijn decks. |
+| `GET /invites/:code` | Zonder login: `{ inviter_username, expires_at, decks: [{ title, card_count }] }`. Onbekend, verlopen, ingetrokken of vol → `404` `invite_invalid`. |
+| `POST /invites/:code/claim` 🔒 | Link gebruiken. Eigen link → `400` `own_invite`. |
+| `POST /invites/:id/contact` 🔒 | Contactverzoek aan de uitnodiger, alleen na gebruik van de link. `201` contact-object, `409` als er al een relatie is. |
+
+---
+
 ## Delen & publieke bibliotheek 🔒
 
 Decks worden **live** gedeeld — geen kopieën. Een recipient ziet hetzelfde deck en dezelfde kaarten als de eigenaar (read-only), met volledig eigen voortgang/scores (`user_card_progress` is per user). Eén toegangsmodel: een actieve, **geaccepteerde** rij in `deck_shares` = leestoegang, ongeacht de bron:
@@ -1566,7 +1621,7 @@ Ontvanger accepteert een openstaande uitnodiging. Deck + kaarten komen daarna in
 Mijn openstaande deck-uitnodigingen (de accepteer/afwijs-lijst): `[ { deck_id, deck_title, description, owner_username, created_at, card_count } ]`.
 
 ### DELETE `/decks/:id/share/:recipient_id`
-Eigenaar trekt een directe share (invited/subscribed) of openstaande uitnodiging in. Idempotent → `204`. De progress van de recipient op dit deck wordt soft-deleted (tenzij een groepsshare de toegang nog draagt). **Realtime:** `deck_removed` naar de recipient.
+Eigenaar trekt een **openstaande uitnodiging** in, of een directe share naast een groepsshare die de toegang blijft dragen. Een geaccepteerde deling die de enige toegang is → `409` `{ "code": "access_permanent" }`: wie een deck heeft, verliest het nooit (besluit 2026-12-17; editrechten intrekken kan wel via `PUT /decks/:id/permissions/:user_id`, afhaken via `DELETE /decks/:id/follow` door de ontvanger zelf). Idempotent → `204`. **Realtime:** `deck_removed` naar de recipient als die zijn laatste toegang verloor.
 
 ### GET `/shares/sent`
 Actieve directe shares op mijn decks (om in te trekken): `[ { deck_id, deck_title, recipient_id, recipient_username, kind, created_at, pending, can_edit } ]` — `pending: true` zolang de ontvanger de uitnodiging nog niet accepteerde. Geen e-mailadressen. Groepsshares lopen via de groep (zie `GET /shares/overview` voor het volledige beeld).
@@ -1624,15 +1679,22 @@ Publieke bibliotheek (discovery), gepagineerd. Eigen decks worden uitgesloten.
 
 **Foutcodes:** `400` `{ "error": "search_required" }` — geen of te korte zoekterm (er is bewust geen ongefilterde catalogus-listing); `400` `Invalid search` — zoekterm boven de maximale titellengte.
 
+### GET `/decks/public/popular`
+Meest gevolgde publieke decks: wat de bibliotheek toont zolang er geen zoekterm is. Max. 50, eigen decks uitgesloten (goldfish-decks alleen voor beheerders, net als bij zoeken).
+
+**Ranglijst:** een globale momentopname in `popular_decks` (migratie 061), gesorteerd op actieve volgers (`kind: "subscribed"`), bij gelijke stand nieuwste eerst — decks zonder volgers vullen de lijst dus aan. Hooguit **1x per week** opnieuw berekend: het eerste verzoek na 7 dagen rekent hem uit (advisory lock, één tegelijk). Binnen die week blijven volgorde en `follower_count` gelijk; titel, beschrijving, kaartaantal enz. zijn wel actueel, en verwijderde decks vallen meteen weg. Zonder migratie 061 wordt live gerekend (niets opgeslagen).
+
+**Response `200`:** `[ { id, title, description, tags, created_at, language, translation_languages, owner_username, card_count, follower_count } ]`
+
 ### POST `/decks/:id/follow` / DELETE `/decks/:id/follow`
 Publiek deck volgen (`201`, share `kind: "subscribed"`, direct geaccepteerd) of een gedeeld deck van je dashboard halen (`204`). Follow op een niet-publiek/onbekend/eigen deck → `404`. **Unfollow geldt voor élke bron** (invited, subscribed én group) — een ontvanger mag altijd zelf afhaken — en is ook het **afwijzen van een openstaande uitnodiging**. Eigen progress op het deck wordt bij unfollow soft-deleted.
 
 ### PUT `/decks/:id/share-state`
-Archiefvlag van de **ontvanger** op een gedeeld deck (het enige dat een recipient "schrijft").
+Deckstatus van de **ontvanger** op een gedeeld deck: `inactive` (archief) en `core_only` ("alleen kernkaarten", migratie 064). Minstens één van de twee; een weggelaten veld blijft staan.
 
-**Request body:** `{ "inactive": true }` → **Response `200`:** `{ "deck_id": "…", "inactive": true }`. Geen actieve **geaccepteerde** share → `404`. **Realtime:** `shared_deck_state` naar eigen andere devices.
+**Request body:** `{ "inactive": false, "core_only": true }` → **Response `200`:** `{ "deck_id": "…", "inactive": false, "core_only": true }` (alleen de gestuurde velden). Geen actieve **geaccepteerde** share → `404`. **Realtime:** `shared_deck_state` naar eigen andere devices.
 
-> `is_public` uitzetten bestaat niet meer: publiek maken is onomkeerbaar (`PUT /decks/:id` → `400` `is_public_irreversible`). Een individuele volger intrekken kan via `DELETE /decks/:id/share/:recipient_id`; het deck volledig terugtrekken kan alleen door het te verwijderen.
+> `is_public` uitzetten kan alleen zolang niemand het deck heeft (`PUT /decks/:id` → anders `400` `is_public_irreversible`). Een volger eruit zetten kan niet (`409` `access_permanent`); verwijderen draagt het deck over aan een editor of de eerste volger.
 
 ---
 
@@ -1693,7 +1755,7 @@ Owner keurt een `pending` join-aanvraag goed → `200` group-object (lid wordt `
 Owner: `{ "password": "…" }` → `200`. Wissel het wachtwoord na een kick — anders joint het ex-lid gewoon opnieuw (de join-code blijft gelijk).
 
 ### DELETE `/groups/:id`
-Owner heft de groep op → `204`. Alle groepsshares worden gerevoket (+ progress-cascade waar het de laatste toegangsbron was). **Realtime:** `group_removed` naar alle leden, `deck_removed` naar getroffen recipients.
+Owner heft de groep op → `204`. Niemand verliest een deck (besluit 2026-12-17): een groepsshare die de enige toegang is wordt een directe deling (`group_id` → `null`, `kind` → `invited`, zelfde `can_edit`/`inactive`); naast een andere toegang of nog niet geaccepteerd wordt hij ingetrokken. **Realtime:** `group_removed` naar alle leden.
 
 ### POST `/groups/:id/invites` 💰
 Actief lid nodigt een **eigen geaccepteerd contact** uit: `{ "user_id": "uuid" }` → `201`. Geen contact → `403` `{ "error": "not_a_contact" }`; al lid/uitgenodigd → `409`. **Rate limit:** 30 per 15 minuten **per gebruiker** (gedeeld met `POST /contacts` en `POST /decks/:id/share`) → `429`. **Realtime:** `group_invite_received` naar het doelwit, `group_updated` naar de leden.
@@ -1705,13 +1767,13 @@ De uitgenodigde accepteert (→ `200` group-object, lid wordt `active`) of wijst
 Owner zet bevoegdheden: `{ "can_add_decks": false }` → `200` group-object. Niet op de owner zelf (→ `404`).
 
 ### DELETE `/groups/:id/members/:user_id`
-Owner kickt een lid, óf een lid verlaat zelf (`:user_id` = eigen id) → `204`. De owner zelf → `400` `{ "error": "owner_cannot_leave" }` (die heft de groep op). Gevolgen: de groepsshares van het lid worden gerevoket **en zijn eigen toegevoegde decks gaan mee de groep uit** (incl. revoke bij alle leden). **Realtime:** `group_removed` naar het lid, `group_updated` naar de rest, `deck_removed` waar toegang verviel. De UI hoort de owner na een kick aan het wachtwoord-wisselen te herinneren.
+Owner kickt een lid, óf een lid verlaat zelf (`:user_id` = eigen id) → `204`. De owner zelf → `400` `{ "error": "owner_cannot_leave" }` (die heft de groep op). Gevolgen: zijn eigen toegevoegde decks gaan mee de catalogus uit; wie een deck via de groep had (ook het vertrekkende lid zelf) houdt het als directe deling (zie groep opheffen). **Realtime:** `group_removed` naar het lid, `group_updated` naar de rest. De UI hoort de owner na een kick aan het wachtwoord-wisselen te herinneren.
 
 ### POST `/groups/:id/decks` 💰
 Actief lid met `can_add_decks` zet een **eigen** deck in de catalogus: `{ "deck_id": "uuid" }` → `201` group-object. Geen bevoegdheid → `403`; andermans/onbekend deck → `404`; al in de catalogus → `409`. **Realtime:** `group_updated`.
 
 ### DELETE `/groups/:id/decks/:deck_id`
-De toevoeger (eigen deck terugtrekken) of de group-owner haalt een deck uit de catalogus → `204`. Revoket de groepsshares van alle leden op dit deck. **Carve-out:** je éigen deck terugtrekken (toevoeger of deck-eigenaar) is altijd vrij; haalt de group-owner **andermans** deck weg, dan is dat catalogusbeheer en geldt 💰 (`403` `entitlement_required` zonder `group_management`). **Realtime:** `group_updated` + `deck_removed`.
+De toevoeger (eigen deck terugtrekken) of de group-owner haalt een deck uit de catalogus → `204`. Leden die het deck al hadden houden het (als directe deling, zie groep opheffen). **Carve-out:** je éigen deck terugtrekken (toevoeger of deck-eigenaar) is altijd vrij; haalt de group-owner **andermans** deck weg, dan is dat catalogusbeheer en geldt 💰 (`403` `entitlement_required` zonder `group_management`). **Realtime:** `group_updated`.
 
 ### POST `/groups/:id/decks/:deck_id/add`
 Actief lid voegt een catalogus-deck aan zijn **eigen dashboard** toe → `201` share-rij (`kind: "group"`). Eigen deck → `400` `{ "error": "own_deck" }`. Het deck komt daarna binnen via de normale sync; weghalen = `DELETE /decks/:id/follow`.
@@ -1918,6 +1980,20 @@ Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?", "geef een voo
 - `question`, `expected`, `answer`, `feedback`: max 4.000 tekens. `deck_id` verplicht (`400`; niet leesbaar: `404`). Taal van het antwoord zoals bij `/ai/check-answer`. `reply` max 2.000 tekens. Standaardmodel: Haiku.
 
 **Fouten:** `400` ongeldige body of `model_not_allowed`, `401` niet ingelogd, `403` `entitlement_required`, `404` deck niet gevonden, `429` `ai_daily_cap_reached` / `ai_busy`, `502` `ai_bad_output`, `503` `ai_unavailable`.
+
+### POST `/ai/suggest-description` 💰
+Voorstel voor de beschrijving van een **eigen** deck (deckinstellingen). Entitlement `ai_authoring`, doel `description_suggest` (Haiku). Er wordt niets bewaard; de app zet het voorstel in het veld en de eigenaar slaat zelf op.
+
+**Request body:** `{ deck_id, title?, tags?, description?, language?, model? }` — naam, tags en beschrijving zoals ze nu in het paneel staan (nog niet opgeslagen); ontbreken ze, dan die van het deck. De AI krijgt daarnaast het aantal kaarten, een gelijkmatige steekproef van max. 60 kaarten (vraag/antwoord, ingekort) en het begin van de kennistekst. Taal: die van het deck, anders `language` (de app).
+
+**Response `200`:** `{ description, model, language }` (max. 1000 tekens). Niet de eigenaar of onbekend deck → `404`; lege AI-uitkomst → `502` `ai_bad_output`.
+
+### POST `/ai/suggest-tags` 💰
+Tags voorstellen voor een deck (deckinstellingen). Entitlement `ai_authoring`, doel `tag_suggest` (Haiku). Ook voor een deck van een ander dat je mag lezen (dan gaat het om je eigen tags, migratie 059). Er wordt niets bewaard; de app toont de voorstellen en de gebruiker tikt aan wat hij wil.
+
+**Request body:** `{ deck_id, title?, description?, tags?, existing_tags?, language?, model? }` — naam, beschrijving en tags zoals ze nu in het paneel staan; ontbreken ze, dan die van het deck. `existing_tags`: alle tags die de gebruiker al op zijn decks heeft (max. 500, elk max. 100 tekens). De AI krijgt daarnaast het aantal kaarten, een steekproef van max. 60 kaarten en het begin van de kennistekst. Taal van nieuwe tags: die van het deck, anders `language`.
+
+**Response `200`:** `{ existing, new, model, language }` — `existing`: max. 8 tags uit `existing_tags` die passen; `new`: max. 4 nieuwe tags (kleine letters, max. 40 tekens). Alles genormaliseerd naar kleine letters, zonder wat het deck al heeft; een "nieuwe" tag die al bestaat staat onder `existing`. Niets bruikbaars → `502` `ai_bad_output`. Onbekend of onleesbaar deck → `404`.
 
 ### POST `/ai/suggest-check` 💰
 Stelt controlepunten en goede varianten voor één kaart voor. Alleen een voorstel: er wordt niets opgeslagen; de bewerker bewaart het zelf via `PUT /cards/:id`. Entitlement `ai_authoring`.
@@ -2147,6 +2223,129 @@ De score per deck is een gewogen gemiddelde van de beoordelingen, waarbij recent
 
 ---
 
+## Meldingen "moet bewerkt worden" (`/flags`) 🔒
+
+Migratie 065. Iedereen die een deck mag lezen kan een kaart (of meerdere) of het hele deck melden.
+Per melder is er per kaart/deck hooguit één open melding: opnieuw melden past reden en toelichting aan.
+
+**Gewone redenen** (`incorrect`, `incomplete`, `wrong_media`, `no_attribution`, `unclear`, `typo`,
+`duplicate`, `other` — bij `other` is `note` verplicht, anders `400` `note_required`): de eigenaar en
+alle editors hebben open meldingen op hun Te doen-lijst; één van hen sluit hem met "wordt niet
+aangepast" (`rejected`) of, als `edited_since` waar is, "markeer als afgehandeld" (`resolved`). Bij een
+deckmelding toont de app "Deck aangepast" pas na minstens één aanpassing (`edited_since`, of lokaal: een
+kaart, de volgorde, een blok of een voorwaarde); een deckmelding opent het deck zonder filter, met de
+deckmeldingen bovenin, een kaartmelding opent het met `?filter=flags`.
+
+**Moderatie** (`illegal`, `inappropriate`): alléén bij de moderators (`users.is_moderator`, en altijd
+`ADMIN_USERS`), niet bij eigenaar of editors; tot er een oordeel is, verandert er niets aan het deck.
+Gemelde decks staan niet in de decklijst van de moderator; hij bekijkt ze in view mode
+(`GET /flags/moderation/decks/:id`) en besluit daar of vanuit de melding: afwijzen, waarschuwen, deck
+blokkeren, deck verwijderen of het account van de eigenaar verwijderen.
+
+**Melder:** is een melding gesloten, dan staat hij in `updates` van de melder tot `POST /flags/:id/seen`.
+Bij een moderatiebesluit zonder naam van de moderator en zonder toelichting.
+
+Het meldingsobject:
+
+```json
+{ "id": "uuid", "deck_id": "uuid", "deck_title": "Vogels", "card_id": "uuid | null",
+  "card_question": "…", "card_answer": "…", "reason": "incorrect", "note": "… | null",
+  "reporter_username": "piet | null", "mine": false,
+  "status": "open | resolved | rejected", "handled_note": "… | null",
+  "handled_by_username": "… | null", "moderation_action": "dismiss | warn | block_deck | delete_deck | delete_account | null",
+  "handled_at": "… | null", "can_open": true, "can_handle": true, "edited_since": false,
+  "created_at": "…", "updated_at": "…" }
+```
+
+`edited_since`: de kaart (bij een deckmelding: het deck of een kaart erin) is aangepast na de laatste
+melding. Op de moderatiepagina daarnaast `owner_id`, `owner_username`, `owner_is_moderator`,
+`owner_is_admin`, `owner_warnings` (eerdere waarschuwingen) en `is_public`.
+
+### POST `/flags`
+Body `{ "deck_id", "card_ids"?: [uuid, …] (max 200; leeg/weg = het hele deck), "reason", "note"? (max 1000) }`
+→ `201 { "flags": [ … ] }`. `404` als je het deck niet mag lezen of een kaart niet bij het deck hoort.
+
+### GET `/flags/todo`
+→ `{ "flags", "updates", "warnings", "is_moderator", "moderation_count" }`. `flags`: open gewone meldingen
+op decks die ik mag bewerken. `updates`: mijn gesloten meldingen die ik nog niet zag. `warnings`:
+`[{ id, reason, message, deck_title, card_question, created_at }]`, waarschuwingen aan mij.
+
+### GET `/flags/moderation` (moderators; anders `404`)
+Alle open moderatiemeldingen, oudste eerst → `{ "flags": [ … ] }`.
+
+### GET `/flags/deck/:id`
+Open meldingen op één deck → `{ "can_edit": bool, "flags": [ … ] }`. Een editor krijgt alle gewone
+meldingen, een lezer alleen zijn eigen; moderatiemeldingen alleen de melder zelf.
+
+### POST `/flags/:id/handle` (editor, gewone meldingen)
+Body `{ "status": "resolved" | "rejected", "note"?: "voor de melder" (max 1000) }` → `{ "id", "status" }`.
+Al gesloten door een ander: `200` met de bestaande status. Moderatiemelding: `404`.
+
+### POST `/flags/:id/moderate` (moderators)
+Body `{ "action": "dismiss" | "warn" | "block_deck" | "delete_deck" | "delete_account", "message"?: "…" }`
+(bij `warn` en `block_deck` verplicht, max 2000) → `{ "id", "status", "action" }`. `dismiss` → alleen deze
+melding `rejected`. Elk ander besluit gaat over het **hele deck** en sluit **alle** open
+moderatiemeldingen erop (`resolved`, met dezelfde `moderation_action`):
+- `warn`: waarschuwing op de Te doen-lijst van de eigenaar (de app zet er "bij herhaling kan je account
+  verwijderd worden" bij); staat in het log;
+- `block_deck`: het deck blokkeren (zie hieronder);
+- `delete_deck`: het deck verdwijnt voor **iedereen**, met ieders voortgang (soft-delete van deck en
+  `user_card_progress`; `deck_deleted` naar eigenaar en ontvangers, tombstone via de sync);
+- `delete_account`: de eigenaar is meteen en voorgoed ontoegankelijk (`users.banned_at`, alle tokens
+  ongeldig, sockets dicht; inloggen → `403` `account_blocked`, `POST /auth/me/restore` werkt niet). Er
+  wordt **niets gewist** (geen `deletion_requested_at`; de purge slaat geblokkeerde accounts over); al
+  zijn decks worden geblokkeerd, wie ze heeft houdt ze.
+
+`409` `no_owner` (deck zonder eigenaar bij `warn`/`delete_account`), `403` `protected_account`
+(beheerder, jezelf, of een moderator terwijl je zelf geen beheerder bent).
+
+### POST `/flags/moderation/decks/:id/moderate` (moderators)
+Zelfde besluiten vanuit de deckweergave, ook zonder melding. `dismiss` wijst alle open
+moderatiemeldingen op het deck af → `{ "id", "action", "closed": n }`; de rest → `{ "id", "action" }`.
+
+### POST `/flags/:id/seen` · POST `/flags/warnings/:id/seen`
+Gezien → `204`.
+
+### DELETE `/flags/:id`
+Eigen open melding intrekken → `204`.
+
+### Geblokkeerde decks (migratie 066)
+Een geblokkeerd deck (`decks.blocked_at`, in elke deckrij via `d.*`) is de **4e deckstatus**, alleen door
+een moderator te zetten (besluit 2026-12-17). Iedereen die het had **houdt** het (deelrijen en voortgang
+blijven), maar: in de app grijs met een badge, due en nieuw op 0 (ook `/review/decks/summary`), niet in
+`/review/due` of `/review/new`, en `POST /review/progress` → `403`; de scores blijven. Niet in
+`/decks/public(/popular)`, niet te volgen, niet in groepscatalogi of uitnodigingslinks;
+`POST /decks/:id/share`, een deck aan een groep toevoegen en `POST /decks/:id/transfer` → `409`
+`deck_blocked`. Een deelrij die tijdens de blokkade **nieuw** actief zou worden, blijft geparkeerd
+(trigger: `revoked_at` + `blocked = true`) en komt bij vrijgeven alsnog tot leven. Blokkeren en vrijgeven
+sturen `share_resolved` naar iedereen met het deck (de sync levert de deckrij opnieuw) en `flags_changed`
+naar de eigenaar; `is_public` blijft bewaard.
+
+`GET /flags/todo` geeft ook `blocks`: mijn geblokkeerde decks en vrijgaven die ik nog niet zag
+(`{ id, deck_id, deck_title, reason, message, created_at, requested_at, request_note, refused_at,
+refused_note, lifted_at, lift_note }`). `GET /flags/deck/:id` geeft de eigenaar `block` (of `null`).
+`GET /flags/moderation` geeft ook `requests` (open vrijgaveverzoeken, met `owner_username`,
+`owner_warnings`, `owner_blocks`); `moderation_count` telt ze mee.
+
+- `GET /flags/moderation/decks/:id` (moderators) → `{ deck: { id, title, description, is_public, blocked_at,
+  owner_id, owner_username, owner_is_moderator, owner_is_admin, followers }, cards: [{ id, question, answer,
+  media }], flags: [ open moderatiemeldingen ], owner_log: { user_id, username, banned_at, warnings: [{ id,
+  reason, message, deck_title, card_question, created_at }], blocks: [{ id, deck_id, deck_title, reason,
+  message, created_at, requested_at, refused_at, refused_note, lifted_at }] } | null }`: het deck bekijken
+  zonder toegang (view mode), met het moderatielog van de eigenaar.
+- `POST /flags/blocks/:id/request` `{ note }` (eigenaar, verplicht) → vrijgave aanvragen.
+- `POST /flags/blocks/:id/lift` `{ note? }` (moderator) → vrijgeven.
+- `POST /flags/blocks/:id/refuse` `{ note }` (moderator, verplicht) → verzoek afwijzen; de eigenaar ziet
+  `refused_note` en kan opnieuw aanvragen.
+- `POST /flags/blocks/:id/seen` (eigenaar) → vrijgave gezien, `204`.
+
+Na elke wijziging krijgen de editors (gewone reden) of de moderators (moderatiereden), plus de melder
+en een gewaarschuwde, het WS-event `flags_changed`.
+
+### PUT `/admin/users/:id/moderator` (alleen ADMIN_USERS)
+Body `{ "is_moderator": bool }` → `{ "id", "is_moderator" }`. `GET /admin/users` geeft per gebruiker
+ook `is_moderator` en `is_admin`.
+
 ## Abonnementen (`/subscriptions`) 🔒
 
 Een account kan **meerdere abonnementen** tegelijk hebben (migratie 022). Elk abonnement is een periode op één **product** (`product_key`); welke features een product ontgrendelt staat in `src/config/products.js` als **entitlements**. De client checkt features altijd op entitlement, nooit op product — zo kunnen bundels later dezelfde features ontgrendelen.
@@ -2260,8 +2459,8 @@ Bulk-endpoints sturen dus **één** event met alle items in de array (geen event
 | `contact_rejected`| DELETE `/contacts/:id`               | `{ "id": "<relatie-id>" }`       |
 | `share_received`  | POST `/decks/:id/share` (naar de ontvanger) | `{ "deck_id", "title", "owner_username" }` — **uitnodiging**: hoort in de accepteer/afwijs-lijst; het deck zelf komt pas na accepteren via de sync |
 | `share_resolved`  | POST `/decks/:id/share/accept` (eigen andere devices) | `{ "deck_id" }` — uitnodiging is geaccepteerd: uit de pending-lijst halen en bijsyncen |
-| `deck_removed`    | toegang verloren: share/uitnodiging ingetrokken, afgewezen, ontvolgd, kick, deck uit catalogus, groep opgeheven | `{ "id": "<deck-id>" }` — client verwijdert deck + kaarten + eigen progress lokaal (en haalt een eventuele uitnodiging uit de pending-lijst) |
-| `shared_deck_state` | PUT `/decks/:id/share-state` (eigen andere devices) | `{ "id": "<deck-id>", "inactive": bool }` |
+| `deck_removed`    | toegang verloren: uitnodiging ingetrokken of afgewezen, ontvolgd, eigen deck aan een opvolger overgedragen bij verwijderen | `{ "id": "<deck-id>" }` — client verwijdert deck + kaarten + eigen progress lokaal (en haalt een eventuele uitnodiging uit de pending-lijst) |
+| `shared_deck_state` | PUT `/decks/:id/share-state` (eigen andere devices) | `{ "id": "<deck-id>", "inactive"?: bool, "core_only"?: bool }` |
 | `deck_access_changed` | PUT `/decks/:id/permissions/:user_id` (naar de recipient, alle devices) | `{ "deck_id", "can_edit": bool }` — client werkt de `can_edit` van het lokale deck bij |
 | `shares_updated`  | PUT `/decks/:id/permissions/:user_id` (eigen andere devices van de owner) | `{ "deck_id" }` — hint om een open "Gedeeld met"-overzicht te verversen Ook naar de eigenaar zodra een ontvanger accepteert (`POST /decks/:id/share/accept`). |
 | `group_updated`   | elke groepsmutatie (join, invite, leden, bevoegdheden, catalogus, naam) — naar alle leden | volledig group-object (client upsert zijn Hive-box) |
@@ -2270,8 +2469,9 @@ Bulk-endpoints sturen dus **één** event met alle items in de array (geen event
 | `exam_updated`    | POST `/exams` of PUT `/exams/:id` — eigen devices, of alle groepsleden bij een groepsexamen | volledig examen-object (client upsert zijn Hive-box) |
 | `exam_removed`    | DELETE `/exams/:id` | `{ "id": "<exam-id>" }` — wie het event mist wordt bij de volgende sync-snapshot alsnog consistent |
 | `ai_job_updated`  | een AI-job verandert van status of voortgang — naar de devices van wie hem startte | het job-object |
+| `flags_changed`   | POST `/flags`, POST `/flags/:id/handle`, `/seen`, DELETE `/flags/:id` — gewone reden naar eigenaar en editors, illegal/inappropriate alleen naar moderators; altijd ook de melder | `{ "deck_id" }` — hint: Te doen-lijst en open deck-editor opnieuw ophalen |
 
-> **Let op — gedeelde decks:** de payload van `deck_updated`/`card_*` is de kale DB-rij (eigenaar-perspectief) en bevat **geen** `role`/`can_edit`/recipient-`inactive`. Een recipient-client moet die velden bij de merge uit zijn lokale deck behouden (de sync levert ze wél volledig geshaped).
+> **Let op — gedeelde decks:** de payload van `deck_updated`/`card_*` is de kale DB-rij (eigenaar-perspectief) en bevat **geen** `role`/`can_edit`/recipient-`inactive`/recipient-`core_only`. Een recipient-client moet die velden bij de merge uit zijn lokale deck behouden (de sync levert ze wél volledig geshaped).
 >
 > **Let op:** de payload-items van `core_set` en `progress_deleted` zijn voortgangsobjecten en bevatten dus **geen** `deck_id` — wel `card_id`. Clients die het bijbehorende deck nodig hebben, moeten dat lokaal opzoeken via de kaart. Bij `progress_deleted` bevatten de overige velden nog de oude waarden van vóór de reset; alleen de verwijdering toepassen.
 
@@ -2314,8 +2514,10 @@ Alle vensters zijn 15 minuten; overschrijding geeft `429`.
 | `/auth/*` (register, login, resend, forgot) | 20 | IP |
 | `/auth/reset-password`, `/auth/verify-email` (browser-flows) | 20 | IP |
 | `POST /groups/join` | 20 | IP |
-| `GET /decks/public` | 120 | IP |
-| `POST /contacts`, `POST /decks/:id/share`, `POST /groups/:id/invites` | 30 | **gebruiker** |
+| `GET /decks/public`, `GET /decks/public/popular` | 120 (samen) | IP |
+| `GET /invites/:code` | 200 | IP |
+| `POST /contacts`, `POST /decks/:id/share`, `POST /groups/:id/invites`, `POST /invites` (en claim/contact) | 30 | **gebruiker** |
+| `POST /flags` | 60 | **gebruiker** |
 | `POST /ai/jobs`, `POST /insight/sessions`, `POST /insight/questions/:id/answer`, `POST /insight/questions/:id/chat`, `POST /insight/quiz` | 120 | **gebruiker** |
 
 **AI-calls in het algemeen:** hooguit 4 tegelijk lopende AI-calls per gebruiker (`429` `ai_busy`), en de dagcap telt lopende calls al mee met een geschatte prijs — parallelle verzoeken kunnen er dus niet samen overheen.
@@ -2374,6 +2576,8 @@ Alle gebruikers met hun gebruikscijfers, nieuwste activiteit eerst → `200`
   "id": "uuid", "username": "…", "email": "…", "created_at": "…", "email_verified": true,
   "deletion_requested_at": null, "subscription": "pro_max",   // actief product of null
   "decks": 3, "cards": 120, "shared_with_me": 1,              // eigen decks/kaarten (niet verwijderd)
+  "blocks": 5,                                                // blokken in die decks (decks.blocks)
+  "exams": 2,                                                 // aangemaakte examens (owner_id, ook groepsexamens)
   "cards_studied": 80,                                        // kaarten met een herhalingslog
   "practiced_total": 900, "practiced_7d": 40, "practiced_30d": 210, // deck_stats.cards_practiced
   "active_days_30d": 12, "last_practice_date": "2026-11-27",

@@ -1,6 +1,6 @@
 import { pool } from "../db.js";
 import { ACCOUNT_DELETION_GRACE_DAYS } from "../config/retention.js";
-import { orphanDecks, revokeShares } from "../utils/deckAccess.js";
+import { orphanDecks, detachGroupShares, successorFor, transferOwnership } from "../utils/deckAccess.js";
 import { broadcast } from "../ws.js";
 import { securityEvent } from "../utils/securityLog.js";
 
@@ -9,7 +9,9 @@ import { securityEvent } from "../utils/securityLog.js";
 // geleden is. Eén transactie per account, in de volgorde die de
 // NO ACTION-FK's van deck_shares afdwingen:
 //
-//   1. decks splitsen: mét actieve geaccepteerde subscribers → orphan
+//   1. decks splitsen: mét actieve geaccepteerde subscribers → over naar de
+//      opvolger (een editor, anders de oudste volger; besluit Niels
+//      2026-12-17), alleen als er geen geschikte opvolger is → orphan
 //      (user_id NULL, deck blijft leven voor de subscribers), zonder →
 //      tombstone (deleted_at) MÉT user_id NULL, zodat het deck en zijn
 //      (gerevokete) share-rijen — het offline-removal-signaal van ex-volgers —
@@ -30,7 +32,10 @@ export async function purgeDeletedAccounts(graceDays = ACCOUNT_DELETION_GRACE_DA
   const due = await pool.query(
     `SELECT id FROM users
      WHERE deletion_requested_at IS NOT NULL
-       AND deletion_requested_at < now() - ($1 || ' days')::interval`,
+       AND deletion_requested_at < now() - ($1 || ' days')::interval
+       -- Door een moderator verwijderd: alles blijft bestaan, alleen
+       -- ontoegankelijk (besluit Niels 2026-12-17). Nooit wissen.
+       AND banned_at IS NULL`,
     [String(graceDays)]
   );
 
@@ -56,7 +61,18 @@ export async function purgeDeletedAccounts(graceDays = ACCOUNT_DELETION_GRACE_DA
       const orphanIds = decks.rows.filter((d) => d.has_subscribers).map((d) => d.id);
       const tombstoneIds = decks.rows.filter((d) => !d.has_subscribers).map((d) => d.id);
 
-      await orphanDecks(client, orphanIds, userId, { withOwnerTombstone: false });
+      const orphanFallback = [];
+      for (const deckId of orphanIds) {
+        const next = await successorFor(client, deckId);
+        if (!next) {
+          orphanFallback.push(deckId);
+          continue;
+        }
+        await transferOwnership(client, deckId, userId, next.id, { previous: "none" });
+        // De nieuwe eigenaar haalt het deck opnieuw op (rol en rechten).
+        notifications.push(["share_resolved", next.id, [{ deck_id: deckId }]]);
+      }
+      await orphanDecks(client, orphanFallback, userId, { withOwnerTombstone: false });
 
       if (tombstoneIds.length > 0) {
         await client.query(
@@ -95,7 +111,7 @@ export async function purgeDeletedAccounts(graceDays = ACCOUNT_DELETION_GRACE_DA
           `SELECT user_id FROM group_members WHERE group_id = $1 AND user_id <> $2`,
           [groupId, userId]
         );
-        const removed = await revokeShares(client, { groupId });
+        const removed = await detachGroupShares(client, { groupId });
 
         await client.query(`DELETE FROM group_decks WHERE group_id = $1`, [groupId]);
         await client.query(`DELETE FROM group_members WHERE group_id = $1`, [groupId]);

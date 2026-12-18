@@ -56,12 +56,13 @@ import { AI_LIMITS, PURPOSES, isModelChoice } from "../config/ai.js";
 import { canReadDeckSql, canEditDeckSql } from "../utils/deckAccess.js";
 import { invalidString } from "../utils/validate.js";
 import { assertWithinCap } from "../utils/aiUsage.js";
-import { TASKS, buildInput, answerCheckSchema } from "../ai/prompts.js";
+import { TASKS, ANSWER_SAY_RULES, buildInput, answerCheckSchema } from "../ai/prompts.js";
 import { complete } from "../utils/aiProvider.js";
-import { aiLanguage, languageRule } from "../ai/language.js";
-import { plainCardText as plain } from "../utils/cardText.js";
+import { aiLanguage, isDeckLanguage, languageRule } from "../ai/language.js";
+import { parseCardText, plainCardText as plain, repairCardText } from "../utils/cardText.js";
+import { serbianLatinToCyrillic } from "../utils/azureSpeech.js";
 import {
-  ANSWER_CHECK_LIMITS, cleanAnswerCheck, invalidAnswerCheck, matchesAccepted,
+  ANSWER_CHECK_LIMITS, cleanAnswerCheck, invalidAnswerCheck, matchesAccepted, isLongAnswer,
 } from "../utils/answerCheck.js";
 import { requireAi, sendAiError } from "./ai.js";
 import { parseCardProposal } from "../ai/cardProposal.js";
@@ -124,8 +125,13 @@ router.post(
   async (req, res) => {
     const {
       question, expected, answer, answer_check, deck_id, model, language, spoken = false, alternatives = [],
+      say_language: sayLanguage = null,
     } = req.body ?? {};
     const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
+    // Live mode: in welke taal het voorgelezen antwoord staat (de vraagtaal).
+    if (sayLanguage !== null && (!spoken || !isDeckLanguage(sayLanguage))) {
+      return res.status(400).json({ error: "say_language must be a language code, only with spoken" });
+    }
     for (const [value, name] of [[question, "question"], [expected, "expected"], [answer, "answer"]]) {
       const invalid = invalidString(value, name, max, { required: true });
       if (invalid) return res.status(400).json({ error: invalid });
@@ -166,8 +172,10 @@ router.post(
           ...(spoken ? { spoken: true } : {}),
           ...(readings.length ? { alternatives: readings } : {}),
           ...(rules?.notes ? { check_points: rules.notes } : {}),
-        }, "", languageRule("feedback", lang)),
-        schema: answerCheckSchema(lang),
+          ...(sayLanguage ? { say_language: sayLanguage } : {}),
+          ...(sayLanguage && plain(expected) !== expected ? { expected_tagged: expected } : {}),
+        }, "", (sayLanguage ? `${ANSWER_SAY_RULES}\n` : "") + languageRule("feedback", lang)),
+        schema: answerCheckSchema(lang, { say: Boolean(sayLanguage) }),
         userId: req.user.id,
         model: model ?? null,
       });
@@ -181,12 +189,33 @@ router.post(
       // Zonder (geldige) afstand: een fout antwoord telt als ver ernaast.
       const distance = verdict === "correct" ? "close"
         : (result.json.distance === "close" ? "close" : "far");
-      res.json({ verdict, distance, feedback, matched: false, model: result.model, language: lang, cost: costOf(result) });
+      const sayAnswer = sayLanguage ? sayText(result.json.say_answer, sayLanguage) : null;
+      res.json({
+        verdict, distance, feedback, matched: false, model: result.model, language: lang, cost: costOf(result),
+        ...(sayAnswer ? { say_answer: sayAnswer } : {}),
+      });
     } catch (err) {
       sendAiError(res, err);
     }
   }
 );
+
+// Het voor te lezen antwoord van de AI: geldige taaltags, Servisch in
+// Cyrillisch (sr-RS leest alleen Cyrillisch), tags in de basistaal weg.
+// null als er niets bruikbaars is.
+export function sayText(raw, sayLanguage) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const { segments } = parseCardText(repairCardText(raw.trim().slice(0, 500)));
+  if (!segments) return null;
+  const base = sayLanguage.split("-")[0];
+  const esc = (t) => t.replace(/[{}]/g, (b) => `\\${b}`);
+  const out = segments.map(({ text, lang }) => {
+    const l = (lang ?? base).split("-")[0];
+    const t = l === "sr" ? serbianLatinToCyrillic(text) : text;
+    return !lang || l === base ? esc(t) : `{${lang}:${esc(t)}}`;
+  }).join("");
+  return out.trim() || null;
+}
 
 // Doorpraten: het gesprek tot nu toe, oud → nieuw; het laatste bericht is
 // van de leerling.
@@ -313,7 +342,8 @@ router.post(
 
       const notes = typeof result.json?.notes === "string"
         ? result.json.notes.slice(0, ANSWER_CHECK_LIMITS.NOTES_MAX) : "";
-      const accepted = (Array.isArray(result.json?.accepted) ? result.json.accepted : [])
+      // Een lang antwoord typt niemand letterlijk na: dan alleen punten.
+      const accepted = isLongAnswer(answer) ? [] : (Array.isArray(result.json?.accepted) ? result.json.accepted : [])
         .filter((a) => typeof a === "string" && a.trim() !== "")
         .map((a) => a.trim().slice(0, ANSWER_CHECK_LIMITS.ACCEPTED_ITEM_MAX))
         // De eigen achterkant hoeft er niet nog eens in.

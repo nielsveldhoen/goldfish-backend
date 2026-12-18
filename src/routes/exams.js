@@ -146,6 +146,8 @@ async function expireDecksForExam(client, deckIds, { ownerId, groupId }) {
         AND c.deck_id = ANY($1::uuid[])
         AND c.deleted_at IS NULL
         AND ucp.deleted_at IS NULL
+        -- Een kaart die uit staat telt in geen enkel examen mee (062).
+        AND NOT ucp.inactive
         AND ucp.user_id = ANY($2::uuid[])
         AND (ucp.due_date IS NULL OR ucp.due_date > now())
       RETURNING ucp.user_id`,

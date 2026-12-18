@@ -1,0 +1,22 @@
+# Preview van de landingspagina (../../site), alleen voor Niels: https://goldfish-site.home.veldhoen.me
+# Staat los van dev.sh en van productie. Serveert de werkmap rechtstreeks (geen kopie in /opt),
+# zodat een wijziging meteen te zien is; daarom User=claude (kan de repo lezen) en alles alleen-lezen.
+# Installeren: sudo install -m 644 goldfish-site.service /etc/systemd/system/ && sudo systemctl enable --now goldfish-site
+[Unit]
+Description=Goldfish landingspagina (preview)
+After=network.target
+
+[Service]
+User=claude
+ExecStart=/usr/bin/python3 /home/niels/projects/goldfish/backend/scripts/serve_web.py 8807 --alleen-site /home/niels/projects/goldfish/site https://goldfish.home.veldhoen.me
+Environment=HOST=127.0.0.1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

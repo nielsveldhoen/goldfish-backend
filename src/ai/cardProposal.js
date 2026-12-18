@@ -1,6 +1,7 @@
 // Voorstel van de AI om een kaart te verbeteren, tijdens het doorvragen over
 // een antwoordcontrole (todo #128). Blijkt in het gesprek dat de vraag of het
-// antwoord van de kaart niet klopt, dan geeft de AI naast zijn antwoord een
+// antwoord van de kaart niet klopt, of vraagt de gebruiker zelf om een
+// aanpassing ("zet ook de ik-vorm in de vraag"), dan geeft de AI naast zijn antwoord een
 // verbeterde tekst. De AI schrijft zelf nergens in: de app toont het voorstel
 // (oud tegen nieuw), en pas als de gebruiker het accepteert gaat de nieuwe
 // tekst via de gewone kaartbewerking (PUT /cards/:id, met de gewone

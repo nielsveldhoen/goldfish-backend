@@ -117,7 +117,7 @@ describe("purgeDeletedAccounts — definitieve wis", () => {
     assert.equal(row.rowCount, 1, "account binnen de bedenktijd overleeft de purge");
   });
 
-  test("na de bedenktijd: account weg, gedeeld deck geörphand, volger houdt alles", async () => {
+  test("na de bedenktijd: account weg, gedeeld deck naar de volger, die houdt alles", async () => {
     const { user: leaver, token: leaverToken } = await freshUser();
     const { user: friend, token: friendToken } = await freshUser();
 
@@ -174,17 +174,17 @@ describe("purgeDeletedAccounts — definitieve wis", () => {
     );
     assert.equal(Number(refs.rows[0].refs), 0);
 
-    // Het gedeelde deck leeft eigenaarloos door; de volger houdt alles.
+    // Het gedeelde deck gaat naar de volger (eerst een editor, dan de oudste
+    // volger; besluit 2026-12-17); die houdt alles.
     const sharedRow = await pool.query(`SELECT * FROM decks WHERE id = $1`, [shared.id]);
-    assert.equal(sharedRow.rows[0].user_id, null);
+    assert.equal(sharedRow.rows[0].user_id, friend.id);
     assert.equal(sharedRow.rows[0].deleted_at, null);
-    assert.equal(sharedRow.rows[0].is_public, false);
 
     const view = await request(app)
       .get(`/v2/decks/${shared.id}`)
       .set("Authorization", `Bearer ${friendToken}`);
     assert.equal(view.status, 200);
-    assert.equal(view.body.owner_username, null);
+    assert.equal(view.body.role, "owner");
     assert.equal(view.body.can_edit, true);
 
     const friendProgress = await pool.query(

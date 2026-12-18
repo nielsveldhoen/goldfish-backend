@@ -30,7 +30,7 @@ import { ENTITLEMENTS } from "../config/products.js";
 import { inviteLimiter, joinLimiter } from "../middleware/limiters.js";
 import { broadcast, broadcastGroup } from "../ws.js";
 import { LIMITS, invalidString, invalidBoolean, firstError } from "../utils/validate.js";
-import { revokeShares } from "../utils/deckAccess.js";
+import { detachGroupShares } from "../utils/deckAccess.js";
 
 const router = express.Router();
 
@@ -93,6 +93,8 @@ async function fetchGroupObjects(db, groupIds) {
        JOIN decks d ON d.id = gd.deck_id
        JOIN users u ON u.id = gd.added_by
        WHERE gd.group_id = ANY($1::uuid[]) AND d.deleted_at IS NULL
+         -- Geblokkeerd door een moderator: niet in de catalogus (migratie 066).
+         AND d.blocked_at IS NULL
        ORDER BY gd.created_at DESC`,
       [groupIds]
     ),
@@ -444,7 +446,8 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       [id]
     );
 
-    const removed = await revokeShares(client, { groupId: id });
+    // Leden houden hun decks, als gewone deling (detachGroupShares).
+    const removed = await detachGroupShares(client, { groupId: id });
 
     await client.query(`DELETE FROM group_decks WHERE group_id = $1`, [id]);
     await client.query(`DELETE FROM group_members WHERE group_id = $1`, [id]);
@@ -738,7 +741,8 @@ router.delete("/:id/members/:user_id", authMiddleware, async (req, res) => {
     }
 
     // 1. De groepsshares van het vertrekkende lid zelf.
-    const removedOwn = await revokeShares(client, { groupId: id, recipientId: user_id });
+    // Hij houdt de decks, als gewone deling (detachGroupShares).
+    const removedOwn = await detachGroupShares(client, { groupId: id, recipientId: user_id });
 
     // 2. Zijn eigen toegevoegde decks gaan mee de groep uit.
     const pulledDecks = await client.query(
@@ -749,7 +753,7 @@ router.delete("/:id/members/:user_id", authMiddleware, async (req, res) => {
     );
     let removedOthers = [];
     if (pulledDecks.rowCount > 0) {
-      removedOthers = await revokeShares(client, {
+      removedOthers = await detachGroupShares(client, {
         groupId: id,
         deckIds: pulledDecks.rows.map((r) => r.deck_id),
       });
@@ -804,7 +808,7 @@ router.post("/:id/decks", authMiddleware,
 
     // Alleen eigen decks in de catalogus.
     const deckCheck = await client.query(
-      `SELECT d.id FROM decks d
+      `SELECT d.id, d.blocked_at FROM decks d
        WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL
          AND ${notTopoCollectionSql("d")}`,
       [deck_id, req.user.id]
@@ -812,6 +816,11 @@ router.post("/:id/decks", authMiddleware,
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
+    }
+    // Geblokkeerd door een moderator (migratie 066): eerst vrijgave.
+    if (deckCheck.rows[0].blocked_at) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Deck is blocked", code: "deck_blocked" });
     }
 
     const inserted = await client.query(
@@ -907,7 +916,8 @@ router.delete("/:id/decks/:deck_id", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "Deck not found" });
     }
 
-    const removed = await revokeShares(client, { groupId: id, deckId: deck_id });
+    // Wie het deck via de groep had, houdt het als gewone deling.
+    const removed = await detachGroupShares(client, { groupId: id, deckId: deck_id });
 
     await client.query("COMMIT");
 
@@ -950,7 +960,8 @@ router.post("/:id/decks/:deck_id/add", authMiddleware, async (req, res) => {
     const deckCheck = await client.query(
       `SELECT d.user_id FROM group_decks gd
        JOIN decks d ON d.id = gd.deck_id
-       WHERE gd.group_id = $1 AND gd.deck_id = $2 AND d.deleted_at IS NULL`,
+       WHERE gd.group_id = $1 AND gd.deck_id = $2 AND d.deleted_at IS NULL
+         AND d.blocked_at IS NULL`,
       [id, deck_id]
     );
     if (deckCheck.rowCount === 0) {

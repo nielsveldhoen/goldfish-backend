@@ -244,7 +244,7 @@ describe("Deck-sharing", () => {
     connFriend.socket.close();
   });
 
-  test("sync: oud deck integraal bij nieuwe share; revoke → removed_deck_ids + progress-cascade", async () => {
+  test("sync: oud deck integraal bij nieuwe share; afhaken → removed_deck_ids + progress-cascade", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: friend, token: friendToken } = await freshUser();
     await createContact(owner.id, friend.id);
@@ -304,9 +304,16 @@ describe("Deck-sharing", () => {
       .set("Authorization", `Bearer ${friendToken}`)
       .send({ card_id: card.id, remote_score: 2, due_date: "2026-08-01", repetitions: "x" });
 
-    const revoke = await request(app)
+    // De eigenaar kan een geaccepteerde deling niet meer intrekken (besluit
+    // 2026-12-17); de ontvanger haakt zelf af.
+    const denied = await request(app)
       .delete(`/v2/decks/${deck.id}/share/${friend.id}`)
       .set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(denied.status, 409);
+    assert.equal(denied.body.code, "access_permanent");
+    const revoke = await request(app)
+      .delete(`/v2/decks/${deck.id}/follow`)
+      .set("Authorization", `Bearer ${friendToken}`);
     assert.equal(revoke.status, 204);
 
     const afterRevoke = await request(app)
@@ -438,7 +445,7 @@ describe("Deck-sharing", () => {
   // recipient houdt het dus — géén deck_deleted en géén tombstone — en ziet
   // het in zijn delta terug met owner_username = NULL. (De kant van de
   // ex-eigenaar staat in orphan-decks.test.js.)
-  test("deck-delete van de owner laat de recipient het deck houden (orphan)", async () => {
+  test("deck-delete van de owner: het deck gaat over naar de recipient", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: friend, token: friendToken } = await freshUser();
     await createContact(owner.id, friend.id);
@@ -460,25 +467,26 @@ describe("Deck-sharing", () => {
       .delete(`/v2/decks/${deck.id}`)
       .set("Authorization", `Bearer ${ownerToken}`);
     assert.equal(del.status, 200);
-    assert.equal(del.body.orphaned, true);
+    assert.equal(del.body.orphaned, false);
+    assert.equal(del.body.transferred_to, friend.username);
 
     await sleep(200);
     const removal = connFriend.events.find(
       (e) => e.type === "deck_deleted" || e.type === "deck_removed"
     );
-    assert.ok(!removal, "recipient mag géén removal krijgen bij een orphan");
+    assert.ok(!removal, "recipient mag géén removal krijgen");
 
     const syncRes = await request(app)
       .get(`/v2/sync/changes?since=${encodeURIComponent(since)}`)
       .set("Authorization", `Bearer ${friendToken}`);
     assert.ok(
       !syncRes.body.removed_deck_ids.includes(deck.id),
-      "orphan hoort niet bij de removals van de recipient"
+      "het deck hoort niet bij de removals van de nieuwe eigenaar"
     );
     const synced = syncRes.body.decks.find((d) => d.id === deck.id);
-    assert.ok(synced, "orphan komt met de delta van de recipient mee");
-    assert.ok(!synced.deleted_at, "orphan is géén tombstone");
-    assert.equal(synced.owner_username, null, "eigenaar is verdwenen");
+    assert.ok(synced, "deck komt met de delta van de nieuwe eigenaar mee");
+    assert.ok(!synced.deleted_at, "géén tombstone");
+    assert.equal(synced.role, "owner", "de recipient is nu eigenaar");
 
     connFriend.socket.close();
   });

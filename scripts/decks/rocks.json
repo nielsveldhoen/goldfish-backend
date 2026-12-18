@@ -1,0 +1,1856 @@
+{
+  "_": "Gesteentendeck (ROCKS_DECK_PLAN.md). Handwerk: soorten, families, lijst, kenmerken, de gekozen Commons-foto's en de kaarten van blok 1 en de familieblokken. rocks.mjs leest dit. Foto's in kindCards/familyCards/traps: \"<gesteente>:<n>\" = de n-de foto van dat gesteente.",
+  "groups": {
+    "diepte": "Stollingsgesteente (dieptegesteente)",
+    "gang": "Stollingsgesteente (ganggesteente)",
+    "uitvloeiing": "Stollingsgesteente (uitvloeiingsgesteente)",
+    "pyro": "Vulkanisch gesteente (verkitte as)",
+    "sediment": "Sedimentgesteente",
+    "organisch": "Sedimentgesteente (organisch)",
+    "metamorf": "Metamorf gesteente"
+  },
+  "kinds": {
+    "S": {
+      "name": "Stollingsgesteente",
+      "short": "stollingsgesteente",
+      "accepted": "stollingsgesteente, magmatisch gesteente, vulkanisch gesteente of dieptegesteente",
+      "origin": "Uit gesmolten gesteente (magma of lava) dat afkoelt en stolt.",
+      "brief": "gestold magma of lava",
+      "signs": "Kristallen die kriskras in elkaar grijpen, zonder lagen. Diep en langzaam afgekoeld: grove korrels. Aan het oppervlak snel afgekoeld: fijn, glas of vol gasbellen.",
+      "plural": "stollingsgesteenten"
+    },
+    "D": {
+      "name": "Sedimentgesteente",
+      "short": "sedimentgesteente",
+      "accepted": "sedimentgesteente, afzettingsgesteente of sediment",
+      "origin": "Uit zand, klei, grind, schelpen of plantenresten die laag op laag worden afgezet en verharden.",
+      "brief": "afgezet en verhard zand, klei, grind of schelpen",
+      "signs": "Vaak vlakke lagen en soms fossielen. De korrels zijn aan elkaar gekit, niet in elkaar gegroeid.",
+      "plural": "sedimentgesteenten"
+    },
+    "M": {
+      "name": "Metamorf gesteente",
+      "short": "metamorf gesteente",
+      "accepted": "metamorf gesteente of omzettingsgesteente",
+      "origin": "Uit bestaand gesteente dat door hitte en druk verandert, zonder te smelten.",
+      "brief": "bestaand gesteente, omgevormd door hitte en druk",
+      "signs": "Vaak een richting: vlakke platen, glinsterende glimmer of golvende banden. Soms nieuwe mineralen, zoals granaat.",
+      "plural": "metamorfe gesteenten"
+    }
+  },
+  "families": {
+    "granitoiden": {
+      "kind": "S",
+      "name": "Granitoïden",
+      "features": "Grove korrels kriskras door elkaar, licht van kleur of 'peper en zout': veel witte of roze veldspaat, vaak grijs kwarts."
+    },
+    "gabbro": {
+      "kind": "S",
+      "name": "Gabbro's en ultramafische gesteenten",
+      "features": "Donker of groen en zwaar, met grove of middelgrote korrels en weinig of geen kwarts. Uitzondering: anorthosiet is licht."
+    },
+    "vulkanieten": {
+      "kind": "S",
+      "name": "Vulkanieten",
+      "features": "Fijnkorrelig: je ziet de korrels niet, want de lava koelde snel af. Soms grote kristallen in die fijne massa."
+    },
+    "glas": {
+      "kind": "S",
+      "name": "Vulkanisch glas en as",
+      "features": "Geen kristallen: glas (obsidiaan), glasschuim vol gasbellen (puimsteen, scoria) of verkitte as (tufsteen, ignimbriet)."
+    },
+    "zand": {
+      "kind": "D",
+      "name": "Zandstenen en conglomeraten",
+      "features": "Korrels, kiezels of brokstukken die je ziet en voelt, aan elkaar gekit."
+    },
+    "klei": {
+      "kind": "D",
+      "name": "Kleigesteenten",
+      "features": "Zo fijn dat je geen korrels ziet: glad, dof en vaak in dunne laagjes. Bruist niet met zoutzuur."
+    },
+    "kalk": {
+      "kind": "D",
+      "name": "Kalkgesteenten",
+      "features": "Meestal licht van kleur, krast met een mes en bruist met zoutzuur. Vaak met schelpen, fossielen of bolletjes."
+    },
+    "chemisch": {
+      "kind": "D",
+      "name": "Chemische en organische gesteenten",
+      "features": "Geen korrels en geen kalk, en elk heel eigen: vuursteen is glasachtig en heel hard, steenkool zwart en licht, steenzout smaakt zout."
+    },
+    "reeks": {
+      "kind": "M",
+      "name": "Leisteen-gneisreeks",
+      "features": "Gelaagd, met één richting. Van fijn naar grof: leisteen (vlakke platen), fylliet (zijdeglans), schist (glinsterende glimmer), gneis en migmatiet (banden)."
+    },
+    "metabasiet": {
+      "kind": "M",
+      "name": "Omgezet basalt",
+      "features": "Donkergroen, zwart of blauw en zwaar: basalt of gabbro die door druk en hitte veranderd is. Vaak met rode granaten."
+    },
+    "groen": {
+      "kind": "M",
+      "name": "Serpentijn- en talkgesteenten",
+      "features": "Groen tot grijs, glad en zacht; voelt wasachtig of zeepachtig."
+    },
+    "zonderlagen": {
+      "kind": "M",
+      "name": "Massieve metamorfe gesteenten",
+      "features": "Geen lagen en geen splijting, de korrels zijn in elkaar gegroeid: marmer (uit kalk), kwartsiet (uit zand), hoornrots (uit klei)."
+    }
+  },
+  "rocks": [
+    {
+      "qid": "Q41177",
+      "name": "graniet",
+      "features": "Grove korrels die je met het blote oog ziet, kriskras door elkaar: grijs glasachtig kwarts, roze of witte veldspaat en zwarte glimmer of hoornblende. Hard, geen lagen.",
+      "minerals": "kwarts, kaliveldspaat (vaak roze), plagioklaas (wit), biotiet of hoornblende",
+      "photos": [
+        "Granite 34 (49200986291).jpg",
+        "Granite (Silver Plume Granite, Mesoproterozoic, 1.42 Ga; Rt. 36 roadcut, Larimer County, Colorado, USA) 1 (31567132672).jpg",
+        "20110820 Ploumanach (31).jpg"
+      ],
+      "level": 1,
+      "group": "diepte",
+      "family": "granitoiden"
+    },
+    {
+      "qid": "Q43338",
+      "name": "basalt",
+      "features": "Donkergrijs tot zwart, zo fijnkorrelig dat je geen korrels ziet, en zwaar. Vaak gaatjes van gasbellen; vormt soms zeskantige zuilen.",
+      "minerals": "plagioklaas, pyroxeen (augiet), soms olivijn",
+      "photos": [
+        "Basalt 13 (48674789992).jpg",
+        "Basalt (Newark Supergroup, Lower Jurassic; Somerset County, New Jersey, USA) 4.jpg",
+        "A basalt outcrop at Kincraig Point - geograph.org.uk - 1344369.jpg"
+      ],
+      "level": 1,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q13085",
+      "name": "zandsteen",
+      "features": "Zandkorrels die je ziet en voelt (schuurt als schuurpapier); vaak gelaagd. Geel, rood, bruin of grijs.",
+      "minerals": "vooral kwarts, wat veldspaat; bindmiddel van kalk, kiezel of ijzeroxide",
+      "photos": [
+        "Amostra de arenito.jpg",
+        "AquiaCreekSandstone.jpg",
+        "Buchsteinfelsen NNE Forkendorf.jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "zand"
+    },
+    {
+      "qid": "Q23757",
+      "name": "kalksteen",
+      "features": "Grijs, beige of wit, fijnkorrelig en vrij zacht (krast met een mes); vaak met fossielen. Bruist met verdund zoutzuur.",
+      "minerals": "calciet",
+      "photos": [
+        "\"Turritella Agate\" (chertified fossiliferous lacustrine limestone) (Laney Member, Green River Formation, Middle Eocene; southern Wyoming, USA) 2 (27416504768).jpg",
+        "050201-7 slab of skeletal grainstone.jpg",
+        "Limestone (Tygarts Creek Member, Slade Formation, Upper Mississippian; Clack Mountain Road Outcrop, south of Morehead, Kentucky, USA) 1 (46339475682).jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q183670",
+      "name": "krijt",
+      "features": "Wit, zacht en poederig: geeft af op je vingers. Licht van gewicht, vaak met knollen vuursteen. Bruist met zoutzuur.",
+      "minerals": "calciet (kalkskeletjes van coccolieten)",
+      "photos": [
+        "Chalk (Niobrara Formation, Upper Cretaceous; Great Plains, USA) 1.jpg",
+        "\"Tal\"-Station der Seilbahn (4213288316).jpg",
+        "Chalk Pebble beach at Sewerby, Near Bridlington. - geograph.org.uk - 75.jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q83087",
+      "name": "vuursteen",
+      "features": "Glad en glasachtig, grijs tot zwart, vaak met een witte korst. Breekt schelpvormig met vlijmscherpe randen; heel hard (krast glas).",
+      "minerals": "microkristallijn kwarts (chalcedoon)",
+      "photos": [
+        "Zaleski Flint (Middle Pennsylvanian; west of Creola, northern Vinton County, Ohio, USA) 20.jpg",
+        "2007-03-17 (3 (17) Stone, Stein.JPG",
+        "Nellie Blue Flint (Upper Mercer Flint, Middle Pennsylvanian; Nellie area, Coshocton County, Ohio, USA) 62.jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "chemisch"
+    },
+    {
+      "qid": "Q40861",
+      "name": "marmer",
+      "features": "Omgevormde kalksteen: suikerachtige, glinsterende kristallen; wit of gekleurd, vaak geaderd of gevlamd. Krast met een mes, bruist met zoutzuur.",
+      "minerals": "calciet (soms dolomiet)",
+      "photos": [
+        "Marble (Yule Marble, Middle Miocene, 12 Ma; Marble, northern Gunnison County, western Colorado, USA) 1 (16887652852).jpg",
+        "Blue-and-white Creole marble.jpg",
+        "34202 Marmor mit Spurit 1.jpg"
+      ],
+      "level": 1,
+      "group": "metamorf",
+      "family": "zonderlagen"
+    },
+    {
+      "qid": "Q207079",
+      "name": "leisteen",
+      "features": "Donkergrijs en zeer fijnkorrelig; splijt in dunne, vlakke platen met een matte glans. Klinkt helder als je erop tikt.",
+      "minerals": "kleimineralen, fijne glimmer (sericiet), chloriet, kwarts",
+      "photos": [
+        "Slate (Knife Lake Formation, metamorphism at 2.7 Ga, Neoarchean; Rt. 135 roadcut, Gilbert, Minnesota, USA) 6 (23399447612).jpg",
+        "Slate (Biwabik Iron-Formation, Paleoproterozoic, ~1.878 Ga; Thunderbird Mine, Mesabi Iron Range, Minnesota, USA) 1 (31634425305).jpg",
+        "Acunta, 01, výstup do sedla, 2024 (12).jpg"
+      ],
+      "level": 1,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q166409",
+      "name": "gneis",
+      "features": "Grofkorrelig met golvende banden: lichte strepen (kwarts, veldspaat) afgewisseld met donkere (biotiet, hoornblende).",
+      "minerals": "kwarts, veldspaat, biotiet, hoornblende",
+      "photos": [
+        "Gneiss (Archean; Ennis Lake North roadcut, Madison County, Montana, USA) 2 (31653981728).jpg",
+        "Gneiss (Ellsworth Schist, Cambrian; Seal Cove, Mt. Desert Island, Maine, USA) 18.jpg",
+        "Gneiss (Archean; Norris South roadcut, Madison County, Montana, USA) 1 (44615256485).jpg"
+      ],
+      "level": 1,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q53754",
+      "name": "obsidiaan",
+      "features": "Natuurlijk vulkanisch glas: zwart en glanzend, zonder korrels. Breekt schelpvormig met scherpe randen.",
+      "minerals": "vulkanisch glas, geen kristallen",
+      "photos": [
+        "Obsidian 23.jpg",
+        "Black obsidian.JPG",
+        "Glass Mountain in northern California in summer 2012 (8).JPG"
+      ],
+      "level": 1,
+      "group": "uitvloeiing",
+      "family": "glas"
+    },
+    {
+      "qid": "Q180044",
+      "name": "puimsteen",
+      "features": "Licht, grijswit en vol gasbelletjes, als een spons van glas; drijft vaak op water.",
+      "minerals": "opgeschuimd vulkanisch glas",
+      "photos": [
+        "Pumice (Mt. St. Helens, Washington State, USA) 1.jpg",
+        "Pumice (upper Holocene; Johnston Ridge, north of Mt. St. Helens, Washington State, USA) 6.jpg",
+        "Aphanitic dacite pumice (Holocene, June 15, 1991 eruption of Mt. Pinatubo).jpg"
+      ],
+      "level": 1,
+      "group": "uitvloeiing",
+      "family": "glas"
+    },
+    {
+      "qid": "Q191704",
+      "name": "conglomeraat",
+      "features": "Afgeronde kiezels en grind, vastgekit in fijner zand of klei: ziet eruit als natuurlijk beton.",
+      "minerals": "afgeronde kiezels (vaak kwarts, vuursteen of gesteente) in zand",
+      "photos": [
+        "Boulder at Little Oddicombe Beach - geograph.org.uk - 675946.jpg",
+        "Fanglomerate.jpg",
+        "Ferruginous quartz-pebble & lithic conglomerate (derived from boulder in \"Sharon Conglomerate\", Lower Pennsylvanian; Jackson North roadcut, Ohio, USA) 32.jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "zand"
+    },
+    {
+      "qid": "Q24489",
+      "name": "steenkool",
+      "features": "Zwart, licht van gewicht en brandbaar; geeft zwart af. Vaak gelaagd met doffe en glanzende banden. Ontstaan uit plantenresten.",
+      "minerals": "koolstof uit plantenresten (geen mineralen)",
+      "photos": [
+        "Fossil plant stem in coal (Bedford Coal, Middle Pennsylvanian; Noland Tunnel's north portal outcrop, Tunnel Hill, Coshocton County, Ohio, USA) (31533285300).jpg",
+        "CannelCoalWhite.jpg",
+        "Coals on vertical entrance of 8th mine of former Shime Coal Mine.jpg"
+      ],
+      "level": 1,
+      "group": "organisch",
+      "family": "chemisch"
+    },
+    {
+      "qid": "Q237883",
+      "name": "kwartsiet",
+      "features": "Omgevormde zandsteen: de korrels zijn aaneengegroeid, dus hij breekt dwars door de korrels. Zeer hard (krast glas), suikerachtig glinsterend; wit, roze of grijs.",
+      "minerals": "kwarts",
+      "photos": [
+        "Quartzite (Sioux Quartzite, Paleoproterozoic, 1.65 to 1.70 Ga; city of Sioux Falls, Transcontinental Arch, South Dakota, USA) 9.jpg",
+        "Quartzite (Route 58's exit ramp roadcut at Oak Ridge Farms Road, Pittsylvania County, Virginia, USA) 1.jpg",
+        "Quartzite 2.jpg"
+      ],
+      "level": 1,
+      "group": "metamorf",
+      "family": "zonderlagen"
+    },
+    {
+      "qid": "Q751300",
+      "name": "schalie",
+      "features": "Verharde klei: fijnkorrelig, grijs tot zwart, splijt in dunne, brokkelige laagjes. Zachter en doffer dan leisteen.",
+      "minerals": "kleimineralen, fijn kwarts",
+      "photos": [
+        "Sulfidic shale (Kupferschiefer Formation, Upper Permian; Mansfeld, Germany) 4.jpg",
+        "JuncalShaleWeathered.jpg",
+        "Anse Rouge argile noire Yprésis h 60 cm.jpg"
+      ],
+      "level": 1,
+      "group": "sediment",
+      "family": "klei"
+    },
+    {
+      "qid": "Q46947",
+      "name": "gabbro",
+      "features": "Grofkorrelig en donker: zwart of donkergroen pyroxeen met grijze of witte veldspaat, zonder kwarts. Grofkorrelige tegenhanger van basalt.",
+      "minerals": "plagioklaas, pyroxeen, soms olivijn",
+      "photos": [
+        "Gabbroic anorthosite to anorthositic gabbro (anorthosite series, Duluth Complex, Mesoproterozoic, 1099 Ma; Merritt Creek West Skyline Parkway roadcut, Duluth, Minnesota, USA) 19.jpg",
+        "Gabbroic anorthosite to anorthositic gabbro (anorthosite series, Duluth Complex, Mesoproterozoic, 1099 Ma; Merritt Creek West Skyline Parkway roadcut, Duluth, Minnesota, USA) 2.jpg",
+        "1gabbro.jpg"
+      ],
+      "level": 2,
+      "group": "diepte",
+      "family": "gabbro"
+    },
+    {
+      "qid": "Q187408",
+      "name": "dioriet",
+      "features": "Grofkorrelig 'peper en zout': ongeveer evenveel witte veldspaat en zwarte hoornblende, weinig of geen kwarts.",
+      "minerals": "plagioklaas, hoornblende, biotiet, weinig of geen kwarts",
+      "photos": [
+        "Diorite (Salem Gabbro-Diorite, Middle Ordovician, 460 Ma; Salem, Essex County, Massachusetts, USA) 1.jpg",
+        "Diorite closeup.jpg",
+        "Diorita Kilometro 48.JPG"
+      ],
+      "level": 2,
+      "group": "diepte",
+      "family": "granitoiden"
+    },
+    {
+      "qid": "Q181908",
+      "name": "andesiet",
+      "features": "Middengrijs en fijnkorrelig, vaak met losse witte veldspaat- en zwarte hoornblendekristallen erin. Lichter dan basalt, donkerder dan ryoliet.",
+      "minerals": "plagioklaas, hoornblende of pyroxeen",
+      "photos": [
+        "Andesite (near Belleville, Mineral County, Nevada, USA) 23.jpg",
+        "Andesite (Buffalo Peaks Andesite, Tertiary, ~34 Ma; Buffalo Peaks, Park County, Colorado, USA).jpg",
+        "Andesite.jpg"
+      ],
+      "level": 2,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q190727",
+      "name": "ryoliet",
+      "features": "Licht van kleur (roze, crème, lichtgrijs) en zeer fijnkorrelig, vaak met vloeistrepen of kleine kwartskristallen. Fijnkorrelige tegenhanger van graniet.",
+      "minerals": "kwarts, kaliveldspaat (sanidien), plagioklaas, biotiet",
+      "photos": [
+        "Rhyolite with fault & fault breccia (Mount Belknap Volcanic Series, Lower Miocene, 18-21 Ma; Marysvale Canyon, Utah, USA) 3.jpg",
+        "Allandale Rhyolite Lyttelton New Zealand.jpg",
+        "0 Scandola Osani JPG5.jpg"
+      ],
+      "level": 2,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q484924",
+      "name": "tufsteen",
+      "features": "Verkitte vulkanische as: licht, poreus en ruw, vaak met brokjes puimsteen of ander gesteente erin.",
+      "minerals": "vulkanisch glas, puimsteen, kristalbrokjes",
+      "photos": [
+        "Ettringer Tuff.jpg",
+        "HoleInTheWallTuff.JPG",
+        "Peperino Tuff (GeoDIL number - 462).jpg"
+      ],
+      "level": 2,
+      "group": "pyro",
+      "family": "glas"
+    },
+    {
+      "qid": "Q337238",
+      "name": "porfier",
+      "features": "Grote, goed gevormde kristallen (vaak veldspaat) in een fijnkorrelige grondmassa van een andere kleur, vaak rood of paars.",
+      "minerals": "eerstelingen van veldspaat (soms kwarts) in een fijne grondmassa",
+      "photos": [
+        "\"Imperial Porphyry\" - porphyritic metadacite to porphyritic meta-andesite (Dokhan Volcanics, Neoproterozoic, ~593-602 Ma; Mons Porphyrites, Red Sea Mountains, Egypt) 2 (30040632451).jpg",
+        "Black porphyritic dacite (upper Holocene, 14 May 1915; Devastated Area, Lassen Volcano National Park, California, USA) 51.jpg",
+        "Dalaporfyr.jpg"
+      ],
+      "level": 2,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q105630",
+      "name": "pegmatiet",
+      "features": "Enorme kristallen (centimeters tot meters) van kwarts, veldspaat en glimmer; vaak boekjes glimmer en soms zwarte toermalijn.",
+      "minerals": "kwarts, kaliveldspaat, muscoviet; soms toermalijn, granaat, beril",
+      "photos": [
+        "1062 Pegmatit - Kornietová.jpg",
+        "1102 Pegmatit - Smrekovica.jpg",
+        "Blocco di pegmatite con cristalli di ortosio, albite, quarzo, tormalina verde e lepidolite, da minas geiras, brasile.JPG"
+      ],
+      "level": 2,
+      "group": "gang",
+      "family": "granitoiden"
+    },
+    {
+      "qid": "Q15315",
+      "name": "schist",
+      "features": "Schubbige laagjes vol glinsterende glimmerplaatjes die je met het blote oog ziet; vaak met granaatkristallen. Grover dan fylliet.",
+      "minerals": "muscoviet en/of biotiet, kwarts, vaak granaat",
+      "photos": [
+        "Almandin.jpg",
+        "20260703 Gneisaufschluss DSC 7529.jpg",
+        "Actinolite-Chlorite(?) Pelona Schist (54770440060).jpg"
+      ],
+      "level": 2,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q731880",
+      "name": "fylliet",
+      "features": "Tussen leisteen en schist in: fijnkorrelig, met een zijdeachtige glans op de splijtvlakken, vaak gegolfd.",
+      "minerals": "sericiet (fijne muscoviet), chloriet, kwarts",
+      "photos": [
+        "Phyllite (French Slate, Paleoproterozoic; Snowy Range Road roadcut, Medicine Bow Mountains, Wyoming, USA) 7 (45574603322).jpg",
+        "Phyllite (French Slate, Paleoproterozoic; Snowy Range Road roadcut, Medicine Bow Mountains, Wyoming, USA) 2 (44711620975).jpg",
+        "Phyllite (Littleton Formation, Devonian; Chicken Yard Line, between Springfield & Charlestown, Vermont, USA) 6.jpg"
+      ],
+      "level": 2,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q184053",
+      "name": "mergel",
+      "features": "Mengsel van kalk en klei: zacht en aards, grijs tot geelbruin. Bruist met zoutzuur, maar minder dan kalksteen.",
+      "minerals": "calciet en kleimineralen",
+      "photos": [
+        "Bryozoás márga (2).jpg",
+        "Coffee mill hammock sample.jpg",
+        "Adret de l'Escure marnes noires.jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q187156",
+      "name": "travertijn",
+      "features": "Kalksteen uit kalkrijke bronnen: crème tot beige, met onregelmatige gaatjes en golvende laagjes. Bruist met zoutzuur.",
+      "minerals": "calciet (of aragoniet)",
+      "photos": [
+        "Aq Callian.jpg",
+        "Kalktuff-Block Schloss-Tuebingen 2.jpg",
+        "Calcáreo Travertino1.jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q191250",
+      "name": "breccie",
+      "features": "Hoekige, scherpe brokstukken vastgekit in een fijnere grondmassa (bij conglomeraat zijn ze rond).",
+      "minerals": "hoekige gesteentebrokken in een fijnere grondmassa",
+      "photos": [
+        "Breccia (Shatter Zone, Late Devonian; Sand Beach, Mt. Desert Island, Maine, USA) 8.jpg",
+        "Breccia (Shatter Zone, Late Devonian; Sand Beach, Mt. Desert Island, Maine, USA) 2.jpg",
+        "Anhydrite, gypsum and alabaster (GeoDIL number - 604).jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "zand"
+    },
+    {
+      "qid": "Q565731",
+      "name": "siltsteen",
+      "features": "Fijner dan zandsteen, grover dan kleisteen: korrels niet te zien, maar voelt licht korrelig; vaak gelaagd.",
+      "minerals": "kwarts (silt), kleimineralen",
+      "photos": [
+        "Siltstone (Bedford Shale, Upper Devonian; Rocky Fork, Gahanna, Ohio, USA) 1.jpg",
+        "Foreknobs brachiopods.jpg",
+        "Siltstone1.jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "klei"
+    },
+    {
+      "qid": "Q1134814",
+      "name": "dolomiet",
+      "features": "Lijkt op kalksteen: beige of grijs, vaak suikerachtig, verweert bruinig. Bruist pas met zoutzuur als je hem eerst tot poeder krast.",
+      "minerals": "het mineraal dolomiet",
+      "photos": [
+        "Dolostone & argillaceous beds (Tymochtee Dolomite, Upper Silurian; South Bass Island, Lake Erie, Ohio, USA) 6 (48628356542).jpg",
+        "Dolostone breccia (Mackinac Breccia, Devonian; Interstate-75 exit near St. Ignace, Upper Peninsula of Michigan, USA) 1 (41655469252).jpg",
+        "Dolomit DK14.jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q737339",
+      "name": "serpentiniet",
+      "features": "Groen tot zwartgroen, gevlekt of geaderd als een slangenhuid; glad en wasachtig, vrij zacht.",
+      "minerals": "serpentijn, magnetiet",
+      "photos": [
+        "Serpentinite (Neoarchean; Red Lodge Chromite District, Beartooth Mountains, Montana, USA) 13.jpg",
+        "Serpentinite (East Dover Ultramafic Body, Ordovician; Adams Brook, east of East Dover, Vermont, USA) 16.jpg",
+        "Estonian Museum of Natural History Specimen No 177648 photo (g229 g229-28 2 jpg).jpg"
+      ],
+      "level": 2,
+      "group": "metamorf",
+      "family": "groen"
+    },
+    {
+      "qid": "Q335239",
+      "name": "amfiboliet",
+      "features": "Donkergroen tot zwart en zwaar: vooral naaldvormige hoornblende met wat witte veldspaat, vaak in één richting.",
+      "minerals": "hoornblende, plagioklaas",
+      "photos": [
+        "Amphibolite 15.jpg",
+        "Amphibolite 6.jpg",
+        "Amfibolit Geologická zahrada DP Praha 2017 2.jpg"
+      ],
+      "level": 2,
+      "group": "metamorf",
+      "family": "metabasiet"
+    },
+    {
+      "qid": "Q329118",
+      "name": "syeniet",
+      "features": "Grofkorrelig als graniet, maar (bijna) zonder kwarts: vooral roze of grijze veldspaat met wat donkere mineralen.",
+      "minerals": "kaliveldspaat, hoornblende of biotiet, weinig of geen kwarts",
+      "photos": [
+        "Syenite (Cuttingsville Complex, mid-Cretaceous, 97 Ma; near Cuttingsville, Vermont, USA) 3.jpg",
+        "Hedenbergite syenite (GeoDIL number - 377).jpg",
+        "Bear Canyon Triassic Monzonite or Syenite (55150093415).jpg"
+      ],
+      "level": 2,
+      "group": "diepte",
+      "family": "granitoiden"
+    },
+    {
+      "qid": "Q6642389",
+      "name": "scoria",
+      "accepted": [
+        "vulkanische slak",
+        "slakkenlava",
+        "lavaslak"
+      ],
+      "features": "Zwart of roodbruin en vol grote gasbellen, als slakken. Zwaarder dan puimsteen: zinkt in water.",
+      "minerals": "basaltisch glas, plagioklaas, pyroxeen",
+      "photos": [
+        "Scoria (Holocene, 1200s A.D.; crater of Stampar Volcano, Reykjanes Peninsula, Iceland) 10.jpg",
+        "Scoria (Holocene, 1200s A.D.; crater of Stampar Volcano, Reykjanes Peninsula, Iceland) 14.jpg",
+        "CindersFromCone.JPG"
+      ],
+      "level": 2,
+      "group": "uitvloeiing",
+      "family": "glas"
+    },
+    {
+      "qid": "Q1932127",
+      "name": "kleisteen",
+      "features": "Verharde klei: zeer fijnkorrelig en glad; breekt in blokjes zonder dunne laagjes (anders dan schalie). Grijs, rood of groenig.",
+      "minerals": "kleimineralen",
+      "photos": [
+        "Jurassic clay.jpg",
+        "Museo de La Plata - Arcilita.jpg",
+        "Bald Hill Claystone - Long Reef NSW Australia.JPG"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "klei"
+    },
+    {
+      "qid": "Q1225001",
+      "name": "coquina",
+      "accepted": [
+        "schelpkalksteen",
+        "schelpkalk"
+      ],
+      "features": "Kalksteen die bijna helemaal uit schelpen en schelpgruis bestaat, los verkit en poreus. Bruist met zoutzuur.",
+      "minerals": "calciet (schelpen)",
+      "photos": [
+        "Coquina (Anastasia Formation, Quaternary; Florida, USA) (16612338949).jpg",
+        "Coquina (Quaternary; Cayo Costa Island, Florida, USA) 2 (24182365617).jpg",
+        "Bivalve coquina limestone Odessa.jpg"
+      ],
+      "level": 2,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q239918",
+      "name": "peridotiet",
+      "features": "Olijfgroen, grofkorrelig en zwaar: vooral het mineraal olivijn. Verweert roestbruin. Gesteente uit de aardmantel.",
+      "minerals": "olivijn, pyroxeen",
+      "photos": [
+        "Peridotite (Dunite) 8.jpg",
+        "Garnet peridotite.jpg",
+        "Kilbourne Hole (GeoDIL number - 2302).jpg"
+      ],
+      "level": 3,
+      "group": "diepte",
+      "family": "gabbro"
+    },
+    {
+      "qid": "Q729546",
+      "name": "eclogiet",
+      "features": "Rode granaten in een grasgroene grondmassa (omfaciet); zwaar. Ontstaat op grote diepte.",
+      "minerals": "granaat, omfaciet (groene pyroxeen)",
+      "photos": [
+        "Eclogite (Late Silurian to Early Devonian, ~400-423 Ma; Almenningen, Vestland, Norway) 16.jpg",
+        "Eclogite from the Kola Peninsula of Russia.jpg",
+        "Eclogite (52490993851).jpg"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "metabasiet"
+    },
+    {
+      "qid": "Q216202",
+      "name": "granuliet",
+      "features": "Licht, korrelig en vaak gebandeerd, met platte lensjes kwarts en soms granaat; zonder glimmer. Gevormd bij zeer hoge temperatuur.",
+      "minerals": "veldspaat, kwarts, pyroxeen, granaat",
+      "photos": [
+        "Granulit 1.JPG",
+        "Granulit 2.JPG",
+        "Granulit 3.JPG"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q332748",
+      "name": "trachiet",
+      "features": "Lichtgrijs, fijnkorrelig en ruw, vaak met grote tabletvormige veldspaatkristallen die in één richting liggen; weinig of geen kwarts.",
+      "minerals": "kaliveldspaat (sanidien), weinig of geen kwarts",
+      "photos": [
+        "Trachyte (Mineral Hill, just north of Cripple Creek, Colorado, USA) 1.jpg",
+        "Rock samples - Trachyte.JPG",
+        "Rocks - Euganean trachyte.JPG"
+      ],
+      "level": 3,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q466481",
+      "name": "daciet",
+      "features": "Lichtgrijs en fijnkorrelig, met losse kristallen van witte veldspaat, kwarts en zwarte biotiet of hoornblende. Tussen andesiet en ryoliet in.",
+      "minerals": "plagioklaas, kwarts, hoornblende of biotiet",
+      "photos": [
+        "Dacite (Tertiary; Mt. General, San Bernardino County, California, USA) 1.jpg",
+        "Dacite pumice from the 15 June 1991 explosive eruption of Mt. Pinatubo (Luzon Island, Philippines) 13.jpg",
+        "Banded dacite pumice-andesite (upper Holocene, 22 May 1915; Devastated Area, Lassen Volcano National Park, California, USA) 2.jpg"
+      ],
+      "level": 3,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    },
+    {
+      "qid": "Q256438",
+      "name": "ignimbriet",
+      "features": "Afzetting van een gloedwolk: as met platgedrukte donkere glaslensjes (fiamme) en brokjes gesteente; vaak roze of grijs.",
+      "minerals": "vulkanisch glas, puimsteen (fiamme), kristalbrokjes",
+      "photos": [
+        "Raflinoer32-Museum Geologi-Ignimbrit - cropped.jpg",
+        "10-PK 13 Sèrie ignimbrítica-4.JPG",
+        "4515 Thh fiamme.jpg"
+      ],
+      "level": 3,
+      "group": "pyro",
+      "family": "glas"
+    },
+    {
+      "qid": "Q904607",
+      "name": "myloniet",
+      "features": "Fijnkorrelig en sterk gestreept, uit een breukzone; vaak met afgeronde 'ogen' van veldspaat die in de strepen zijn meegesleept.",
+      "minerals": "fijngewreven kwarts, veldspaat, glimmer",
+      "photos": [
+        "Augen mylonite.jpg",
+        "Dextral shear bands.JPG",
+        "Mylonit, Dannemora.jpg"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q567788",
+      "name": "anorthosiet",
+      "features": "Bijna alleen plagioklaasveldspaat: lichtgrijs tot wit en grofkorrelig, soms met een blauw kleurenspel (labradoriet).",
+      "minerals": "plagioklaas (meer dan 90%)",
+      "photos": [
+        "Anorthosite with labradorite (Wiborg Batholith, 1633 Ma; Kymi Province, Finland) 11.jpg",
+        "Anorthosite (Poe Mountain Anorthosite, Mesoproterozoic, 1.43 Ga; Sybille Canyon, Laramie Range, Wyoming, USA) 4.jpg",
+        "Marcy Anorthosite (Mesoproterozoic, 1.16 Ga; Route 3 roadcut southwest of Saranac Lake, New York State, USA) 2.jpg"
+      ],
+      "level": 3,
+      "group": "diepte",
+      "family": "gabbro"
+    },
+    {
+      "qid": "Q847702",
+      "name": "hoornrots",
+      "accepted": [
+        "hornfels"
+      ],
+      "features": "Hard, fijnkorrelig en donker, zonder lagen of splijting; breekt splinterig. Gebakken door hitte naast magma.",
+      "minerals": "fijn kwarts, veldspaat, biotiet; soms andalusiet of cordieriet",
+      "photos": [
+        "Hornfels from Mikata on Honshu in Japan.jpg",
+        "Hornfels 5.JPG",
+        "Hornfels.jpg"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "zonderlagen"
+    },
+    {
+      "qid": "Q744630",
+      "name": "migmatiet",
+      "features": "Half gesmolten gneis: donkere delen en lichte, granietachtige aders door elkaar, in kronkelende, geplooide banden.",
+      "minerals": "kwarts en veldspaat (lichte aders), biotiet en hoornblende (donkere delen)",
+      "photos": [
+        "Migmatite (Archean, ~ 3.524 Ga; Minnesota, USA) 2 (49156026641).jpg",
+        "Migmatite (Morton Gneiss Complex, Archean, ~3.524 Ga; Cold Spring Granite Company quarry, Morton, Minnesota, USA) 1 (40134750560).jpg",
+        "Barentsburg museum IMG 4493 migmatite Ny-Friesland Spitsbergen.JPG"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "reeks"
+    },
+    {
+      "qid": "Q673812",
+      "name": "arkose",
+      "features": "Grove zandsteen met veel roze of witte veldspaatkorrels naast kwarts; vaak roze tot rood.",
+      "minerals": "kwarts en veel veldspaat (meer dan een kwart)",
+      "photos": [
+        "Arkose with K-feldspar (pinkish-orangish) and quartz (gray) grains.jpg",
+        "Arkose (Newark Supergroup, Triassic-Jurassic; Mt. Tom, Massachusetts, USA) 2.jpg",
+        "Granite and arkose (GeoDIL number - 2).jpg"
+      ],
+      "level": 3,
+      "group": "sediment",
+      "family": "zand"
+    },
+    {
+      "qid": "Q917545",
+      "name": "grauwacke",
+      "features": "Donkergrijze, harde zandsteen met hoekige korrels van kwarts, veldspaat en gesteentebrokjes door elkaar in een kleiige grondmassa.",
+      "minerals": "kwarts, veldspaat, gesteentebrokjes in een kleiige grondmassa met chloriet",
+      "photos": [
+        "Greywacke (48723816738).jpg",
+        "MRGS 284 - droba.jpg",
+        "Museo de La Plata - Grauvaca.jpg"
+      ],
+      "level": 3,
+      "group": "sediment",
+      "family": "zand"
+    },
+    {
+      "qid": "Q753016",
+      "name": "diabaas",
+      "accepted": [
+        "doleriet"
+      ],
+      "features": "Donkergrijs tot groenzwart en middelkorrelig: witte veldspaatlatjes tussen zwart pyroxeen, nét te zien. Tussen basalt (fijn) en gabbro (grof) in.",
+      "minerals": "plagioklaas, pyroxeen",
+      "photos": [
+        "Diabase (Somerville, Massachusetts, USA) 3.jpg",
+        "Diabas 1.jpg",
+        "Diabase dike (ophitic olivine tholeiite) (anorthosite series, Duluth Complex, Mesoproterozoic, 1099 Ma; Merritt Creek West Skyline Parkway roadcut, Duluth, Minnesota, USA) 3.jpg"
+      ],
+      "level": 3,
+      "group": "gang",
+      "family": "gabbro"
+    },
+    {
+      "qid": "Q215690",
+      "name": "granodioriet",
+      "features": "Als graniet, maar met meer witte dan roze veldspaat en meer donkere mineralen: grijzig 'peper en zout' mét kwarts.",
+      "minerals": "plagioklaas, kwarts, wat kaliveldspaat, biotiet, hoornblende",
+      "photos": [
+        "Granodiorite (Giant Forest Granodiorite, mid-Cretaceous, 97-102 Ma; Moro Rock, Sequoia National Park, California, USA) 7 (16592281297).jpg",
+        "Granodiorite (Tobacco Root Batholith, Late Cretaceous, 71-74 Ma; Norris South roadcut, Madison County, Montana, USA) 4 (44903447984).jpg",
+        "Geo Nixdorf 04.jpg"
+      ],
+      "level": 3,
+      "group": "diepte",
+      "family": "granitoiden"
+    },
+    {
+      "qid": "Q204376",
+      "name": "kimberliet",
+      "features": "Blauwgroen tot grijs en brokkelig, met losse brokstukken en ronde olivijnkorrels; bekend als bron van diamant.",
+      "minerals": "olivijn (vaak geserpentiniseerd), flogopiet, granaat; soms diamant",
+      "photos": [
+        "Kimberlite (Premier Kimberlite Pipe, Mesoproterozoic, ~1.2 Ga; Premier Mine, near Cullinan, South Africa) 8.jpg",
+        "Kimberlite (modern fluvial clast) (creek at Chatham, Licking County, Ohio, USA) 2 (49718024613).jpg",
+        "Kimberlite (Lomonosovskaya Pipe, Late Devonian; Arkhangelsk Region, Russia) 3.jpg"
+      ],
+      "level": 3,
+      "group": "gang",
+      "family": "gabbro"
+    },
+    {
+      "qid": "Q632078",
+      "name": "oöliet",
+      "accepted": [
+        "ooliet",
+        "oölietkalksteen"
+      ],
+      "features": "Kalksteen uit kleine ronde bolletjes (0,5–2 mm) die op viskuit lijken. Bruist met zoutzuur.",
+      "minerals": "calciet (ooïden)",
+      "photos": [
+        "\"Giant\" ooids of the Johnnie Formation.jpg",
+        "Calcario1Ez.jpg",
+        "CdI close up.jpg"
+      ],
+      "level": 3,
+      "group": "sediment",
+      "family": "kalk"
+    },
+    {
+      "qid": "Q1048428",
+      "name": "blauwschist",
+      "accepted": [
+        "glaucofaanschist"
+      ],
+      "features": "Blauwgrijs tot lavendelblauw door het mineraal glaucofaan, vaak met rode granaten. Gevormd bij hoge druk en lage temperatuur.",
+      "minerals": "glaucofaan, lawsoniet, vaak granaat",
+      "photos": [
+        "Blueschist (Porter Creek, Sonoma County, California, USA) 1.jpg",
+        "Blueschist (Porter Creek, Sonoma County, California, USA) 2.jpg",
+        "Blueschist (Ward Creek, Sonoma County, California, USA) 1.jpg"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "metabasiet"
+    },
+    {
+      "qid": "Q2341557",
+      "name": "steenzout",
+      "features": "Kristallijn, doorzichtig tot wit, oranje of grijs; smaakt zout en lost op in water. Krast met je nagel.",
+      "minerals": "haliet",
+      "photos": [
+        "Rock salt (Arapien Formation, Middle Jurassic; Redmond Salt Mine, near Redmond, Utah, USA) 1.jpg",
+        "Rock salt (halitite) (Billianwala Salt Member, Salt Range Formation, Ediacaran to Lower Cambrian; Khewra Salt Mine, Salt Range, Pakistan) 13.jpg",
+        "Bituminöses Steinsalz (OM1-055A).JPG"
+      ],
+      "level": 3,
+      "group": "sediment",
+      "family": "chemisch"
+    },
+    {
+      "qid": "Q707896",
+      "name": "speksteen",
+      "accepted": [
+        "steatiet"
+      ],
+      "features": "Heel zacht (krast met je nagel) en voelt zeepachtig aan; grijs, groen of bruin. Bestaat vooral uit talk.",
+      "minerals": "talk",
+      "photos": [
+        "Soapstone (quarry near Francestown, New Hampshire, USA) 1 (41043144565).jpg",
+        "Combarbalite grise.JPG",
+        "Estonian Museum of Natural History Specimen No 202422 photo (g27 g27-787 1 jpg).jpg"
+      ],
+      "level": 3,
+      "group": "metamorf",
+      "family": "groen"
+    },
+    {
+      "qid": "Q1257550",
+      "name": "fonoliet",
+      "accepted": [
+        "klinksteen"
+      ],
+      "features": "Grijsgroen en fijnkorrelig; splijt in platen die helder klinken als je erop slaat. Soms met losse veldspaatkristallen.",
+      "minerals": "kaliveldspaat (sanidien), nefelien, aegirien; geen kwarts",
+      "photos": [
+        "Phonolite (Early Eocene, 50-54 Ma; roadcut along Beaver Creek Road, Bearpaw Mountains, Montana, USA) 3 (49057868878).jpg",
+        "Kenyte from Mount Kenya.jpg",
+        "JuniperusSibirica PuyGriou 04.JPG"
+      ],
+      "level": 3,
+      "group": "uitvloeiing",
+      "family": "vulkanieten"
+    }
+  ],
+  "kindCards": [
+    {
+      "kind": "S",
+      "key": "kristallen die je ziet en die kriskras in elkaar grijpen, zonder lagen",
+      "text": "Grove kristallen die kriskras in elkaar grijpen, zonder lagen: magma dat diep in de aarde langzaam afkoelde.",
+      "photos": [
+        "graniet:1",
+        "dioriet:2",
+        "gabbro:1"
+      ]
+    },
+    {
+      "kind": "S",
+      "key": "grote kristallen in een fijne grondmassa",
+      "text": "Grote kristallen in een fijne massa: eerst groeiden de kristallen langzaam in het magma, daarna stolde de rest snel.",
+      "photos": [
+        "porfier:1",
+        "andesiet:3",
+        "fonoliet:1"
+      ],
+      "idKey": "losse grote kristallen in een fijne grondmassa"
+    },
+    {
+      "kind": "S",
+      "key": "vol gasbellen (opgeschuimde lava)",
+      "text": "Vol gaatjes van gasbellen: lava die opschuimde en stolde voordat het gas kon ontsnappen.",
+      "photos": [
+        "puimsteen:1",
+        "scoria:1",
+        "scoria:2"
+      ]
+    },
+    {
+      "kind": "S",
+      "key": "glas: glanzend, zonder korrels, met een schelpvormige breuk",
+      "text": "Glanzend glas zonder korrels: lava die zo snel afkoelde dat er geen kristallen konden groeien.",
+      "photos": [
+        "obsidiaan:1",
+        "obsidiaan:2"
+      ]
+    },
+    {
+      "kind": "S",
+      "key": "donker en zo fijn dat je geen korrels ziet, of zeskantige zuilen",
+      "text": "Donker en zo fijn dat je geen korrels ziet: snel afgekoelde lava. Bij het afkoelen krimpt de lava en scheurt in zeskantige zuilen.",
+      "photos": [
+        "basalt:2",
+        "andesiet:2",
+        "basalt:3"
+      ]
+    },
+    {
+      "kind": "S",
+      "key": "verkitte vulkanische as met brokjes puimsteen en gesteente",
+      "text": "Verkitte vulkanische as met brokjes puimsteen erin. De as is als een sediment neergedaald, maar komt uit een vulkaan: daarom telt het als stollingsgesteente.",
+      "photos": [
+        "tufsteen:1",
+        "tufsteen:2",
+        "ignimbriet:1"
+      ]
+    },
+    {
+      "kind": "S",
+      "key": "enorme kristallen van centimeters groot (glimmer, veldspaat)",
+      "text": "Kristallen van centimeters groot: het laatste magma, dat in spleten heel langzaam stolde.",
+      "photos": [
+        "pegmatiet:1",
+        "pegmatiet:3"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "zandkorrels die je ziet en voelt, vastgekit",
+      "text": "Zandkorrels die je ziet en voelt, aan elkaar gekit: verhard zand.",
+      "photos": [
+        "zandsteen:1",
+        "zandsteen:2",
+        "arkose:2"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "kiezels of brokstukken vastgekit in een fijnere massa",
+      "text": "Kiezels of brokstukken, aan elkaar gekit met fijner zand: verhard grind (ronde stukken) of puin (hoekige stukken).",
+      "photos": [
+        "conglomeraat:2",
+        "conglomeraat:1",
+        "breccie:3"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "schelpen of fossielen",
+      "text": "Schelpen en fossielen: resten van dieren die op de bodem bleven liggen en ingebed raakten.",
+      "photos": [
+        "kalksteen:1",
+        "coquina:2",
+        "coquina:1"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "vlakke lagen die op elkaar zijn afgezet",
+      "text": "Vlakke lagen boven elkaar: laag op laag afgezet. Banden in metamorf gesteente zijn meestal golvend.",
+      "photos": [
+        "schalie:3",
+        "kalksteen:3",
+        "kleisteen:3"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "wit, zacht en poederig (krijt), opgebouwd uit kalkskeletjes",
+      "text": "Wit, zacht en poederig: krijt, opgehoopt uit kalkskeletjes van piepkleine zeealgen.",
+      "photos": [
+        "krijt:1",
+        "krijt:2"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "kleine ronde bolletjes (ooïden) die aan elkaar gekit zijn",
+      "text": "Kleine ronde kalkbolletjes, als viskuit: gegroeid in warm, ondiep zeewater en aan elkaar gekit.",
+      "photos": [
+        "oöliet:2",
+        "oöliet:3"
+      ]
+    },
+    {
+      "kind": "D",
+      "key": "zwart, licht en brandbaar: plantenresten",
+      "text": "Zwart, licht van gewicht en met doffe en glanzende laagjes: samengeperste plantenresten.",
+      "photos": [
+        "steenkool:1",
+        "steenkool:2"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "lichte en donkere banden, vaak golvend of geplooid",
+      "text": "Lichte en donkere banden, golvend of geplooid: door hitte en druk zijn de mineralen in banden gaan liggen.",
+      "photos": [
+        "gneis:1",
+        "migmatiet:3",
+        "gneis:2"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "glinsterende glimmerplaatjes in schubbige laagjes, soms granaten",
+      "text": "Glinsterende glimmerplaatjes in golvende laagjes: nieuw gegroeide mineralen, allemaal in dezelfde richting.",
+      "photos": [
+        "schist:1",
+        "fylliet:1",
+        "schist:3"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "splijt in dunne, vlakke platen",
+      "text": "Splijt in dunne, vlakke platen: door de druk liggen alle kleimineralen dezelfde kant op.",
+      "photos": [
+        "leisteen:1",
+        "leisteen:2",
+        "leisteen:3"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "uitgerekte korrels of 'ogen' in strepen, alles in één richting",
+      "text": "Uitgerekte korrels en 'ogen' in strepen die allemaal dezelfde kant op lopen: het gesteente is onder druk vervormd.",
+      "photos": [
+        "myloniet:1",
+        "myloniet:2",
+        "granuliet:1"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "rode granaten gegroeid in een groene of lichte massa",
+      "text": "Rode granaten die in het gesteente gegroeid zijn: dat mineraal ontstaat bij hoge druk en temperatuur.",
+      "photos": [
+        "eclogiet:1",
+        "eclogiet:3",
+        "granuliet:2"
+      ]
+    },
+    {
+      "kind": "M",
+      "key": "aaneengegroeide, glinsterende kristallen zonder losse korrels of lagen",
+      "text": "Korrels die in elkaar gegroeid zijn, zonder lagen: kalk (marmer) of zand (kwartsiet), omgekristalliseerd door hitte.",
+      "photos": [
+        "marmer:1",
+        "kwartsiet:1",
+        "kwartsiet:3"
+      ]
+    }
+  ],
+  "kindTraps": [
+    {
+      "photos": [
+        "graniet:1",
+        "gneis:3"
+      ],
+      "kinds": [
+        "S",
+        "M"
+      ],
+      "key": "graniet heeft korrels kriskras zonder richting, gneis heeft banden in één richting",
+      "text": "De eerste is graniet (stollingsgesteente): korrels kriskras door elkaar, zonder richting. De tweede is gneis (metamorf): dezelfde mineralen, maar in lichte en donkere banden."
+    },
+    {
+      "photos": [
+        "zandsteen:2",
+        "kwartsiet:1"
+      ],
+      "kinds": [
+        "D",
+        "M"
+      ],
+      "key": "zandsteen heeft losse korrels, bij kwartsiet zijn de korrels aaneengegroeid (glasachtig, breekt door de korrels)",
+      "text": "De eerste is zandsteen (sedimentgesteente): zandkorrels die aan elkaar gekit zijn, vaak gelaagd. De tweede is kwartsiet (metamorf): de korrels zijn in elkaar gegroeid, hij breekt dwars door de korrels."
+    },
+    {
+      "photos": [
+        "kalksteen:2",
+        "marmer:1"
+      ],
+      "kinds": [
+        "D",
+        "M"
+      ],
+      "key": "kalksteen is dof en fijnkorrelig (vaak gelaagd), marmer bestaat uit glinsterende kristallen",
+      "text": "De eerste is kalksteen (sedimentgesteente): dof, fijnkorrelig en gelaagd. De tweede is marmer (metamorf): omgekristalliseerde kalk, suikerachtig glinsterende kristallen zonder lagen."
+    },
+    {
+      "photos": [
+        "schalie:2",
+        "leisteen:1"
+      ],
+      "kinds": [
+        "D",
+        "M"
+      ],
+      "key": "schalie is zacht en brokkelt in laagjes, leisteen is hard en splijt in vlakke platen",
+      "text": "De eerste is schalie (sedimentgesteente): zachte, doffe kleilaagjes die afbrokkelen. De tweede is leisteen (metamorf): hard, splijt in dunne, vlakke platen."
+    },
+    {
+      "photos": [
+        "conglomeraat:2",
+        "porfier:2"
+      ],
+      "kinds": [
+        "D",
+        "S"
+      ],
+      "key": "conglomeraat heeft afgeronde kiezels van gesteente, porfier losse kristallen met rechte kanten in een fijne massa",
+      "text": "De eerste is conglomeraat (sedimentgesteente): ronde kiezels van allerlei gesteente, aan elkaar gekit. De tweede is porfier (stollingsgesteente): kristallen met rechte kanten, allemaal van hetzelfde mineraal, in een fijne massa."
+    }
+  ],
+  "familyCards": [
+    {
+      "family": "granitoiden",
+      "photos": [
+        "graniet:2",
+        "granodioriet:1",
+        "syeniet:1"
+      ]
+    },
+    {
+      "family": "granitoiden",
+      "photos": [
+        "dioriet:2",
+        "syeniet:3",
+        "pegmatiet:1"
+      ]
+    },
+    {
+      "family": "gabbro",
+      "photos": [
+        "gabbro:2",
+        "diabaas:2",
+        "peridotiet:3"
+      ]
+    },
+    {
+      "family": "gabbro",
+      "photos": [
+        "gabbro:3",
+        "anorthosiet:2",
+        "kimberliet:1"
+      ]
+    },
+    {
+      "family": "vulkanieten",
+      "photos": [
+        "basalt:1",
+        "andesiet:1",
+        "daciet:1"
+      ]
+    },
+    {
+      "family": "vulkanieten",
+      "photos": [
+        "ryoliet:2",
+        "trachiet:1",
+        "porfier:3"
+      ]
+    },
+    {
+      "family": "glas",
+      "photos": [
+        "obsidiaan:1",
+        "puimsteen:2",
+        "scoria:1"
+      ]
+    },
+    {
+      "family": "glas",
+      "photos": [
+        "tufsteen:2",
+        "ignimbriet:1",
+        "puimsteen:3"
+      ]
+    },
+    {
+      "family": "zand",
+      "photos": [
+        "zandsteen:1",
+        "arkose:1",
+        "grauwacke:3"
+      ]
+    },
+    {
+      "family": "zand",
+      "photos": [
+        "conglomeraat:2",
+        "breccie:3",
+        "zandsteen:2"
+      ]
+    },
+    {
+      "family": "klei",
+      "photos": [
+        "schalie:1",
+        "kleisteen:1",
+        "siltsteen:1"
+      ]
+    },
+    {
+      "family": "klei",
+      "photos": [
+        "kleisteen:2",
+        "siltsteen:3",
+        "schalie:3"
+      ]
+    },
+    {
+      "family": "kalk",
+      "photos": [
+        "kalksteen:1",
+        "coquina:1",
+        "oöliet:2"
+      ]
+    },
+    {
+      "family": "kalk",
+      "photos": [
+        "krijt:1",
+        "travertijn:1",
+        "dolomiet:2"
+      ]
+    },
+    {
+      "family": "chemisch",
+      "photos": [
+        "vuursteen:1",
+        "steenkool:1",
+        "steenzout:2"
+      ]
+    },
+    {
+      "family": "chemisch",
+      "photos": [
+        "vuursteen:3",
+        "steenkool:2",
+        "steenzout:1"
+      ]
+    },
+    {
+      "family": "reeks",
+      "photos": [
+        "leisteen:1",
+        "schist:1",
+        "gneis:1"
+      ]
+    },
+    {
+      "family": "reeks",
+      "photos": [
+        "fylliet:1",
+        "migmatiet:2",
+        "myloniet:1"
+      ]
+    },
+    {
+      "family": "metabasiet",
+      "photos": [
+        "amfiboliet:1",
+        "eclogiet:2",
+        "blauwschist:1"
+      ]
+    },
+    {
+      "family": "metabasiet",
+      "photos": [
+        "amfiboliet:2",
+        "eclogiet:1",
+        "blauwschist:2"
+      ]
+    },
+    {
+      "family": "groen",
+      "photos": [
+        "serpentiniet:1",
+        "serpentiniet:2",
+        "speksteen:2"
+      ]
+    },
+    {
+      "family": "zonderlagen",
+      "photos": [
+        "marmer:1",
+        "kwartsiet:1",
+        "hoornrots:1"
+      ]
+    },
+    {
+      "family": "zonderlagen",
+      "photos": [
+        "marmer:3",
+        "kwartsiet:3",
+        "hoornrots:2"
+      ]
+    }
+  ],
+  "familyTraps": [
+    {
+      "photos": [
+        "graniet:1",
+        "ryoliet:2"
+      ],
+      "families": [
+        "granitoiden",
+        "vulkanieten"
+      ],
+      "key": "graniet heeft grove korrels die je ziet (langzaam diep afgekoeld), ryoliet is fijnkorrelig (snel aan het oppervlak)",
+      "text": "Zelfde magma, andere afkoeling. De eerste is graniet (granitoïden): grove korrels, langzaam diep in de aarde afgekoeld. De tweede is ryoliet (vulkanieten): zo fijn dat je geen korrels ziet, snel afgekoelde lava."
+    },
+    {
+      "photos": [
+        "gabbro:1",
+        "basalt:2"
+      ],
+      "families": [
+        "gabbro",
+        "vulkanieten"
+      ],
+      "key": "gabbro is grofkorrelig, basalt zo fijn dat je geen korrels ziet",
+      "text": "Zelfde magma, andere afkoeling. De eerste is gabbro (gabbro's): grove kristallen die je ziet. De tweede is basalt (vulkanieten): zo fijn dat je geen korrels ziet."
+    },
+    {
+      "photos": [
+        "zandsteen:1",
+        "siltsteen:1"
+      ],
+      "families": [
+        "zand",
+        "klei"
+      ],
+      "key": "bij zandsteen zie en voel je de korrels, bij siltsteen niet",
+      "text": "De eerste is zandsteen (zandstenen): korrels die je ziet en voelt als schuurpapier. De tweede is siltsteen (kleigesteenten): de korrels zie je niet, hij voelt hooguit licht korrelig."
+    },
+    {
+      "photos": [
+        "krijt:1",
+        "kleisteen:2"
+      ],
+      "families": [
+        "kalk",
+        "klei"
+      ],
+      "key": "krijt is wit, poederig en bruist met zoutzuur; kleisteen is grijs, glad en bruist niet",
+      "text": "De eerste is krijt (kalkgesteenten): wit, poederig en bruist met zoutzuur. De tweede is kleisteen (kleigesteenten): grijs, glad, breekt in blokjes en bruist niet."
+    },
+    {
+      "photos": [
+        "leisteen:2",
+        "hoornrots:1"
+      ],
+      "families": [
+        "reeks",
+        "zonderlagen"
+      ],
+      "key": "leisteen splijt in vlakke platen, hoornrots heeft geen splijting en breekt splinterig",
+      "text": "Allebei donker en fijn. De eerste is leisteen (leisteen-gneisreeks): splijt in dunne, vlakke platen. De tweede is hoornrots (massief): geen richting, breekt splinterig."
+    }
+  ],
+  "confusions": [
+    {
+      "a": "graniet",
+      "b": "dioriet",
+      "key": "dioriet heeft weinig of geen kwarts en is half wit, half zwart",
+      "text": "Dioriet heeft (bijna) geen grijs glasachtig kwarts en geen roze veldspaat: witte veldspaat en zwarte hoornblende in ongeveer gelijke delen ('peper en zout'). Graniet is lichter, met veel kwarts en vaak roze veldspaat."
+    },
+    {
+      "a": "graniet",
+      "b": "granodioriet",
+      "key": "granodioriet heeft vooral witte veldspaat en meer donkere mineralen, dus grijzer",
+      "text": "Beide hebben kwarts. Granodioriet heeft vooral witte plagioklaas en weinig roze kaliveldspaat, en meer biotiet en hoornblende: grijs 'peper en zout'. Graniet heeft meer roze of witte kaliveldspaat en is lichter."
+    },
+    {
+      "a": "graniet",
+      "b": "syeniet",
+      "key": "syeniet heeft (bijna) geen kwarts",
+      "text": "Syeniet ziet eruit als graniet (grof, vaak roze veldspaat), maar mist de grijze glasachtige kwartskorrels: bijna alles is veldspaat met wat donkere mineralen."
+    },
+    {
+      "a": "graniet",
+      "b": "gneis",
+      "key": "gneis heeft banden of strepen, graniet ligt kriskras zonder richting",
+      "text": "Dezelfde mineralen (kwarts, veldspaat, biotiet), maar in gneis liggen ze in lichte en donkere banden, vaak golvend. In graniet liggen de korrels kriskras door elkaar zonder richting."
+    },
+    {
+      "a": "graniet",
+      "b": "pegmatiet",
+      "key": "pegmatiet heeft reuzenkristallen van centimeters of groter",
+      "text": "Dezelfde mineralen, maar in pegmatiet zijn de kristallen centimeters tot meters groot, vaak met boekjes glimmer of zwarte toermalijn. In graniet zijn de korrels millimeters groot en ongeveer even groot."
+    },
+    {
+      "a": "graniet",
+      "b": "porfier",
+      "key": "porfier heeft losse grote kristallen in een fijne grondmassa",
+      "text": "In porfier liggen grote, goed gevormde kristallen in een grondmassa waarin je geen korrels ziet. In graniet zijn alle korrels grof en ongeveer even groot; er is geen fijne grondmassa."
+    },
+    {
+      "a": "graniet",
+      "b": "ryoliet",
+      "key": "ryoliet is fijnkorrelig (geen korrels te zien), graniet grofkorrelig",
+      "text": "Zelfde samenstelling, andere afkoeling: graniet koelde langzaam diep in de aarde (grove korrels), ryoliet snel aan het oppervlak (zo fijn dat je de korrels niet ziet, vaak met vloeistrepen)."
+    },
+    {
+      "a": "graniet",
+      "b": "arkose",
+      "key": "arkose bestaat uit losse zandkorrels die verkit zijn; graniet uit in elkaar grijpende kristallen",
+      "text": "Arkose is een zandsteen van verweerd graniet en heeft dus ook kwarts en roze veldspaat. Maar de korrels zijn afgesleten en verkit, de steen schuurt en is vaak gelaagd; bij graniet grijpen de kristallen in elkaar."
+    },
+    {
+      "a": "syeniet",
+      "b": "dioriet",
+      "key": "syeniet is overwegend roze of grijze kaliveldspaat, dioriet half witte veldspaat half zwarte hoornblende",
+      "text": "Beide grof en (bijna) zonder kwarts. Syeniet is vooral veldspaat (vaak roze) met weinig donkere mineralen; dioriet is 'peper en zout': ongeveer evenveel wit en zwart."
+    },
+    {
+      "a": "dioriet",
+      "b": "gabbro",
+      "key": "gabbro is overwegend donker; dioriet ongeveer half wit, half zwart",
+      "text": "Gabbro is grotendeels donker (zwart of groen pyroxeen met grijze veldspaat). Dioriet heeft duidelijk meer witte veldspaat: zwart en wit in ongeveer gelijke delen."
+    },
+    {
+      "a": "dioriet",
+      "b": "granodioriet",
+      "key": "granodioriet heeft duidelijk kwarts, dioriet weinig of geen",
+      "text": "Beide grijs 'peper en zout'. In granodioriet zie je grijze, glasachtige kwartskorrels; dioriet heeft weinig of geen kwarts."
+    },
+    {
+      "a": "gabbro",
+      "b": "basalt",
+      "key": "gabbro is grofkorrelig, basalt zo fijn dat je geen korrels ziet",
+      "text": "Zelfde samenstelling (veldspaat en pyroxeen). Gabbro koelde langzaam diep in de aarde: grote korrels. Basalt koelde snel aan het oppervlak: geen korrels te zien, vaak gasbelgaatjes."
+    },
+    {
+      "a": "gabbro",
+      "b": "diabaas",
+      "key": "diabaas is middelkorrelig: korrels nét te zien, gabbro grof",
+      "text": "Zelfde samenstelling; diabaas koelde in een gang af en zit qua korrelgrootte tussen basalt en gabbro in: witte veldspaatlatjes tussen zwart pyroxeen, maar nét te zien. Gabbro heeft duidelijk grove korrels."
+    },
+    {
+      "a": "gabbro",
+      "b": "anorthosiet",
+      "key": "anorthosiet is bijna alleen (lichte) veldspaat; gabbro is overwegend donker",
+      "text": "Anorthosiet is meer dan 90% plagioklaas: lichtgrijs tot wit, soms met blauw kleurenspel. Gabbro heeft veel zwart of groen pyroxeen en is donker."
+    },
+    {
+      "a": "gabbro",
+      "b": "peridotiet",
+      "key": "peridotiet is olijfgroen en heeft geen veldspaat",
+      "text": "Peridotiet is vooral groen olivijn, zonder witte of grijze veldspaat, en verweert roestbruin. Gabbro is zwart-grijs met duidelijk veldspaat."
+    },
+    {
+      "a": "gabbro",
+      "b": "amfiboliet",
+      "key": "amfiboliet heeft glanzende naaldjes hoornblende, vaak in één richting",
+      "text": "Beide donker en grof. Amfiboliet bestaat vooral uit glanzende naaldvormige hoornblende die vaak in één richting ligt (metamorf). Gabbro heeft blokvormige pyroxeen- en veldspaatkorrels zonder richting."
+    },
+    {
+      "a": "peridotiet",
+      "b": "serpentiniet",
+      "key": "serpentiniet is glad, wasachtig en gevlekt; peridotiet korrelig",
+      "text": "Serpentiniet is omgezette peridotiet: glad, wasachtig glanzend, zachter, en groen-zwart gevlekt als een slangenhuid. Peridotiet is korrelig olijfgroen (olivijn) en hard."
+    },
+    {
+      "a": "peridotiet",
+      "b": "kimberliet",
+      "key": "kimberliet is brokkelig met losse brokken in een blauwgroene massa; peridotiet egaal korrelig",
+      "text": "Kimberliet is een soort vulkanische breccie: losse brokstukken en ronde olivijnkorrels in een blauwgroene tot grijze, brokkelige grondmassa. Peridotiet is egaal, korrelig en olijfgroen."
+    },
+    {
+      "a": "serpentiniet",
+      "b": "speksteen",
+      "key": "speksteen krast met je nagel en voelt zeepachtig; serpentiniet is harder en gevlekt",
+      "text": "Speksteen (talk) is zo zacht dat je nagel hem krast, voelt zeepachtig en is vaak egaal grijs of groenig. Serpentiniet krast met een mes maar niet met je nagel en is gevlekt of geaderd."
+    },
+    {
+      "a": "basalt",
+      "b": "andesiet",
+      "key": "andesiet is lichter grijs, vaak met witte veldspaatkristallen; basalt donker tot zwart",
+      "text": "Andesiet is middengrijs en heeft vaak losse witte veldspaat- en zwarte hoornblendekristallen. Basalt is donkergrijs tot zwart, zwaarder en meestal zonder zichtbare kristallen."
+    },
+    {
+      "a": "basalt",
+      "b": "diabaas",
+      "key": "diabaas heeft korrels die je nét ziet; bij basalt zie je geen korrels",
+      "text": "Zelfde samenstelling. In diabaas zie je witte veldspaatlatjes tussen zwart pyroxeen (middelkorrelig); basalt is zo fijn dat je geen korrels ziet en heeft vaak gasbelgaatjes."
+    },
+    {
+      "a": "basalt",
+      "b": "scoria",
+      "key": "scoria zit vol grote gasbellen; basalt is massief met hooguit wat gaatjes",
+      "text": "Scoria is basaltlava die vol gasbellen zat: meer gat dan steen, ruw, zwart of roodbruin en lichter. Basalt is massief en zwaar, met hooguit enkele gaatjes."
+    },
+    {
+      "a": "basalt",
+      "b": "hoornrots",
+      "key": "hoornrots breekt splinterig en heeft geen gasbelgaatjes",
+      "text": "Beide donker, hard en fijnkorrelig. Hoornrots is door hitte gebakken gesteente: breekt splinterig met scherpe randen, heeft geen gasbelgaatjes of zuilen. Basalt heeft vaak gaatjes van gasbellen."
+    },
+    {
+      "a": "andesiet",
+      "b": "daciet",
+      "key": "daciet is lichter en heeft kwartskorrels",
+      "text": "Daciet is lichtgrijs en heeft naast witte veldspaat en zwarte biotiet ook kwartskorrels. Andesiet is middengrijs en heeft weinig of geen kwarts."
+    },
+    {
+      "a": "daciet",
+      "b": "ryoliet",
+      "key": "ryoliet is nog lichter (roze, crème) en heeft vaak vloeistrepen",
+      "text": "Ryoliet is lichter van kleur (roze, crème, lichtgrijs), heeft meer kaliveldspaat en vaak vloeistrepen. Daciet is lichtgrijs met meer witte veldspaat en zwarte biotiet of hoornblende."
+    },
+    {
+      "a": "ryoliet",
+      "b": "trachiet",
+      "key": "trachiet heeft weinig of geen kwarts en voelt ruw, met tabletvormige veldspaat in één richting",
+      "text": "Beide licht en fijnkorrelig. Trachiet heeft weinig of geen kwarts, voelt ruw aan en heeft vaak tabletvormige veldspaatkristallen die in één richting liggen. Ryoliet heeft wél kwarts en vaak vloeistrepen."
+    },
+    {
+      "a": "trachiet",
+      "b": "fonoliet",
+      "key": "fonoliet is grijsgroen, splijt in platen en klinkt als je erop slaat",
+      "text": "Fonoliet ('klinksteen') is grijsgroen, splijt in platen en klinkt helder als je erop slaat. Trachiet is lichtgrijs, ruw aanvoelend en klinkt niet."
+    },
+    {
+      "a": "andesiet",
+      "b": "porfier",
+      "key": "porfier is vaak rood of paars met opvallende grote kristallen; andesiet grijs",
+      "text": "Andesiet kan ook losse kristallen hebben, maar is middengrijs. Porfier heeft een grondmassa van een andere kleur, vaak rood of paars, met opvallende grote veldspaatkristallen."
+    },
+    {
+      "a": "obsidiaan",
+      "b": "puimsteen",
+      "key": "puimsteen is opgeschuimd glas vol gasbelletjes; obsidiaan massief glas",
+      "text": "Beide vulkanisch glas. Obsidiaan is massief, zwart en glanzend en breekt schelpvormig. Puimsteen is opgeschuimd: licht, grijswit, vol gasbelletjes en drijft vaak."
+    },
+    {
+      "a": "obsidiaan",
+      "b": "vuursteen",
+      "key": "obsidiaan heeft echte glasglans en is vulkanisch; vuursteen is wasachtig, vaak met witte korst, uit krijt",
+      "text": "Beide breken schelpvormig met scherpe randen. Obsidiaan is vulkanisch glas met een sterke glasglans. Vuursteen is microkristallijn kwarts met een doffere, wasachtige glans en vaak een witte korst; hij komt uit krijt."
+    },
+    {
+      "a": "puimsteen",
+      "b": "scoria",
+      "key": "puimsteen is licht van kleur en drijft; scoria donker en zinkt",
+      "text": "Beide vol gasbellen. Puimsteen is grijswit, met fijne belletjes, en drijft vaak op water. Scoria is zwart of roodbruin, met grotere gaten, zwaarder, en zinkt."
+    },
+    {
+      "a": "obsidiaan",
+      "b": "steenkool",
+      "key": "steenkool is licht, geeft zwart af en brandt; obsidiaan is hard glas",
+      "text": "Beide zwart en glanzend. Steenkool is licht van gewicht, geeft zwart af op je vingers, is gelaagd en brandbaar. Obsidiaan is hard en zwaarder, glas zonder lagen, en breekt schelpvormig met vlijmscherpe randen."
+    },
+    {
+      "a": "tufsteen",
+      "b": "ignimbriet",
+      "key": "ignimbriet is hard en heeft platgedrukte glaslensjes (fiamme)",
+      "text": "Beide verkitte vulkanische as. Ignimbriet werd heet afgezet en aan elkaar gelast: hard, met platgedrukte donkere glaslensjes (fiamme). Tufsteen is los, poreus en zacht, met ronde brokjes puimsteen."
+    },
+    {
+      "a": "tufsteen",
+      "b": "zandsteen",
+      "key": "tufsteen bevat puimsteen en hoekige vulkanische brokjes; zandsteen afgeronde zandkorrels",
+      "text": "Tufsteen is licht en poreus, met brokjes puimsteen, glas en ander gesteente. Zandsteen bestaat uit afgeronde (vooral kwarts)korrels die schuren als schuurpapier, vaak gelaagd."
+    },
+    {
+      "a": "kalksteen",
+      "b": "dolomiet",
+      "key": "dolomiet bruist nauwelijks met zoutzuur (pas als poeder) en verweert bruinig",
+      "text": "Ze lijken sterk op elkaar. Kalksteen (calciet) bruist meteen hevig met verdund zoutzuur; dolomiet pas als je hem eerst tot poeder krast. Dolomiet is vaak suikerachtig en verweert geelbruin."
+    },
+    {
+      "a": "kalksteen",
+      "b": "marmer",
+      "key": "marmer is kristallijn en glinstert (suikerkorrels), zonder fossielen",
+      "text": "Marmer is omgevormde kalksteen: de kalk is gekristalliseerd tot glinsterende suikerachtige korrels, fossielen zijn verdwenen. Kalksteen is fijn en mat, vaak met fossielen. Beide bruisen met zoutzuur."
+    },
+    {
+      "a": "kalksteen",
+      "b": "krijt",
+      "key": "krijt is wit, zacht en poederig en geeft af",
+      "text": "Beide zijn kalk en bruisen. Krijt is wit, zo zacht dat het afgeeft op je vingers, en licht van gewicht. Kalksteen is harder, geeft niet af en is vaak grijs of beige."
+    },
+    {
+      "a": "kalksteen",
+      "b": "travertijn",
+      "key": "travertijn heeft onregelmatige gaten en golvende laagjes",
+      "text": "Travertijn is kalk uit bronnen: crème tot beige, met onregelmatige gaatjes en golvende laagjes. Gewone kalksteen is egaal en dicht."
+    },
+    {
+      "a": "kalksteen",
+      "b": "coquina",
+      "key": "coquina bestaat bijna helemaal uit losse schelpen, los verkit en poreus",
+      "text": "Kalksteen kan fossielen bevatten, maar coquina is bijna niets anders dan schelpen en schelpgruis, los aan elkaar gekit en poreus."
+    },
+    {
+      "a": "kalksteen",
+      "b": "oöliet",
+      "key": "oöliet bestaat uit kleine ronde bolletjes als viskuit",
+      "text": "Oöliet is een kalksteen die geheel uit ronde bolletjes van 0,5–2 mm bestaat, als viskuit. Gewone kalksteen is egaal fijnkorrelig."
+    },
+    {
+      "a": "kalksteen",
+      "b": "mergel",
+      "key": "mergel is zacht en aards (kalk met klei) en bruist minder",
+      "text": "Mergel is kalk gemengd met klei: zacht, aards, verweert tot modder en bruist minder hevig dan kalksteen."
+    },
+    {
+      "a": "krijt",
+      "b": "mergel",
+      "key": "mergel is grijs tot geelbruin en kleiig; krijt wit en poederig",
+      "text": "Beide zacht en bruisend. Krijt is zuiver wit en poederig. Mergel bevat klei: grijs tot geelbruin, aards en minder bruisend."
+    },
+    {
+      "a": "marmer",
+      "b": "kwartsiet",
+      "key": "marmer krast met een mes en bruist; kwartsiet krast glas en bruist niet",
+      "text": "Beide wit of licht en suikerachtig glinsterend. Marmer (calciet) is zacht: een mes krast hem en hij bruist met zoutzuur. Kwartsiet (kwarts) is zo hard dat hij glas krast en bruist niet."
+    },
+    {
+      "a": "marmer",
+      "b": "steenzout",
+      "key": "steenzout smaakt zout en lost op; marmer bruist met zoutzuur",
+      "text": "Beide wit en kristallijn. Steenzout (haliet) smaakt zout, lost op in water en splijt in kubusjes. Marmer (calciet) smaakt niet zout en bruist met zoutzuur."
+    },
+    {
+      "a": "zandsteen",
+      "b": "kwartsiet",
+      "key": "kwartsiet breekt dwars door de korrels; zandsteen breekt om de korrels heen",
+      "text": "Kwartsiet is omgevormde zandsteen: de korrels zijn aaneengegroeid, het breukvlak is glad en glinsterend en hij krast glas. Zandsteen breekt om de korrels heen, schuurt, en er laten korrels los."
+    },
+    {
+      "a": "zandsteen",
+      "b": "arkose",
+      "key": "arkose heeft veel roze of witte veldspaatkorrels naast kwarts",
+      "text": "Arkose is een zandsteen met veel veldspaat (meer dan een kwart): je ziet roze of witte hoekige korrels naast het grijze kwarts. Gewone zandsteen is vooral kwarts."
+    },
+    {
+      "a": "zandsteen",
+      "b": "grauwacke",
+      "key": "grauwacke is donkergrijs en hard, met hoekige korrels en brokjes in een kleiige massa",
+      "text": "Grauwacke is een 'vuile' zandsteen: donkergrijs en hard, met hoekige korrels van kwarts, veldspaat en gesteentebrokjes in een kleiige grondmassa. Gewone zandsteen is lichter, beter gesorteerd en de korrels zijn afgerond."
+    },
+    {
+      "a": "zandsteen",
+      "b": "siltsteen",
+      "key": "bij siltsteen zie je de korrels niet meer, je voelt ze alleen nog",
+      "text": "In zandsteen zie je de korrels en hij schuurt als schuurpapier. Siltsteen is fijner: geen korrels te zien, voelt nog licht korrelig (ook tussen je tanden)."
+    },
+    {
+      "a": "siltsteen",
+      "b": "kleisteen",
+      "key": "kleisteen voelt glad (ook tussen je tanden), siltsteen licht korrelig",
+      "text": "Beide te fijn om korrels te zien. Siltsteen voelt licht korrelig en knarst tussen je tanden; kleisteen voelt glad en zeepachtig."
+    },
+    {
+      "a": "kleisteen",
+      "b": "schalie",
+      "key": "schalie splijt in dunne laagjes, kleisteen breekt in blokjes",
+      "text": "Beide verharde klei. Schalie splijt langs dunne laagjes; kleisteen heeft die laagjes niet en breekt in blokjes."
+    },
+    {
+      "a": "schalie",
+      "b": "leisteen",
+      "key": "leisteen is hard, klinkt bij tikken en splijt in vlakke platen; schalie is zacht en brokkelig",
+      "text": "Leisteen is omgevormde schalie: harder, splijt in vlakke, gladde platen en klinkt helder als je erop tikt. Schalie is zachter en doffer en brokkelt in laagjes uit elkaar."
+    },
+    {
+      "a": "schalie",
+      "b": "steenkool",
+      "key": "steenkool is licht, geeft zwart af en brandt",
+      "text": "Zwarte schalie kan op steenkool lijken. Steenkool is veel lichter, geeft zwart af op je vingers en brandt. Schalie is zwaarder, geeft weinig af en brandt niet."
+    },
+    {
+      "a": "conglomeraat",
+      "b": "breccie",
+      "key": "conglomeraat heeft afgeronde kiezels, breccie hoekige brokken",
+      "text": "Beide grove brokken in een fijnere grondmassa. In conglomeraat zijn de kiezels rond (door water afgesleten); in breccie zijn de brokken hoekig en scherp."
+    },
+    {
+      "a": "leisteen",
+      "b": "fylliet",
+      "key": "fylliet heeft een zijdeachtige glans en vaak golvende splijtvlakken; leisteen is mat",
+      "text": "Fylliet is iets verder omgevormd dan leisteen: de fijne glimmer geeft de splijtvlakken een zijdeglans, vaak gegolfd. Leisteen heeft vlakke, matte splijtvlakken."
+    },
+    {
+      "a": "fylliet",
+      "b": "schist",
+      "key": "in schist zie je de glimmerplaatjes los glinsteren, in fylliet alleen een zijdeglans",
+      "text": "Schist is nog verder omgevormd: de glimmerplaatjes zijn zo groot dat je ze los ziet glinsteren, vaak met granaten. In fylliet zijn ze te klein om te zien en geven ze alleen een zijdeglans."
+    },
+    {
+      "a": "schist",
+      "b": "gneis",
+      "key": "gneis heeft lichte en donkere banden en is korrelig; schist splijt in glinsterende plaatjes",
+      "text": "Schist is rijk aan glimmer en splijt in schubbige, glinsterende plaatjes. Gneis heeft minder glimmer en meer veldspaat: grove korrels in lichte en donkere banden, splijt niet in plaatjes."
+    },
+    {
+      "a": "schist",
+      "b": "blauwschist",
+      "key": "blauwschist is blauwgrijs (glaucofaan); gewone schist zilverig of bruin",
+      "text": "Gewone schist glinstert zilverig of bruin door glimmer. Blauwschist is blauwgrijs tot lavendelblauw door glaucofaan, vaak met rode granaten."
+    },
+    {
+      "a": "gneis",
+      "b": "migmatiet",
+      "key": "migmatiet heeft kronkelende lichte granietaders door donker gesteente",
+      "text": "Migmatiet is half gesmolten gneis: lichte, granietachtige aders kronkelen en vloeien door de donkere delen. Gneis heeft regelmatiger, evenwijdige banden."
+    },
+    {
+      "a": "gneis",
+      "b": "granuliet",
+      "key": "granuliet heeft geen glimmer en vaak platte kwartslensjes en granaat",
+      "text": "Granuliet ontstond bij nog hogere temperatuur: geen glimmer, korrelig, vaak met platte kwartslensjes en granaat. Gneis heeft zwarte biotiet in de donkere banden."
+    },
+    {
+      "a": "gneis",
+      "b": "myloniet",
+      "key": "myloniet is fijnkorrelig en sterk gestreept met 'oogjes' van veldspaat",
+      "text": "Myloniet is in een breukzone fijngewreven: zeer fijnkorrelig en strak gestreept, vaak met afgeronde veldspaat-'ogen'. Gneis is grofkorrelig met bredere banden."
+    },
+    {
+      "a": "amfiboliet",
+      "b": "eclogiet",
+      "key": "eclogiet heeft rode granaten in een grasgroene massa",
+      "text": "Beide zwaar en donker. Eclogiet is opvallend rood-groen: rode granaten in grasgroen omfaciet. Amfiboliet is zwart tot donkergroen door hoornblendenaalden, met wat witte veldspaat."
+    },
+    {
+      "a": "eclogiet",
+      "b": "blauwschist",
+      "key": "eclogiet is groen met rode granaten, blauwschist blauwgrijs",
+      "text": "Beide ontstaan bij hoge druk en kunnen granaten hebben. De grondmassa beslist: grasgroen omfaciet bij eclogiet, blauwgrijs glaucofaan bij blauwschist."
+    },
+    {
+      "a": "hoornrots",
+      "b": "kwartsiet",
+      "key": "kwartsiet is licht en suikerachtig glinsterend; hoornrots donker en dof",
+      "text": "Beide hard, zonder lagen. Kwartsiet is wit, roze of grijs en glinstert suikerachtig. Hoornrots is donker, dof en breekt splinterig."
+    }
+  ],
+  "knowledge": {
+    "_": "Kennistekst van het deck (koppen: KNOWLEDGE_HEADINGS in src/ai/prompts.js). rocks.mjs voegt per gesteente groep, mineralen en kenmerken toe, en de paren uit confusions onder Veelgemaakte fouten. instructions = insight_instructions.",
+    "scope": "55 gesteenten herkennen aan handstukken, losse stenen en rotswanden: naam, groep, mineralen, kenmerken, en hoe je op elkaar lijkende gesteenten uit elkaar houdt. Mineralen alleen als bestanddeel van gesteenten; geen slijpplaatjes, ouderdom of vindplaatsen.",
+    "groups": [
+      "stollingsgesteente — gestold magma; korrels grijpen in elkaar, geen lagen",
+      "dieptegesteente — diep in de aarde langzaam afgekoeld: grove korrels (graniet, granodioriet, dioriet, syeniet, gabbro, anorthosiet, peridotiet)",
+      "uitvloeiingsgesteente — aan het oppervlak snel afgekoeld: fijn, glas of vol gasbellen (basalt, andesiet, daciet, ryoliet, trachiet, fonoliet, porfier, obsidiaan, puimsteen, scoria)",
+      "ganggesteente — in spleten gestold: middelkorrelig (diabaas), reuzenkristallen (pegmatiet) of brokkelig (kimberliet)",
+      "verkitte vulkanische as — tufsteen (los, poreus), ignimbriet (gelast, fiamme)",
+      "sedimentgesteente — afgezette korrels, kalk of zout; vaak gelaagd, soms fossielen",
+      "organisch sedimentgesteente — steenkool (plantenresten)",
+      "metamorf gesteente — bestaand gesteente omgevormd door druk en/of hitte zonder te smelten; vaak met richting (splijting, banden)"
+    ],
+    "minerals": [
+      "kwarts — grijs tot wit, glasachtig, geen splijtvlakken; krast glas; bruist niet",
+      "kaliveldspaat — vaak roze of vleeskleurig, glanzende splijtvlakken; sanidien = de vulkanische vorm",
+      "plagioklaas — witte tot grijze veldspaat; labradoriet = plagioklaas met blauw kleurenspel",
+      "biotiet — zwarte glimmer: dunne, buigzame, glanzende blaadjes",
+      "muscoviet — lichte, zilverige glimmer; sericiet = zeer fijne muscoviet (zijdeglans)",
+      "hoornblende — zwart, glanzende naaldjes of staafjes",
+      "pyroxeen (augiet) — zwart tot donkergroen, blokvormig; omfaciet = grasgroene pyroxeen (eclogiet)",
+      "olivijn — olijfgroen, korrelig, glasglans; verweert roestbruin",
+      "calciet — wit of kleurloos, krast met een mes, bruist met verdund zoutzuur",
+      "dolomiet (mineraal) — als calciet, maar bruist pas als poeder",
+      "granaat — rood tot bruinrood, ronde kristallen, hard",
+      "glaucofaan — blauw (blauwschist)",
+      "serpentijn — groen, glad, wasachtig",
+      "talk — zachtste mineraal: krast met je nagel, voelt zeepachtig",
+      "haliet — steenzout: smaakt zout, lost op in water, splijt in kubusjes",
+      "chloriet — groen, schubbig, zacht",
+      "toermalijn — zwarte staafjes met lengtestrepen (pegmatiet)",
+      "nefelien — veldspaatvervanger, komt nooit samen met kwarts voor (fonoliet)",
+      "vulkanisch glas — geen kristallen: obsidiaan (massief), puimsteen en scoria (opgeschuimd)"
+    ],
+    "rules": [
+      "Korrelgrootte stollingsgesteente = afkoelplek: grof → diep, middel → gang, fijn/glas/gasbellen → oppervlak; grote kristallen in fijne grondmassa (porfier) = eerst langzaam, dan snel",
+      "Zelfde samenstelling, andere korrel (grof ↔ fijn): graniet ↔ ryoliet, granodioriet ↔ daciet, dioriet ↔ andesiet, gabbro ↔ basalt (met diabaas ertussen), syeniet ↔ trachiet",
+      "Kleur stollingsgesteente: meer kwarts en kaliveldspaat = lichter; meer pyroxeen, hoornblende, olivijn = donkerder en zwaarder: graniet → granodioriet → dioriet → gabbro → peridotiet (fijn: ryoliet → daciet → andesiet → basalt)",
+      "Kwarts zit in graniet, granodioriet, ryoliet, daciet, pegmatiet; weinig of geen in dioriet, syeniet, trachiet, gabbro, basalt, andesiet; nooit in fonoliet (nefelien)",
+      "Metamorfe reeks uit klei: schalie → leisteen → fylliet → schist → gneis → migmatiet (glimmer steeds grover, dan banden, dan deels gesmolten)",
+      "Uitgangsgesteente → metamorf: kalksteen/dolomiet → marmer; zandsteen → kwartsiet; basalt/gabbro → amfiboliet (hoge druk, lage T: blauwschist; hoogste druk: eclogiet; hoogste T: granuliet); peridotiet → serpentiniet → speksteen; gesteente naast magma gebakken → hoornrots; vergruisd in breukzone → myloniet",
+      "Klastische sedimenten op korrelgrootte: conglomeraat (rond grind), breccie (hoekig) > zandsteen, arkose, grauwacke > siltsteen > kleisteen, schalie",
+      "Zoutzuurtest: bruist = calciet: kalksteen, krijt, marmer, travertijn, coquina, oöliet, mergel (zwakker); dolomiet alleen als poeder; de rest bruist niet",
+      "Hardheid: nagel krast speksteen en steenzout; mes krast kalkgesteenten, serpentiniet, steenkool; glas gekrast door kwartsrijke gesteenten (kwartsiet, vuursteen, graniet)",
+      "Snelle tests: smaakt zout → steenzout; drijft → puimsteen; brandt en geeft zwart af → steenkool; klinkt bij tikken → leisteen, fonoliet; schelpvormige breuk → obsidiaan, vuursteen",
+      "Richting: sediment = gelaagd; metamorf = splijting of banden; stollingsgesteente = kriskras zonder richting"
+    ],
+    "exceptions": [
+      "Metamorf zonder richting (regel richting): marmer, kwartsiet, hoornrots, serpentiniet, speksteen",
+      "Sediment zonder lagen (regel richting): kleisteen (blokjes), vuursteen (knollen in krijt), breccie",
+      "Stollingsgesteente met richting (regel richting): ryoliet (vloeistrepen), trachiet (veldspaat in één richting)",
+      "Kalkgesteente dat niet bruist (zoutzuurtest): dolomiet, pas als poeder",
+      "Glasachtig maar sediment: vuursteen (lijkt op obsidiaan)",
+      "Vulkanisch maar gelaagd en sedimentachtig: tufsteen"
+    ],
+    "directions": [
+      "Gesteente bij een beschrijving of test kiezen; afleiders uit dezelfde verwarringsgroep (Veelgemaakte fouten)",
+      "Twee lijkende gesteenten: welk kenmerk onderscheidt ze, of welk van beide past bij een beschrijving",
+      "Mineraal ↔ gesteente koppelen (olivijn–peridotiet, glaucofaan–blauwschist, talk–speksteen, haliet–steenzout, omfaciet en granaat–eclogiet, calciet–marmer, kwarts–kwartsiet)",
+      "Grof ↔ fijn tegenhanger, uitgangsgesteente ↔ metamorf gesteente, gesteente ↔ groep koppelen",
+      "Welke gesteenten (meerdere) bruisen, bevatten kwarts, krassen glas, hebben geen kwarts, zijn metamorf",
+      "Waarom: korrelgrootte en afkoeling, kleur en samenstelling, richting en metamorfose"
+    ],
+    "instructions": "Er staan geen foto's in de vragen: beschrijf wat je ziet in woorden (korrels, kleur, glans, lagen, tests).\n\nMeerkeuze: zet gesteenten die echt op elkaar lijken in dezelfde vraag. Haal de afleiders uit de verwarringsparen onder 'Veelgemaakte fouten' (bij graniet bijvoorbeeld dioriet, granodioriet, syeniet, gneis), niet uit gesteenten die er duidelijk niet op lijken (bij graniet niet steenkool of krijt). Een afleider moet bij één kenmerk in de vraag passen en bij een ander niet.\n\nGoede soorten: (1) een beschrijving of test geven en vragen welk gesteente het is; (2) twee lijkende gesteenten noemen en vragen wat het verschil is, met als afleiders verschillen die omgedraaid zijn of bij een ander paar horen; (3) koppelen: mineraal ↔ gesteente, grof ↔ fijn tegenhanger (graniet–ryoliet, gabbro–basalt, dioriet–andesiet, syeniet–trachiet, granodioriet–daciet), uitgangsgesteente ↔ metamorf gesteente, gesteente ↔ groep; kies alleen mineralen die het gesteente echt kenmerken; (4) meerdere goede antwoorden: welke bruisen met zoutzuur, welke bevatten kwarts, welke krassen glas, welke zijn metamorf.\n\nGebruik alleen de gesteenten en mineralen uit de kennistekst. Een gesteente heet goed als de naam of een synoniem klopt; de leerling hoeft geen mineralen te noemen tenzij de vraag erom vraagt."
+  }
+}

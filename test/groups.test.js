@@ -250,7 +250,7 @@ describe("Groepen", () => {
     connFriend.socket.close();
   });
 
-  test("kick revoket shares + decks van vertrekkend lid gaan mee de groep uit", async () => {
+  test("kick: decks van vertrekkend lid gaan de catalogus uit, maar wie ze had houdt ze", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: memberA, token: tokenA } = await freshUser();
     const { user: memberB, token: tokenB } = await freshUser();
@@ -287,7 +287,8 @@ describe("Groepen", () => {
     const connB = await connectCollector(tokenB);
     const since = new Date(Date.now() - 60_000).toISOString();
 
-    // Owner kickt A → A's deck verdwijnt uit de catalogus én bij B.
+    // Owner kickt A → A's deck verdwijnt uit de catalogus; B houdt het
+    // (gebruikers verliezen nooit hun toegang, besluit 2026-12-17).
     const kick = await request(app)
       .delete(`/v2/groups/${group.id}/members/${memberA.id}`)
       .set("Authorization", `Bearer ${ownerToken}`);
@@ -296,20 +297,29 @@ describe("Groepen", () => {
     await sleep(250);
     assert.ok(connA.events.find((e) => e.type === "group_removed"),
       "gekickt lid moet group_removed krijgen");
-    const bRemoved = connB.events.find((e) => e.type === "deck_removed");
-    assert.ok(bRemoved, "B moet deck_removed krijgen voor het deck van A");
-    assert.equal(bRemoved.payload[0].id, deckA.id);
+    assert.ok(!connB.events.find((e) => e.type === "deck_removed"), "B houdt het deck van A");
 
     const bSync = await request(app)
       .get(`/v2/sync/changes?since=${encodeURIComponent(since)}`)
       .set("Authorization", `Bearer ${tokenB}`);
-    assert.deepEqual(bSync.body.removed_deck_ids, [deckA.id]);
+    assert.deepEqual(bSync.body.removed_deck_ids, []);
+    const bDeck = await request(app)
+      .get(`/v2/decks/${deckA.id}`)
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(bDeck.status, 200);
+    const { rows: bShare } = await pool.query(
+      `SELECT group_id, kind FROM deck_shares
+        WHERE deck_id = $1 AND recipient_id = $2 AND revoked_at IS NULL`,
+      [deckA.id, memberB.id]
+    );
+    assert.deepEqual(bShare.map((r) => [r.group_id, r.kind]), [[null, "invited"]],
+      "groepsdeling is een directe deling geworden");
 
     const bProgress = await pool.query(
       `SELECT deleted_at FROM user_card_progress WHERE user_id = $1 AND card_id = $2`,
       [memberB.id, cardA.id]
     );
-    assert.ok(bProgress.rows[0].deleted_at, "B's progress op A's deck is soft-deleted");
+    assert.equal(bProgress.rows[0].deleted_at, null, "B's progress op A's deck blijft");
 
     // De groep bestaat nog voor B; A is eruit.
     const bGroups = await request(app)
@@ -330,7 +340,7 @@ describe("Groepen", () => {
     connB.socket.close();
   });
 
-  test("groep verwijderen: shares gerevoket, leden krijgen group_removed", async () => {
+  test("groep verwijderen: leden krijgen group_removed en houden hun decks", async () => {
     const { user: owner, token: ownerToken } = await freshUser();
     const { user: member, token: memberToken } = await freshUser();
 
@@ -372,12 +382,16 @@ describe("Groepen", () => {
 
     await sleep(250);
     assert.ok(connMember.events.find((e) => e.type === "group_removed"));
-    assert.ok(connMember.events.find((e) => e.type === "deck_removed"));
+    assert.ok(!connMember.events.find((e) => e.type === "deck_removed"));
 
     const memberSync = await request(app)
       .get(`/v2/sync/changes?since=${encodeURIComponent(since)}`)
       .set("Authorization", `Bearer ${memberToken}`);
-    assert.deepEqual(memberSync.body.removed_deck_ids, [deck.id]);
+    assert.deepEqual(memberSync.body.removed_deck_ids, []);
+    const kept = await request(app)
+      .get(`/v2/decks/${deck.id}`)
+      .set("Authorization", `Bearer ${memberToken}`);
+    assert.equal(kept.status, 200, "lid houdt het deck");
 
     const groups = await request(app)
       .get("/v2/groups")

@@ -13,6 +13,17 @@ before(async () => {
   other = await createUser();
   process.env.ADMIN_USERS = admin.username;
   deck = await createDeck(other.id);
+  await pool.query(
+    `UPDATE decks SET blocks = $2::jsonb WHERE id = $1`,
+    [deck.id, JSON.stringify([
+      { id: "11111111-1111-4111-8111-111111111111", name: "A", depends_on: [] },
+      { id: "22222222-2222-4222-8222-222222222222", name: "B", depends_on: [] },
+    ])]
+  );
+  await pool.query(
+    `INSERT INTO exams (owner_id, name, exam_date) VALUES ($1, 'Toets', NOW() + INTERVAL '7 days')`,
+    [other.id]
+  );
   const card = await createCard(deck.id);
   await createProgress(other.id, card.id);
   await pool.query(
@@ -50,6 +61,8 @@ describe("GET /admin/users", () => {
     assert.equal(u.username, other.username);
     assert.equal(u.decks, 1);
     assert.equal(u.cards, 1);
+    assert.equal(u.blocks, 2);
+    assert.equal(u.exams, 1);
     assert.equal(u.practiced_total, 17);
     assert.equal(u.practiced_7d, 12);
     assert.equal(u.practiced_30d, 12);

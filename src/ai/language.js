@@ -114,6 +114,20 @@ const RULES = {
     fr: "Rédige les points de contrôle en français.",
     es: "Escribe los puntos de control en español.",
   },
+  description: {
+    nl: "Schrijf de beschrijving in het Nederlands. Woorden uit de lesstof zelf mogen in hun eigen taal blijven.",
+    en: "Write the description in English. Words from the study material itself may stay in their own language.",
+    de: "Schreibe die Beschreibung auf Deutsch. Wörter aus dem Lernstoff selbst dürfen in ihrer eigenen Sprache bleiben.",
+    fr: "Rédige la description en français. Les mots de la matière étudiée peuvent rester dans leur propre langue.",
+    es: "Escribe la descripción en español. Las palabras del material de estudio pueden quedarse en su propio idioma.",
+  },
+  tags: {
+    nl: "Schrijf nieuwe tags in het Nederlands. Een vakterm of naam uit de lesstof mag in zijn eigen taal blijven.",
+    en: "Write new tags in English. A technical term or name from the study material may stay in its own language.",
+    de: "Schreibe neue Tags auf Deutsch. Ein Fachbegriff oder Name aus dem Lernstoff darf in seiner eigenen Sprache bleiben.",
+    fr: "Rédige les nouveaux tags en français. Un terme technique ou un nom de la matière étudiée peut rester dans sa propre langue.",
+    es: "Escribe las etiquetas nuevas en español. Un término técnico o un nombre del material de estudio puede quedarse en su propio idioma.",
+  },
   cards: {
     nl: "Volg de taal van de bestaande kaarten. Zijn er geen, schrijf de kaarten dan in het Nederlands, tenzij de opdracht om een andere taal vraagt (bijvoorbeeld bij een taal die je leert).",
     en: "Follow the language of the existing cards. If there are none, write the cards in English unless the instruction asks for another language (for example when learning a language).",
@@ -132,6 +146,8 @@ const GENERIC_RULES = {
   chat: (n) => `Write your reply in ${n}, addressed to the learner.`,
   combination: (n) => `Write the text under the headings in ${n}. Words and sentences from the study material itself stay in their own language.`,
   checkNotes: (n) => `Write the check points in ${n}.`,
+  description: (n) => `Write the description in ${n}. Words from the study material itself may stay in their own language.`,
+  tags: (n) => `Write new tags in ${n}. A technical term or name from the study material may stay in its own language.`,
   cards: (n) => `Follow the language of the existing cards. If there are none, write the cards in ${n} unless the instruction asks for another language (for example when learning a language).`,
 };
 

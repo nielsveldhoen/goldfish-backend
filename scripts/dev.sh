@@ -136,6 +136,16 @@ if (( TEST_ENV )); then
 fi
 mkdir -p "$RUN_DIR"
 
+# Foutlogboek van deze backend (src/utils/errorLog.js; in de app: Instellingen →
+# Debug → Foutlogboek, alleen niels). Buiten de repo, want deploy.sh rsynct met
+# --delete. De testversie heeft een eigen logboek.
+if (( TEST_ENV )); then
+  export ERROR_LOG_FILE="${GOLDFISH_TEST_ERROR_LOG:-$HOME/.local/state/goldfish/errors-test.jsonl}"
+else
+  export ERROR_LOG_FILE="${GOLDFISH_ERROR_LOG:-$HOME/.local/state/goldfish/errors.jsonl}"
+fi
+mkdir -p "$(dirname "$ERROR_LOG_FILE")"
+
 BOLD=$'\033[1m'; RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; OFF=$'\033[0m'
 step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$OFF"; }
 info() { printf '    %s\n' "$*"; }
@@ -162,8 +172,14 @@ port_busy() { ss -tln 2>/dev/null | grep -q ":$1[[:space:]]"; }
 # De patronen eindigen op `$`: de backend van de testversie heeft $BACKEND_TAG
 # achter zijn commandline en mag door de gewone stapel niet geraakt worden (en
 # andersom).
+# De backend draait onder een bewaker (zie start_backend): die eerst stoppen,
+# anders start hij de backend meteen opnieuw.
+BACKEND_KEEPER_TAG="goldfish-backend-keeper"
+(( TEST_ENV )) && BACKEND_KEEPER_TAG="goldfish-test-backend-keeper"
+
 kill_backend() {
   local killed=0
+  pkill -f "$BACKEND_KEEPER_TAG" 2>/dev/null && info "backendbewaker gestopt"
   if [[ -n "$BACKEND_TAG" ]]; then
     pkill -f "node $REPO_DIR/src/index\.js $BACKEND_TAG\$" 2>/dev/null && killed=1
   else
@@ -190,17 +206,20 @@ close_tunnel() {
 open_tunnel() {
   close_tunnel
   for i in $(seq 1 10); do port_busy "$TUNNEL_PORT" || break; sleep 0.5; done
+  # ServerAlive 5 s × 2: een hangende verbinding (haperende thuislijn, gezien
+  # december 2026) is na ~10 s weg en meteen opnieuw open, in plaats van na
+  # ~45 s. Zolang hij hangt krijgt de backend geen DB en kan niemand inloggen.
   # Argumenten via $1..$3, zodat de commandline van de bewaker zelf niet op
   # TUNNEL_PATTERN matcht (alleen de ssh eronder doet dat).
   ( nohup bash -c '
       while true; do
         echo "[$(date -Is)] tunnel openen"
         ssh -i "$1" -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
-          -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+          -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
           -L "$2:127.0.0.1:5432" "$3"
         rc=$?
-        echo "[$(date -Is)] tunnel weg (exit $rc) — over 5 s opnieuw"
-        sleep 5
+        echo "[$(date -Is)] tunnel weg (exit $rc) — over 2 s opnieuw"
+        sleep 2
       done' "$KEEPER_TAG" "$TUNNEL_KEY" "$TUNNEL_PORT" "$SSH_TARGET" \
       >>"$RUN_DIR/tunnel.log" 2>&1 & ) >/dev/null 2>&1 </dev/null
   for i in $(seq 1 30); do port_busy "$TUNNEL_PORT" && break; sleep 0.5; done
@@ -261,7 +280,9 @@ show_status() {
     || info "tunnel:    niet open$keeper"
   if curl -s --max-time 3 "http://127.0.0.1:$API_PORT/version" >/dev/null 2>&1; then
     local v; v="$(curl -s --max-time 3 "http://127.0.0.1:$API_PORT/version")"
-    info "backend:   :$API_PORT — $v"
+    local bk=""
+    pgrep -f "$BACKEND_KEEPER_TAG" >/dev/null 2>&1 && bk=" (met bewaker)"
+    info "backend:   :$API_PORT$bk — $v"
     # Niet raden uit de tunnel: kijk waar de backend echt heen wijst.
     local db; db="$(backend_db)"
     if [[ "$db" == *":$TUNNEL_PORT" ]]; then
@@ -277,7 +298,11 @@ show_status() {
       info "           → database onbekend (backend-proces niet leesbaar)"
     fi
   else
-    info "backend:   draait niet"
+    if pgrep -f "$BACKEND_KEEPER_TAG" >/dev/null 2>&1; then
+      info "backend:   draait niet, bewaker start hem opnieuw (zie $RUN_DIR/backend.log)"
+    else
+      info "backend:   draait niet"
+    fi
   fi
   curl -s -o /dev/null --max-time 3 "http://127.0.0.1:$WEB_PORT/" 2>/dev/null \
     && info "webapp:    :$WEB_PORT" || info "webapp:    draait niet"
@@ -453,8 +478,33 @@ fi
 # stapel (:3000, goldfish.home.veldhoen.me), en dotenv overschrijft niets.
 if (( TEST_ENV )); then export CORS_ORIGINS="$TS_WEB_URL"; fi
 # shellcheck disable=SC2086  # $BACKEND_TAG is leeg of één woord
+#
+# De backend draait onder een bewaker, net als pm2 op productie: crasht hij,
+# dan start de bewaker hem na een paar seconden opnieuw (na een crash vlak na
+# het starten wacht hij langer, zodat een backend die meteen weer omvalt niet
+# in een kringetje draait). Elke onverwachte stop schrijft hij ook in het
+# foutlogboek, met het staartje van backend.log: zo zie je ook een stop die
+# node zelf niet meer kon loggen (geheugen op, kill -9).
+# Argumenten via $1..$4 ($0 is de tag waaraan kill_backend de bewaker
+# herkent), zodat de commandline van de bewaker niet matcht op de patronen
+# van kill_backend (alleen de node eronder doet dat).
+: >"$RUN_DIR/backend.log"
 ( cd "$REPO_DIR" && PORT="$API_PORT" HOST=127.0.0.1 TRUST_PROXY=1 APP_URL="$TS_API_URL" \
-    nohup node "$REPO_DIR/src/index.js" $BACKEND_TAG >"$RUN_DIR/backend.log" 2>&1 & ) \
+    nohup bash -c '
+      log="$3/backend.log"
+      while true; do
+        echo "[$(date -Is)] backend starten" >>"$log"
+        started=$(date +%s)
+        # shellcheck disable=SC2086  # $2 is leeg of één woord
+        node "$1" $2 >>"$log" 2>&1
+        rc=$?
+        up=$(( $(date +%s) - started ))
+        wait_s=3; (( up < 10 )) && wait_s=30
+        echo "[$(date -Is)] backend gestopt (exit $rc na ${up} s) — over ${wait_s} s opnieuw" >>"$log"
+        python3 "$4" "$rc" "$up" "$wait_s" "$log" 2>/dev/null || true
+        sleep "$wait_s"
+      done' "$BACKEND_KEEPER_TAG" "$REPO_DIR/src/index.js" "$BACKEND_TAG" "$RUN_DIR" \
+        "$REPO_DIR/scripts/log-backend-stop.py" & ) \
   >/dev/null 2>&1 </dev/null
 for i in $(seq 1 15); do
   curl -s --max-time 2 "http://127.0.0.1:$API_PORT/version" >/dev/null 2>&1 && break

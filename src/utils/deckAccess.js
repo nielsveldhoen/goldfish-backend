@@ -66,7 +66,26 @@ export function deckShareColumnsSql(alias, userParam) {
     ${canEditDeckSql(alias, userParam)} AS can_edit,
     ${effectiveInactiveSql(alias, userParam)} AS effective_inactive,
     (SELECT ch.language FROM deck_language_choice ch
-      WHERE ch.deck_id = ${alias}.id AND ch.user_id = ${userParam}) AS chosen_language`;
+      WHERE ch.deck_id = ${alias}.id AND ch.user_id = ${userParam}) AS chosen_language,
+    ${effectiveTagsSql(alias, userParam)} AS effective_tags,
+    ${effectiveCoreOnlySql(alias, userParam)} AS effective_core_only`;
+}
+
+// "Alleen kernkaarten" zoals de kijker hem zette (migratie 064): de eigenaar
+// die van het deck, een ontvanger zijn eigen keuze (niets gekozen = uit).
+export function effectiveCoreOnlySql(alias, userParam) {
+  return `CASE WHEN ${alias}.user_id = ${userParam} THEN ${alias}.core_only
+    ELSE COALESCE((SELECT ch.core_only FROM deck_language_choice ch
+      WHERE ch.deck_id = ${alias}.id AND ch.user_id = ${userParam}), false) END`;
+}
+
+// De tags zoals de kijker ze ziet (migratie 059): de eigenaar die van het
+// deck, een ontvanger zijn eigen (bij het krijgen overgenomen, eventueel
+// vertaald). Zonder eigen rij — kan alleen vóór 059 — die van het deck.
+export function effectiveTagsSql(alias, userParam) {
+  return `CASE WHEN ${alias}.user_id = ${userParam} THEN ${alias}.tags
+    ELSE COALESCE((SELECT ch.tags FROM deck_language_choice ch
+      WHERE ch.deck_id = ${alias}.id AND ch.user_id = ${userParam}), ${alias}.tags) END`;
 }
 
 // LEFT JOIN: een geörphand deck (user_id NULL) moet in élke lijst blijven
@@ -80,8 +99,13 @@ export function ownerJoinSql(alias) {
 // vervangen door de effectieve vlag, hulpkolom eruit. can_edit stuurt in de
 // client álle bewerk-guards (role is puur weergave).
 export function shapeDeckRow(row) {
-  const { effective_inactive, ...deck } = row;
-  return { ...deck, inactive: effective_inactive };
+  const { effective_inactive, effective_tags, effective_core_only, ...deck } = row;
+  return {
+    ...deck,
+    inactive: effective_inactive,
+    ...(effective_tags !== undefined ? { tags: effective_tags } : {}),
+    ...(effective_core_only !== undefined ? { core_only: effective_core_only } : {}),
+  };
 }
 
 // Revoket share-rijen en soft-delete't de progress van de getroffen
@@ -237,4 +261,124 @@ export async function orphanDecks(client, deckIds, ownerId, { withOwnerTombstone
       [deckIds, ownerId]
     );
   }
+}
+
+// ── Eigendom overdragen (besluit Niels 2026-12-17) ───────────────────────
+// Een gedeeld of openbaar deck verdwijnt nooit zolang iemand het volgt: wie
+// het verwijdert (of zijn account) geeft het door. Opvolger: een editor als
+// die er is, anders de volger met de oudste toegang. Geblokkeerde of
+// verwijderde accounts komen niet in aanmerking. Geeft de opvolger terug, of
+// null als er niemand is (dan beslist de aanroeper: weggooien of wees).
+export async function successorFor(client, deckId) {
+  const { rows: [next] } = await client.query(
+    `SELECT s.recipient_id AS id, u.username
+       FROM deck_shares s JOIN users u ON u.id = s.recipient_id
+      WHERE s.deck_id = $1 AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
+        AND u.banned_at IS NULL AND u.deletion_requested_at IS NULL
+      ORDER BY s.can_edit DESC, s.accepted_at ASC, s.created_at ASC
+      LIMIT 1`,
+    [deckId]
+  );
+  return next ?? null;
+}
+
+// Maak `toUserId` eigenaar van het deck, binnen de transactie van de
+// aanroeper. `previous`:
+//   "editor"    — de oude eigenaar blijft als editor (zelf overgedragen);
+//   "tombstone" — de oude eigenaar verwijderde het deck: zijn apparaten ruimen
+//                 het op (ingetrokken rij), zijn voortgang gaat mee weg;
+//   "none"      — account-purge: niets nodig (de users-cascade ruimt op).
+export async function transferOwnership(client, deckId, fromUserId, toUserId, { previous }) {
+  // De nieuwe eigenaar heeft geen deelrij meer nodig (eigenaar = de deck-rij).
+  await client.query(
+    `DELETE FROM deck_shares WHERE deck_id = $1 AND recipient_id = $2`,
+    [deckId, toUserId]
+  );
+  await client.query(
+    `UPDATE decks SET user_id = $2, updated_at = NOW() WHERE id = $1`,
+    [deckId, toUserId]
+  );
+  // Alle overige rijen wijzen naar de nieuwe eigenaar; updated_at zodat de
+  // volgers bij hun volgende sync de nieuwe eigenaarsnaam zien.
+  await client.query(
+    `UPDATE deck_shares SET owner_id = $2, updated_at = NOW() WHERE deck_id = $1`,
+    [deckId, toUserId]
+  );
+  if (fromUserId && previous === "editor") {
+    await client.query(
+      `INSERT INTO deck_shares (deck_id, owner_id, recipient_id, kind, accepted_at, can_edit)
+       VALUES ($1, $2, $3, 'invited', NOW(), true)
+       ON CONFLICT (deck_id, recipient_id) WHERE group_id IS NULL
+       DO UPDATE SET revoked_at = NULL, accepted_at = NOW(), can_edit = true,
+                     owner_id = $2, updated_at = NOW()`,
+      [deckId, toUserId, fromUserId]
+    );
+  }
+  if (fromUserId && previous === "tombstone") {
+    await client.query(
+      `UPDATE user_card_progress SET deleted_at = NOW()
+        WHERE user_id = $2 AND deleted_at IS NULL
+          AND card_id IN (SELECT id FROM cards WHERE deck_id = $1)`,
+      [deckId, fromUserId]
+    );
+    await client.query(
+      `INSERT INTO deck_shares (deck_id, owner_id, recipient_id, kind, accepted_at, revoked_at)
+       VALUES ($1, $2, $3, 'invited', NOW(), NOW())
+       ON CONFLICT (deck_id, recipient_id) WHERE group_id IS NULL
+       DO UPDATE SET revoked_at = NOW(), updated_at = NOW()`,
+      [deckId, toUserId, fromUserId]
+    );
+  }
+}
+
+// ── Toegang houden bij groepen (besluit Niels 2026-12-17) ────────────────
+// Gebruikers verliezen nooit de toegang tot een deck dat met ze gedeeld is.
+// Gaat een groep weg, verlaat iemand hem of gaat een deck uit de catalogus,
+// dan wordt de groepsdeling een gewone deling. Alleen een groepsrij naast een
+// andere actieve toegang (of een nog niet geaccepteerde) verdwijnt gewoon.
+// Zelfde selectors als revokeShares; geeft (net als die) de paren terug die
+// toegang verloren — dat zijn er dus nooit.
+export async function detachGroupShares(client, { groupId, deckId, deckIds, recipientId } = {}) {
+  if (!groupId) throw new Error("detachGroupShares: groupId is required");
+  if (deckIds && deckIds.length === 0) return [];
+  const conds = ["s.revoked_at IS NULL", "s.group_id = $1"];
+  const params = [groupId];
+  if (deckId) { params.push(deckId); conds.push(`s.deck_id = $${params.length}`); }
+  if (deckIds) { params.push(deckIds); conds.push(`s.deck_id = ANY($${params.length}::uuid[])`); }
+  if (recipientId) { params.push(recipientId); conds.push(`s.recipient_id = $${params.length}`); }
+  const { rows } = await client.query(
+    `SELECT s.id, s.deck_id, s.recipient_id, s.accepted_at, s.can_edit, s.inactive,
+            EXISTS (SELECT 1 FROM deck_shares o
+                     WHERE o.deck_id = s.deck_id AND o.recipient_id = s.recipient_id
+                       AND o.id <> s.id AND o.revoked_at IS NULL AND o.accepted_at IS NOT NULL
+                       AND (o.group_id IS NULL OR o.group_id <> $1)) AS other_access
+       FROM deck_shares s
+      WHERE ${conds.join(" AND ")}
+      FOR UPDATE OF s`,
+    params
+  );
+  for (const r of rows) {
+    if (r.accepted_at === null || r.other_access) {
+      await client.query(
+        `UPDATE deck_shares SET revoked_at = NOW(), updated_at = NOW() WHERE id = $1`, [r.id]);
+      continue;
+    }
+    // Een oude (ingetrokken) directe rij bestaat misschien al: die hergebruiken.
+    const { rowCount } = await client.query(
+      `UPDATE deck_shares
+          SET revoked_at = NULL, accepted_at = COALESCE(accepted_at, NOW()), can_edit = $3,
+              inactive = $4, updated_at = NOW()
+        WHERE deck_id = $1 AND recipient_id = $2 AND group_id IS NULL`,
+      [r.deck_id, r.recipient_id, r.can_edit, r.inactive]
+    );
+    if (rowCount > 0) {
+      await client.query(`DELETE FROM deck_shares WHERE id = $1`, [r.id]);
+    } else {
+      await client.query(
+        `UPDATE deck_shares SET group_id = NULL, kind = 'invited', updated_at = NOW() WHERE id = $1`,
+        [r.id]
+      );
+    }
+  }
+  return [];
 }

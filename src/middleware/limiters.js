@@ -109,6 +109,22 @@ export const inviteLimiter = make("invite", {
   perUser: true,
 });
 
+// Een uitnodigingslink bekijken (zonder login). Per IP, en ruimer dan /auth:
+// een hele klas opent dezelfde link achter één adres. De code is 128 bits, dus
+// raden is geen zorg.
+export const invitePreviewLimiter = make("invite_preview", {
+  max: 200,
+  message: "Too many requests, try again later",
+});
+
+// Kaarten en decks melden (routes/flags.js). Per gebruiker: elke melding
+// komt op de Te doen-lijst van alle editors, dus spammen kost hen werk.
+export const flagLimiter = make("flag", {
+  max: 60,
+  message: "Too many reports, try again later",
+  perUser: true,
+});
+
 // AI-calls (jobs starten, inzichtsessies, antwoorden laten beoordelen). Per
 // gebruiker. Dit remt alleen het tempo; het kostenplafond is de dagcap in
 // config/products.js (een in-memory limiter is geen plafond).

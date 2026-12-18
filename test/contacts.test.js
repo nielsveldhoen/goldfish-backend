@@ -68,7 +68,7 @@ describe("Contacten-feature", () => {
     assert.equal(invite.status, 201);
     assert.equal(invite.body.status, "pending_outgoing");
     assert.equal(invite.body.user_id, B.id);
-    assert.equal(invite.body.email, B.email);
+    assert.equal("email" in invite.body, false, "geen e-mailadres van de ander");
     const relId = invite.body.id;
     assert.ok(relId);
 
@@ -92,7 +92,8 @@ describe("Contacten-feature", () => {
     assert.equal(bList.body.length, 1);
     assert.equal(bList.body[0].status, "pending_incoming");
     assert.equal(bList.body[0].user_id, A.id);
-    assert.equal(bList.body[0].email, A.email);
+    assert.equal(bList.body[0].username, A.username);
+    assert.equal("email" in bList.body[0], false);
 
     // 2. B accepteert.
     connA.events.length = 0;

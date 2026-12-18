@@ -17,8 +17,9 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Bouwt het contact-object zoals de client het verwacht, berekend t.o.v. de
 // gebruiker `viewerId` die het ontvangt. `row` is een join van contacts met de
-// ANDERE gebruiker (velden other_id/other_username/other_email al meegeselecteerd
-// door de query hieronder).
+// ANDERE gebruiker (other_id/other_username, al meegeselecteerd door de query
+// hieronder). Bewust zonder e-mailadres: de gebruikersnaam is genoeg, en wie je
+// uitnodigt hoeft jouw adres niet te krijgen (besluit Niels 2026-12-16).
 //
 // status-afleiding t.o.v. viewer:
 //   accepted                → "accepted"
@@ -40,20 +41,18 @@ function toContactObject(row, viewerId) {
     id: row.id,
     user_id: otherId,
     username: row.other_username,
-    email: row.other_email,
     status,
     created_at: row.created_at,
   };
 }
 
 // Haalt één contact-rij op, samen met de gegevens van de ANDERE gebruiker t.o.v.
-// `viewerId`. Retourneert de rij (met other_username/other_email) of undefined.
+// `viewerId`. Retourneert de rij (met other_username) of undefined.
 async function fetchContactRow(client, id, viewerId) {
   const { rows } = await client.query(
     `SELECT c.*,
             other.id       AS other_id,
-            other.username AS other_username,
-            other.email    AS other_email
+            other.username AS other_username
        FROM contacts c
        JOIN users other
          ON other.id = CASE WHEN c.requester_id = $2 THEN c.addressee_id ELSE c.requester_id END
@@ -71,8 +70,7 @@ export async function fetchContactObjects(db, userId) {
   const { rows } = await db.query(
     `SELECT c.*,
             other.id       AS other_id,
-            other.username AS other_username,
-            other.email    AS other_email
+            other.username AS other_username
        FROM contacts c
        JOIN users other
          ON other.id = CASE WHEN c.requester_id = $1 THEN c.addressee_id ELSE c.requester_id END
@@ -81,6 +79,27 @@ export async function fetchContactObjects(db, userId) {
     [userId]
   );
   return rows.map((row) => toContactObject(row, userId));
+}
+
+// Realtime: elk device krijgt het object zoals GET /contacts het voor díe
+// gebruiker zou teruggeven. Retourneert dat van de afzender.
+async function announceInvited({ id, requester_id, addressee_id }) {
+  const mine = toContactObject(await fetchContactRow(pool, id, requester_id), requester_id);
+  const theirs = toContactObject(await fetchContactRow(pool, id, addressee_id), addressee_id);
+  broadcast(addressee_id, "contact_invited", [theirs]);
+  broadcast(requester_id, "contact_invited", [mine]);
+  return mine;
+}
+
+// Contactverzoek op user-id (routes/invites.js). Null als er al een relatie is.
+export async function requestContact(requesterId, addresseeId) {
+  const { rows } = await pool.query(
+    `INSERT INTO contacts (requester_id, addressee_id, status)
+     VALUES ($1, $2, 'pending')
+     ON CONFLICT DO NOTHING RETURNING *`,
+    [requesterId, addresseeId]
+  );
+  return rows.length === 0 ? null : announceInvited(rows[0]);
 }
 
 // ========================
@@ -119,7 +138,7 @@ router.post("/", authMiddleware, inviteLimiter, async (req, res) => {
     // 1. Zoek de doelgebruiker (case-insensitief; e-mails worden bij register
     //    al lowercase opgeslagen, LOWER() maakt het robuust tegen oude data).
     const target = await client.query(
-      `SELECT id, username, email FROM users WHERE LOWER(email) = $1`,
+      `SELECT id FROM users WHERE LOWER(email) = $1`,
       [emailNormalized]
     );
 
@@ -161,35 +180,8 @@ router.post("/", authMiddleware, inviteLimiter, async (req, res) => {
 
     await client.query("COMMIT");
 
-    const contact = inserted.rows[0];
-
-    // Rij verrijkt met de gegevens van beide kanten, zodat we per perspectief
-    // het juiste object kunnen bouwen.
-    const requesterView = {
-      ...contact,
-      other_username: other.username,
-      other_email: other.email,
-    };
-
-    // Voor het addressee-perspectief hebben we de gegevens van de afzender (ik)
-    // nodig als "andere" persoon.
-    const meRes = await pool.query(
-      `SELECT username, email FROM users WHERE id = $1`,
-      [req.user.id]
-    );
-    const me = meRes.rows[0];
-    const addresseeView = {
-      ...contact,
-      other_username: me.username,
-      other_email: me.email,
-    };
-
-    // Realtime: elk device krijgt het object zoals GET /contacts het voor díe
-    // gebruiker zou teruggeven.
-    broadcast(other.id, "contact_invited", [toContactObject(addresseeView, other.id)]);
-    broadcast(req.user.id, "contact_invited", [toContactObject(requesterView, req.user.id)]);
-
-    res.status(201).json(toContactObject(requesterView, req.user.id));
+    const contact = await announceInvited(inserted.rows[0]);
+    res.status(201).json(contact);
   } catch (err) {
     await client.query("ROLLBACK");
     // Race: unique-index-violation ondanks de check hierboven → already_exists.

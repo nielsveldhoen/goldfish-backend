@@ -88,6 +88,37 @@ describe("talen voor spraak", () => {
     assert.equal((await liveProgress(tagged.id))[0]?.stable_score, 7);
   });
 
+  test("antwoordtaal niet uit de vraag: vermelding erachter; altijd één antwoordtaal", async () => {
+    const plain = await createCardWith(deck.id, "Zij was thuis.", "Она је била код куће.");
+    const clear = await createCardWith(deck.id, "Vertaal naar het Servisch: ja", "da");
+    await createProgressWith(owner.id, plain.id, { stable: 5 });
+    setFakeHandler(({ task, data }) => {
+      if (task !== "languages") return undefined;
+      const byQ = Object.fromEntries(data.cards.map((c) => [c.question, c.ref]));
+      return {
+        changes: [
+          { ref: byQ["Zij was thuis."], question: "Zij was thuis.", answer: "Она је била код куће.",
+            question_language: "nl", answer_languages: ["sr", "nl"], answer_hint: "in het Servisch", note: "hint" },
+          // Staat er al: niet nog eens.
+          { ref: byQ["Vertaal naar het Servisch: ja"], question: "Vertaal naar het Servisch: ja", answer: "da",
+            question_language: "nl", answer_languages: ["sr"], answer_hint: "Servisch", note: "dubbel" },
+        ],
+      };
+    });
+    const { proposals } = await runJob({ deck_id: deck.id, kind: "languages", card_ids: [plain.id, clear.id] });
+    assert.equal(proposals.length, 1, JSON.stringify(proposals.map((p) => p.payload)));
+    const p = proposals[0];
+    assert.equal(p.source_card_ids[0], plain.id);
+    assert.equal(p.payload.question, "Zij was thuis. (in het Servisch)");
+    // Eén antwoordtaal (sr = deckstandaard: niets eigens).
+    assert.equal(p.payload.speech, null);
+    assert.equal(p.payload.tags_only, true);
+    const res = await request(app).post(`/v2/ai/proposals/${p.id}/accept`).set(auth(ownerToken))
+      .send({ keep_scores: false });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal((await liveProgress(plain.id))[0]?.stable_score, 5);
+  });
+
   test("zonder opdracht mag; zonder kaarten niet", async () => {
     const c = await createCardWith(deck.id, "vraag", "antwoord");
     const ok = await request(app).post("/v2/ai/jobs").set(auth(ownerToken))

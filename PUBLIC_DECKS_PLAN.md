@@ -189,7 +189,7 @@ Tests (voor zover ze nog niet bestaan in `test/`):
 
 - Eigen publieke decks tonen in de bibliotheek (nu uitgesloten door
   `d.user_id <> $1`) — evt. later met "eigen deck"-label.
-- Populariteit/sortering (volgers-aantal, ratings), categorieën,
+- Sortering van zoekresultaten op populariteit, ratings, categorieën,
   publieke profielen.
 - Edit-rechten voor anonieme volgers — bewust niet: edit loopt via
   contact-share/groep (requirement 2).
@@ -224,3 +224,10 @@ Tests (voor zover ze nog niet bestaan in `test/`):
    eigenaar uiteraard nog wel (soft-delete → tombstone bij alle
    volgers). Vermelden we dit in de bevestigingsdialoog als de enige
    "uitweg"? Default: ja, één zin.
+
+## Meest gevolgd (2026-12-14)
+
+Besluit Niels: zonder zoekterm toont de bibliotheek de max. 50 meest gevolgde
+publieke decks, zodat er altijd iets zichtbaar is. Ranglijst = wekelijkse
+momentopname (`popular_decks`, migratie 061, `GET /decks/public/popular`);
+de zoekregel "geen ongefilterde catalogus" blijft voor `GET /decks/public`.

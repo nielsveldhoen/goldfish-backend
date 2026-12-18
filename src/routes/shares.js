@@ -8,8 +8,11 @@ import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { inviteLimiter, publicSearchLimiter } from "../middleware/limiters.js";
 import { broadcast, broadcastDeck } from "../ws.js";
-import { LIMITS } from "../utils/validate.js";
+import { LIMITS, invalidTags, cleanTags } from "../utils/validate.js";
+import { isDeckLanguage } from "../ai/language.js";
+import { setLanguageChoice } from "../utils/translations.js";
 import { isDeckOwnerSql, revokeShares } from "../utils/deckAccess.js";
+import { GOLDFISH_USER_ID, isAdmin } from "./admin.js";
 
 const router = express.Router();
 
@@ -48,7 +51,7 @@ router.post("/decks/:id/share", authMiddleware, inviteLimiter, async (req, res) 
 
     // Alleen de eigenaar deelt; onbekend/andermans deck → 404 (zoals PUT).
     const deckCheck = await client.query(
-      `SELECT d.id, d.title FROM decks d
+      `SELECT d.id, d.title, d.blocked_at FROM decks d
        WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL
          AND ${notTopoCollectionSql("d")}`,
       [id, req.user.id]
@@ -56,6 +59,11 @@ router.post("/decks/:id/share", authMiddleware, inviteLimiter, async (req, res) 
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
+    }
+    // Geblokkeerd door een moderator (migratie 066): eerst vrijgave.
+    if (deckCheck.rows[0].blocked_at) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Deck is blocked", code: "deck_blocked" });
     }
 
     // Delen kan alleen met een wederzijds geaccepteerd contact — dat is de
@@ -201,12 +209,32 @@ router.delete("/decks/:id/share/:recipient_id", authMiddleware, async (req, res)
     // deck-rij is de waarheid). Deck mag soft-deleted zijn: intrekken van een
     // share op een verwijderd deck is gewoon opruimen.
     const deckCheck = await client.query(
-      `SELECT d.id FROM decks d WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")}`,
+      `SELECT d.id, d.deleted_at FROM decks d WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")}`,
       [id, req.user.id]
     );
     if (deckCheck.rowCount === 0) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Share not found" });
+    }
+    // Wie het deck eenmaal heeft, verliest het nooit (besluit Niels
+    // 2026-12-17): alleen een nog niet geaccepteerde uitnodiging (of een
+    // directe deling naast een groepsdeling) is in te trekken. Editrechten intrekken kan wel (PUT /decks/:id/permissions).
+    if (!deckCheck.rows[0].deleted_at) {
+      const { rowCount: accepted } = await client.query(
+        `SELECT 1 FROM deck_shares
+          WHERE deck_id = $1 AND recipient_id = $2 AND group_id IS NULL
+            AND revoked_at IS NULL AND accepted_at IS NOT NULL
+            -- Draagt een groepsdeling de toegang nog, dan verliest niemand iets.
+            AND NOT EXISTS (
+              SELECT 1 FROM deck_shares g
+               WHERE g.deck_id = $1 AND g.recipient_id = $2 AND g.group_id IS NOT NULL
+                 AND g.revoked_at IS NULL AND g.accepted_at IS NOT NULL)`,
+        [id, recipient_id]
+      );
+      if (accepted) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Access cannot be revoked", code: "access_permanent" });
+      }
     }
 
     // Alleen de directe rij (invited/subscribed); groepsshares beheert de
@@ -480,8 +508,8 @@ router.get("/decks/public", authMiddleware, publicSearchLimiter, async (req, res
   }
 
   // Zonder zoekterm geen catalogus (PUBLIC_DECKS_PLAN.md): browsen door
-  // álle publieke decks is de duurste variant van deze query en de client
-  // toont bewust geen standaardlijst. Minimaal 2 tekens, net als de client.
+  // álle publieke decks is de duurste variant van deze query; zonder zoekterm
+  // toont de client GET /decks/public/popular. Minimaal 2 tekens, net als de client.
   const term = typeof search === "string" ? search.trim() : "";
   if (term.length < 2) {
     return res.status(400).json({ error: "search_required" });
@@ -494,8 +522,15 @@ router.get("/decks/public", authMiddleware, publicSearchLimiter, async (req, res
   params.push(limit, offset);
 
   try {
+    // Goldfish-decks voorlopig alleen voor beheerders (zie routes/admin.js).
+    const goldfishCond = (await isAdmin(req.user.id))
+      ? "" : `AND d.user_id <> '${GOLDFISH_USER_ID}'`;
     const { rows } = await pool.query(
-      `SELECT d.id, d.title, d.description, d.tags, d.created_at,
+      `SELECT d.id, d.title, d.description, d.tags, d.created_at, d.language,
+              -- Klare vertalingen: het deck kan meteen als vertaling gevolgd
+              -- worden (POST /decks/:id/follow { language }).
+              ARRAY(SELECT t.key FROM jsonb_each(COALESCE(d.translations, '{}'::jsonb)) t
+                     WHERE t.value->>'status' = 'ready' ORDER BY t.key) AS translation_languages,
               u.username AS owner_username,
               (SELECT COUNT(*) FROM cards c
                WHERE c.deck_id = d.id AND c.deleted_at IS NULL) AS card_count
@@ -503,7 +538,9 @@ router.get("/decks/public", authMiddleware, publicSearchLimiter, async (req, res
        JOIN users u ON u.id = d.user_id
        WHERE d.is_public = true
          AND d.deleted_at IS NULL
+         AND d.blocked_at IS NULL
          AND d.user_id <> $1
+         ${goldfishCond}
          ${searchCond}
        ORDER BY d.created_at DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -518,13 +555,120 @@ router.get("/decks/public", authMiddleware, publicSearchLimiter, async (req, res
 });
 
 // ========================
+// GET /decks/public/popular — meest gevolgde publieke decks
+// ========================
+// Zonder zoekterm toont de bibliotheek deze lijst, zodat er altijd iets te
+// zien is (migratie 061). De ranglijst is een globale momentopname in
+// popular_decks die hooguit 1x per week opnieuw wordt berekend (lui: door het
+// eerste verzoek na 7 dagen). Bij gelijk aantal volgers gaan nieuwere decks
+// voor, zodat ook decks zonder volgers de lijst vullen. Per gebruiker wordt bij
+// het lezen gefilterd (eigen decks, goldfish-decks voor niet-beheerders,
+// inmiddels verwijderd); daarom staan er meer dan 50 in de momentopname.
+const POPULAR_MAX = 50;
+const POPULAR_SNAPSHOT_SIZE = 150;
+const POPULAR_MAX_AGE = "7 days";
+// Vaste sleutel voor pg_advisory_xact_lock: één herberekening tegelijk.
+const POPULAR_LOCK_KEY = 61061;
+
+// Levert (rank, deck_id, follower_count) — rank 1 = meest gevolgd.
+const RANKING_SQL = `
+  SELECT ROW_NUMBER() OVER (ORDER BY f.follower_count DESC, f.created_at DESC, f.deck_id)::int AS rank,
+         f.deck_id, f.follower_count
+  FROM (SELECT d.id AS deck_id, d.created_at,
+               (SELECT COUNT(*)::int FROM deck_shares s
+                WHERE s.deck_id = d.id AND s.kind = 'subscribed'
+                  AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL) AS follower_count
+        FROM decks d
+        WHERE d.is_public = true AND d.deleted_at IS NULL AND d.blocked_at IS NULL) f
+  ORDER BY rank
+  LIMIT ${POPULAR_SNAPSHOT_SIZE}`;
+
+// Rekent de momentopname opnieuw uit als die leeg of ouder dan 7 dagen is.
+// Gelijktijdige verzoeken wachten op het slot en zien daarna een verse lijst.
+async function refreshPopularIfStale() {
+  const stale = `SELECT NOT EXISTS (SELECT 1 FROM popular_decks
+                   WHERE computed_at > NOW() - interval '${POPULAR_MAX_AGE}') AS stale`;
+  if (!(await pool.query(stale)).rows[0].stale) return;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [POPULAR_LOCK_KEY]);
+    if ((await client.query(stale)).rows[0].stale) {
+      await client.query("DELETE FROM popular_decks");
+      await client.query(
+        `INSERT INTO popular_decks (rank, deck_id, follower_count, computed_at)
+         SELECT r.rank, r.deck_id, r.follower_count, NOW()
+         FROM (${RANKING_SQL}) r`
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+router.get("/decks/public/popular", authMiddleware, publicSearchLimiter, async (req, res) => {
+  try {
+    const goldfishCond = (await isAdmin(req.user.id))
+      ? "" : `AND d.user_id <> '${GOLDFISH_USER_ID}'`;
+
+    // Zonder migratie 061 (tabel ontbreekt, 42P01): live uitrekenen, niet
+    // opslaan — zo breekt de bibliotheek niet vóór de migratie.
+    let source = "popular_decks";
+    try {
+      await refreshPopularIfStale();
+    } catch (err) {
+      if (err.code !== "42P01") throw err;
+      source = `(${RANKING_SQL})`;
+    }
+
+    const { rows } = await pool.query(
+      `SELECT d.id, d.title, d.description, d.tags, d.created_at, d.language,
+              ARRAY(SELECT t.key FROM jsonb_each(COALESCE(d.translations, '{}'::jsonb)) t
+                     WHERE t.value->>'status' = 'ready' ORDER BY t.key) AS translation_languages,
+              u.username AS owner_username,
+              (SELECT COUNT(*) FROM cards c
+               WHERE c.deck_id = d.id AND c.deleted_at IS NULL) AS card_count,
+              p.follower_count
+       FROM ${source} p
+       JOIN decks d ON d.id = p.deck_id
+       JOIN users u ON u.id = d.user_id
+       WHERE d.is_public = true
+         AND d.deleted_at IS NULL
+         AND d.blocked_at IS NULL
+         AND d.user_id <> $1
+         ${goldfishCond}
+       ORDER BY p.rank
+       LIMIT ${POPULAR_MAX}`,
+      [req.user.id]
+    );
+
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ========================
 // POST /decks/:id/follow — publiek deck volgen
 // ========================
+//
+// Body (optioneel): { language } — het deck meteen als die vertaling volgen:
+// taalkeuze plus de tags in die taal (migratie 059).
 router.post("/decks/:id/follow", authMiddleware, async (req, res) => {
   const { id } = req.params;
+  const language = req.body?.language ?? null;
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
+  }
+  if (language !== null && (typeof language !== "string" || !isDeckLanguage(language))) {
+    return res.status(400).json({ error: "language must be a language code or null" });
   }
 
   const client = await pool.connect();
@@ -534,13 +678,22 @@ router.post("/decks/:id/follow", authMiddleware, async (req, res) => {
     // Alleen levende, publieke decks van iemand anders; anders 404 (geen
     // onderscheid tussen "bestaat niet" en "niet publiek").
     const deckCheck = await client.query(
-      `SELECT user_id FROM decks
-       WHERE id = $1 AND is_public = true AND deleted_at IS NULL AND user_id <> $2`,
+      `SELECT user_id, language, translations FROM decks
+       WHERE id = $1 AND is_public = true AND deleted_at IS NULL AND blocked_at IS NULL
+         AND user_id <> $2`,
       [id, req.user.id]
     );
-    if (deckCheck.rowCount === 0) {
+    // Goldfish-decks voorlopig alleen voor beheerders (zie routes/admin.js).
+    if (deckCheck.rowCount === 0
+        || (deckCheck.rows[0].user_id === GOLDFISH_USER_ID && !(await isAdmin(req.user.id, client)))) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
+    }
+    // De brontaal = geen vertaling; een andere taal moet er al zijn.
+    const chosen = language === null || language === deckCheck.rows[0].language ? null : language;
+    if (chosen !== null && !deckCheck.rows[0].translations?.[chosen]) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "No such translation", code: "translation_not_found" });
     }
 
     // Her-volgen na revoke/unfollow reset het edit-recht (zelfde regel als
@@ -556,10 +709,15 @@ router.post("/decks/:id/follow", authMiddleware, async (req, res) => {
        RETURNING *`,
       [id, deckCheck.rows[0].user_id, req.user.id]
     );
+    if (language !== null) await setLanguageChoice(client, req.user.id, id, chosen);
+    const { rows: [ch] } = await client.query(
+      `SELECT language, tags FROM deck_language_choice WHERE user_id = $1 AND deck_id = $2`,
+      [req.user.id, id]
+    );
 
     await client.query("COMMIT");
 
-    res.status(201).json(share.rows[0]);
+    res.status(201).json({ ...share.rows[0], chosen_language: ch?.language ?? null, tags: ch?.tags ?? null });
   } catch (err) {
     await client.query("ROLLBACK");
     console.error(err);
@@ -608,41 +766,105 @@ router.delete("/decks/:id/follow", authMiddleware, async (req, res) => {
 });
 
 // ========================
-// PUT /decks/:id/share-state — archiefvlag van de ONTVANGER
+// PUT /decks/:id/share-state — deckstatus van de ONTVANGER
 // ========================
-// Het enige dat een recipient aan een gedeeld deck "schrijft". Zet de vlag op
-// al zijn actieve share-rijen tegelijk (contact- én groepsbron), zodat de
-// effectieve inactive (bool_and) eenduidig blijft.
+// Body: { inactive?: bool, core_only?: bool }, minstens één. De archiefvlag
+// komt op al zijn actieve share-rijen tegelijk (contact- én groepsbron), zodat
+// de effectieve inactive (bool_and) eenduidig blijft; "alleen kernkaarten"
+// staat bij zijn taalkeuze en eigen tags (migratie 064). De eigenaar merkt er
+// niets van.
 router.put("/decks/:id/share-state", authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { inactive } = req.body;
+  const { inactive, core_only } = req.body ?? {};
 
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
   }
-  if (typeof inactive !== "boolean") {
-    return res.status(400).json({ error: "inactive must be a boolean" });
+  if (inactive === undefined && core_only === undefined) {
+    return res.status(400).json({ error: "inactive or core_only is required" });
+  }
+  for (const [name, v] of Object.entries({ inactive, core_only })) {
+    if (v !== undefined && typeof v !== "boolean") {
+      return res.status(400).json({ error: `${name} must be a boolean` });
+    }
   }
 
   try {
+    // Eén statement: beide vlaggen landen samen of geen van beide.
     const result = await pool.query(
-      `UPDATE deck_shares
-       SET inactive = $1, updated_at = NOW()
-       WHERE deck_id = $2 AND recipient_id = $3
-         AND revoked_at IS NULL AND accepted_at IS NOT NULL
-       RETURNING deck_id, inactive`,
-      [inactive, id, req.user.id]
+      `WITH s AS (
+         UPDATE deck_shares
+         SET inactive = COALESCE($1::boolean, inactive), updated_at = NOW()
+         WHERE deck_id = $2 AND recipient_id = $3
+           AND revoked_at IS NULL AND accepted_at IS NOT NULL
+         RETURNING deck_id
+       ), c AS (
+         INSERT INTO deck_language_choice (user_id, deck_id, language, core_only)
+         SELECT $3, $2, NULL, $4::boolean
+          WHERE $4::boolean IS NOT NULL AND EXISTS (SELECT 1 FROM s)
+         ON CONFLICT (user_id, deck_id) DO UPDATE
+           SET core_only = EXCLUDED.core_only, updated_at = NOW()
+       )
+       SELECT deck_id FROM s`,
+      [inactive ?? null, id, req.user.id, core_only ?? null]
     );
 
     if (result.rowCount === 0) {
       return res.status(404).json({ error: "Deck not found" });
     }
 
-    // Andere devices van de recipient zien de vlag via de sync (share.updated_at
+    const state = {
+      ...(inactive !== undefined ? { inactive } : {}),
+      ...(core_only !== undefined ? { core_only } : {}),
+    };
+    // Andere devices van de recipient zien de status via de sync (share.updated_at
     // valt in de delta) — en direct via een lichte deck_updated-hint.
-    broadcast(req.user.id, "shared_deck_state", [{ id, inactive }]);
+    broadcast(req.user.id, "shared_deck_state", [{ id, ...state }]);
 
-    res.json({ deck_id: id, inactive });
+    res.json({ deck_id: id, ...state });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ========================
+// PUT /decks/:id/my-tags — eigen tags op een deck van een ander
+// ========================
+// Migratie 059: een ontvanger bepaalt zijn eigen tags; die van de eigenaar
+// veranderen er niets meer aan. Body: { tags: [...] }.
+router.put("/decks/:id/my-tags", authMiddleware, async (req, res) => {
+  const { id } = req.params;
+  const { tags } = req.body ?? {};
+
+  if (!UUID_RE.test(id)) {
+    return res.status(404).json({ error: "Deck not found" });
+  }
+  const invalid = tags === null || tags === undefined ? "tags must be an array of strings" : invalidTags(tags);
+  if (invalid) return res.status(400).json({ error: invalid });
+  const clean = cleanTags(tags);
+
+  try {
+    const access = await pool.query(
+      `SELECT 1 FROM deck_shares s JOIN decks d ON d.id = s.deck_id
+       WHERE s.deck_id = $1 AND s.recipient_id = $2 AND d.deleted_at IS NULL
+         AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
+       LIMIT 1`,
+      [id, req.user.id]
+    );
+    if (access.rowCount === 0) {
+      return res.status(404).json({ error: "Deck not found" });
+    }
+    await pool.query(
+      `INSERT INTO deck_language_choice (user_id, deck_id, language, tags, tags_edited)
+       VALUES ($1, $2, NULL, $3, true)
+       ON CONFLICT (user_id, deck_id) DO UPDATE SET tags = EXCLUDED.tags, tags_edited = true,
+         updated_at = NOW()`,
+      [req.user.id, id, clean]
+    );
+    // Andere devices: zelfde lichte melding als de archiefvlag.
+    broadcast(req.user.id, "shared_deck_state", [{ id, tags: clean }]);
+    res.json({ deck_id: id, tags: clean });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });

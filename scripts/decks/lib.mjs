@@ -31,7 +31,16 @@ async function politeFetch(url, opts = {}, minGapMs = 1000) {
   if (wait > 0) await sleep(wait);
   for (let attempt = 0; ; attempt++) {
     lastHost[host] = Date.now();
-    const res = await fetch(url, { ...opts, headers: { "User-Agent": UA, ...(opts.headers ?? {}) } });
+    let res;
+    try {
+      res = await fetch(url, { ...opts, headers: { "User-Agent": UA, ...(opts.headers ?? {}) } });
+    } catch (e) {
+      // Netwerkstoring (time-out, geen route): even wachten en opnieuw.
+      if (attempt >= 4) throw e;
+      console.warn(`  netwerkfout op ${host} (${e.cause?.code ?? e.message}), opnieuw over ${10 * 2 ** attempt}s`);
+      await sleep(10_000 * 2 ** attempt);
+      continue;
+    }
     if (res.ok) return res;
     if ((res.status === 429 || res.status >= 500) && attempt < 4) {
       const ra = Number(res.headers.get("retry-after")) || 5 * 2 ** attempt;

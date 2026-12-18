@@ -446,3 +446,22 @@ describe("kaarten in één taal", () => {
     assert.equal(stranger_.status, 404);
   });
 });
+
+describe("kaarten ophalen houdt de vertaling", () => {
+  test("GET /review/deck geeft de vertaling in de gekozen taal mee, en alleen die", async () => {
+    const { deck, cards } = await makeDeck({ cards: 1 });
+    assert.equal((await translate(owner, deck.id, "fr")).status, 202);
+    assert.equal((await translate(owner, deck.id, "de")).status, 202);
+    const choose = await request(app).put(`/v2/translations/choice/${deck.id}`).set(auth(reader))
+      .send({ language: "fr" });
+    assert.equal(choose.status, 200);
+    const res = await request(app).get(`/v2/review/deck/${deck.id}`).set(auth(reader));
+    assert.equal(res.status, 200);
+    const row = res.body.find((c) => c.id === cards[0].id);
+    assert.deepEqual(Object.keys(row.translations), ["fr"]);
+    assert.equal(row.translations.fr.question, "[fr] Vraag 0");
+    // In de bron: geen vertalingen.
+    const own = await request(app).get(`/v2/review/deck/${deck.id}`).set(auth(owner));
+    assert.equal(own.body.find((c) => c.id === cards[0].id).translations, null);
+  });
+});

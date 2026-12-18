@@ -14,6 +14,8 @@ import {
   shapeDeckRow,
   orphanDecks,
   canEditDeckSql,
+  successorFor,
+  transferOwnership,
 } from "../utils/deckAccess.js";
 import {
   parseBlocks,
@@ -214,12 +216,19 @@ router.put("/:id", authMiddleware, async (req, res) => {
     // de client één deck-vorm kent (óók in de 409-current).
     const shape = (row) => ({ ...row, role: "owner", owner_username, can_edit: true, chosen_language });
 
-    // Publiek maken is onomkeerbaar (PUBLIC_DECKS_PLAN.md): de UI biedt geen
-    // uit-knop, en ook een directe API-call mag een eenmaal publiek deck niet
-    // terug privé zetten. true → true blijft idempotent oké.
+    // Publiek maken is onomkeerbaar zodra iemand het deck volgt of het met
+    // iemand gedeeld is: gebruikers verliezen nooit hun toegang (besluit
+    // Niels 2026-12-17). Zonder volgers mag het terug naar privé.
     if (deck.is_public && is_public === false) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ error: "is_public_irreversible" });
+      const { rows: [f] } = await client.query(
+        `SELECT count(*)::int AS n FROM deck_shares
+          WHERE deck_id = $1 AND revoked_at IS NULL AND accepted_at IS NOT NULL`,
+        [id]
+      );
+      if (f.n > 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "is_public_irreversible", followers: f.n });
+      }
     }
 
     if (client_updated_at && deck.updated_at > new Date(client_updated_at)) {
@@ -251,7 +260,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
        RETURNING *`,
       [
         title ?? deck.title,
-        description !== undefined ? description : deck.description,
+        // Leeg (of alleen spaties) = geen beschrijving.
+        description !== undefined ? (description?.trim() || null) : deck.description,
         is_public ?? deck.is_public,
         tags !== undefined ? tags : deck.tags,
         inactive !== undefined ? inactive : deck.inactive,
@@ -523,13 +533,25 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     const subscribers = subs.rows[0].n;
 
     if (subscribers > 0) {
-      await orphanDecks(client, [id], req.user.id, { withOwnerTombstone: true });
+      // Gevolgd: het deck gaat naar een editor, anders de oudste volger
+      // (besluit Niels 2026-12-17). Alleen zonder geschikte opvolger (alle
+      // volgers geblokkeerd of in verwijdering) wordt het een wees.
+      const next = await successorFor(client, id);
+      if (next) {
+        await transferOwnership(client, id, req.user.id, next.id, { previous: "tombstone" });
+      } else {
+        await orphanDecks(client, [id], req.user.id, { withOwnerTombstone: true });
+      }
       await client.query("COMMIT");
 
-      // Eigen devices ruimen het deck op; subscribers krijgen géén removal —
-      // hun eerstvolgende sync levert het deck met owner_username = NULL.
+      // Eigen devices ruimen het deck op; de volgers houden het en zien bij
+      // hun volgende sync de nieuwe eigenaar.
       broadcast(req.user.id, "deck_removed", [{ id }]);
-      return res.json({ message: "Deck released", orphaned: true, subscribers });
+      if (next) broadcast(next.id, "share_resolved", [{ deck_id: id }]);
+      broadcastDeck(id, "shares_updated", [{ deck_id: id }]).catch(() => {});
+      return res.json({
+        message: "Deck released", orphaned: !next, transferred_to: next?.username ?? null, subscribers,
+      });
     }
 
     const result = await client.query(
@@ -571,6 +593,61 @@ router.delete("/:id", authMiddleware, async (req, res) => {
   }
 });
 
+
+// ========================
+// POST /decks/:id/transfer — eigendom aan een editor geven
+// ========================
+// Body { user_id }: moet een editor van het deck zijn (actieve, geaccepteerde
+// deling met editrecht). De oude eigenaar blijft als editor. Een door een
+// moderator geblokkeerd deck kan niet van eigenaar wisselen.
+router.post("/:id/transfer", authMiddleware, async (req, res) => {
+  const { id } = req.params;
+  const userId = req.body?.user_id;
+  if (!UUID_RE.test(id) || typeof userId !== "string" || !UUID_RE.test(userId)) {
+    return res.status(400).json({ error: "user_id is required" });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [deck] } = await client.query(
+      `SELECT id, blocked_at FROM decks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+      [id, req.user.id]
+    );
+    if (!deck) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Deck not found" });
+    }
+    if (deck.blocked_at) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Deck is blocked", code: "deck_blocked" });
+    }
+    const { rows: [editor] } = await client.query(
+      `SELECT u.username FROM deck_shares s JOIN users u ON u.id = s.recipient_id
+        WHERE s.deck_id = $1 AND s.recipient_id = $2 AND s.revoked_at IS NULL
+          AND s.accepted_at IS NOT NULL AND s.can_edit
+          AND u.banned_at IS NULL AND u.deletion_requested_at IS NULL
+        LIMIT 1`,
+      [id, userId]
+    );
+    if (!editor) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Not an editor of this deck", code: "not_an_editor" });
+    }
+    await transferOwnership(client, id, req.user.id, userId, { previous: "editor" });
+    await client.query("COMMIT");
+    // Iedereen haalt het deck opnieuw op: nieuwe eigenaar en rollen.
+    broadcast(userId, "share_resolved", [{ deck_id: id }]);
+    broadcast(req.user.id, "share_resolved", [{ deck_id: id }]);
+    broadcastDeck(id, "shares_updated", [{ deck_id: id }]).catch(() => {});
+    res.json({ id, owner_username: editor.username });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  } finally {
+    client.release();
+  }
+});
 
 // ========================
 // BULK DELETE DECKS
@@ -620,7 +697,19 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     const orphanIds = targets.rows.filter((r) => r.has_subscribers).map((r) => r.id);
     const deleteIds = targets.rows.filter((r) => !r.has_subscribers).map((r) => r.id);
 
-    await orphanDecks(client, orphanIds, req.user.id, { withOwnerTombstone: true });
+    // Gevolgde decks gaan naar een opvolger (zie DELETE /decks/:id).
+    const transferred = [];
+    const orphanFallback = [];
+    for (const deckId of orphanIds) {
+      const next = await successorFor(client, deckId);
+      if (next) {
+        await transferOwnership(client, deckId, req.user.id, next.id, { previous: "tombstone" });
+        transferred.push([deckId, next.id]);
+      } else {
+        orphanFallback.push(deckId);
+      }
+    }
+    await orphanDecks(client, orphanFallback, req.user.id, { withOwnerTombstone: true });
 
     let deletedRows = [];
     if (deleteIds.length > 0) {
@@ -656,6 +745,10 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     // removal (het deck blijft voor hen bestaan).
     broadcast(req.user.id, "deck_deleted", deletedRows);
     broadcast(req.user.id, "deck_removed", orphanIds.map((id) => ({ id })));
+    for (const [deckId, nextId] of transferred) {
+      broadcast(nextId, "share_resolved", [{ deck_id: deckId }]);
+      broadcastDeck(deckId, "shares_updated", [{ deck_id: deckId }]).catch(() => {});
+    }
     for (const row of deletedRows) {
       broadcastDeck(row.id, "deck_deleted", [row], { excludeUserId: req.user.id })
         .catch((err) => console.error("[decks] broadcast failed:", err));

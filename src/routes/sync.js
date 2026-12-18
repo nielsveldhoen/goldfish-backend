@@ -3,6 +3,8 @@ import { cardInChosenLanguageSql } from "../utils/translations.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
+import { effectiveCoreOnlySql, effectiveTagsSql } from "../utils/deckAccess.js";
+import { cardActiveSql } from "../utils/cardInactive.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { fetchExamObjects } from "./exams.js";
 import { fetchContactObjects } from "./contacts.js";
@@ -24,8 +26,9 @@ function requestedSnapshots(raw) {
 // voortgangsrij. Meegeleverd op elke deck-rij in de delta, zodat een
 // voortgangs- of kaartwijziging op een ander apparaat de dashboardtallies
 // bijwerkt zonder aparte summary-fetch.
-// In een vertaling tellen alleen de kaarten in die taal (migratie 056).
-const IN_LANG = cardInChosenLanguageSql("c", "d", "$1");
+// In een vertaling tellen alleen de kaarten in die taal (migratie 056), en
+// kaarten die de kijker uit heeft staan tellen nooit (migratie 062).
+const IN_LANG = `${cardInChosenLanguageSql("c", "d", "$1")} AND ${cardActiveSql("c", "$1")}`;
 
 const TALLY_SQL = `
            (SELECT COUNT(*) FROM cards c
@@ -112,6 +115,8 @@ router.get("/changes", authMiddleware, async (req, res) => {
                 ELSE COALESCE(sh.can_edit, false) END AS can_edit,
            CASE WHEN d.user_id = $1 THEN d.inactive
                 ELSE COALESCE(sh.inactive, false) END AS effective_inactive,
+           ${effectiveTagsSql("d", "$1")} AS effective_tags,
+           ${effectiveCoreOnlySql("d", "$1")} AS effective_core_only,
            (SELECT COUNT(*) FROM cards c
               JOIN user_card_progress ucp
                 ON ucp.card_id = c.id
@@ -224,9 +229,11 @@ router.get("/changes", authMiddleware, async (req, res) => {
 
     res.json({
       server_time: serverTimeResult.rows[0].now,
-      decks: decksResult.rows.map(({ effective_inactive, ...deck }) => ({
+      decks: decksResult.rows.map(({ effective_inactive, effective_tags, effective_core_only, ...deck }) => ({
         ...deck,
         inactive: effective_inactive,
+        tags: effective_tags,
+        core_only: effective_core_only,
       })),
       cards: cardsResult.rows,
       progress: progressResult.rows,

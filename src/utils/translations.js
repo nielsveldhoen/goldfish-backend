@@ -155,3 +155,34 @@ export function cardInChosenLanguageSql(c, d, userParam) {
                          AND ${d}.translations ? ch.language
                          AND NOT (COALESCE(${c}.translations, '{}'::jsonb) ? ch.language))`;
 }
+
+// De taalkeuze van een gebruiker vastleggen (null = brontaal). Een ontvanger
+// krijgt er de tags in die taal bij (migratie 059, deck_tags_in) — behalve
+// als hij zijn tags zelf koos (tags_edited). De eigenaar heeft de tags van
+// het deck zelf: daar blijft tags NULL.
+export async function setLanguageChoice(db, userId, deckId, language) {
+  await db.query(
+    `INSERT INTO deck_language_choice (user_id, deck_id, language, tags)
+     SELECT $1, d.id, $3::text,
+            CASE WHEN d.user_id = $1 THEN NULL ELSE deck_tags_in(d, $3::text) END
+       FROM decks d WHERE d.id = $2
+     ON CONFLICT (user_id, deck_id) DO UPDATE SET
+       language = EXCLUDED.language,
+       tags = CASE WHEN deck_language_choice.tags_edited THEN deck_language_choice.tags
+                   ELSE EXCLUDED.tags END,
+       updated_at = NOW()`,
+    [userId, deckId, language]
+  );
+}
+
+// SELECT-kolom `translations` voor kaartrijen naar de app: alleen de taal
+// waarin [userParam] het deck oefent (de app bewaart niet meer), NULL als hij
+// het deck in de bron oefent of de kaart in die taal niet bestaat. Zonder
+// deze kolom overschreef het ophalen van een deck de vertalingen op het
+// toestel met niets (gezien 11-12 bij het Servische vogeldeck).
+export function studiedTranslationSql(c, userParam) {
+  return `(SELECT jsonb_build_object(ch.language, ${c}.translations->ch.language)
+             FROM deck_language_choice ch
+            WHERE ch.deck_id = ${c}.deck_id AND ch.user_id = ${userParam}
+              AND ch.language IS NOT NULL AND ${c}.translations ? ch.language)`;
+}
