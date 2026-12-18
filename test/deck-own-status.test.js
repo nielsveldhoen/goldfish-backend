@@ -19,10 +19,11 @@ after(async () => {
   await closePool();
 });
 
-// Alle leesroutes moeten hetzelfde zeggen: lijst, los deck en sync.
+// Alle leesroutes moeten hetzelfde zeggen: lijst, los deck, overzicht en sync.
 async function statusFor(user, id) {
   const list = await request(app).get("/v2/decks").set(auth(user));
   const one = await request(app).get(`/v2/decks/${id}`).set(auth(user));
+  const summary = await request(app).get("/v2/review/decks/summary").set(auth(user));
   const since = new Date(Date.now() - 3600_000).toISOString();
   const sync = await request(app).get(`/v2/sync/changes?since=${since}`).set(auth(user));
   const pick = (d) => ({ inactive: d.inactive, core_only: d.core_only });
@@ -30,6 +31,7 @@ async function statusFor(user, id) {
   const synced = sync.body.decks.find((d) => d.id === id);
   assert.deepEqual(pick(list.body.find((d) => d.id === id)), out);
   assert.deepEqual(pick(synced), out);
+  assert.deepEqual(pick(summary.body.find((d) => d.id === id)), out);
   assert.ok(!("effective_core_only" in synced) && !("effective_core_only" in one.body));
   return out;
 }

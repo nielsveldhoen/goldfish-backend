@@ -1090,6 +1090,10 @@ Overzicht van alle decks met het aantal due kaarten en nieuwe kaarten. Handig vo
     "title": "Frans vocabulaire",
     "tags": ["Frans", "vocabulaire"],
     "inactive": false,         // gearchiveerd? client verbergt dan het deck; sinds juli 2026 tellen ook de core-kaarten niet meer mee in /review/core*
+    "core_only": false,        // "alleen kernkaarten" van de kijker (ontvanger: de eigen keuze)
+    "description": null,
+    "is_public": false,
+    "blocked_at": null,        // geblokkeerd door een moderator
     "due_count": "5",          // kaarten met due_date <= nu
     "new_count": "12",         // kaarten die nog nooit zijn beantwoord (repetitions leeg of geen record)
     "total_count": "20",       // totaal aantal kaarten in het deck

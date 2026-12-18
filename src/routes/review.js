@@ -8,7 +8,7 @@ import { INACTIVE_BATCH_MAX, cardActiveSql } from "../utils/cardInactive.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { LIMITS, invalidString, invalidBoolean, invalidScore, invalidDate, invalidHours, firstError } from "../utils/validate.js";
 import {
-  canReadDeckSql, canEditDeckSql, effectiveInactiveSql, effectiveTagsSql, ownerJoinSql,
+  canReadDeckSql, canEditDeckSql, effectiveCoreOnlySql, effectiveInactiveSql, effectiveTagsSql, ownerJoinSql,
 } from "../utils/deckAccess.js";
 
 const router = express.Router();
@@ -577,6 +577,12 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         (SELECT ch.language FROM deck_language_choice ch
           WHERE ch.deck_id = d.id AND ch.user_id = $1) AS chosen_language,
         ${effectiveInactiveSql("d", "$1")} AS inactive,
+        -- Zonder deze velden zette de app ze bij elk overzicht terug op hun
+        -- beginwaarde (alleen-kernkaarten sprong zo steeds uit).
+        ${effectiveCoreOnlySql("d", "$1")} AS core_only,
+        d.description,
+        d.is_public,
+        d.blocked_at,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
         _ou.username AS owner_username,
