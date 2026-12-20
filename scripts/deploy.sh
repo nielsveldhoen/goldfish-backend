@@ -43,7 +43,10 @@ WEB_URL="${GOLDFISH_WEB_URL:-https://goldfishstudy.app}"
 #        deze tabellen allang; draaien zou alleen maar "already exists" opleveren.
 #   001  ouder dan de schema_migrations-tracking.
 #   002  idem, en mag maar één keer draaien — nogmaals zou tokens dubbel hashen.
-NEVER_RUN="000_baseline 001_progress_deleted_at 002_hash_verification_tokens"
+#   070  haalt een tabel weg die de vorige backend nog leest, en dit script migreert
+#        vóór de herstart. Met de hand draaien als elke backend op deze database
+#        (server en dev.sh) de nieuwe code heeft; daarna mag hij uit deze lijst.
+NEVER_RUN="000_baseline 001_progress_deleted_at 002_hash_verification_tokens 070_drop_user_daily_snapshot"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
