@@ -27,7 +27,7 @@ async function freshUserWithDeck() {
   return { user, token: tokenFor(user.id), deck };
 }
 
-// Voegt een stats-paar toe via de echte schrijfweg (POST /stats/update).
+// Voegt een stats-rij toe via de echte schrijfweg (POST /stats/update).
 async function postStats(token, deckId, date, overrides = {}) {
   const res = await request(app)
     .post("/v2/stats/update")
@@ -43,18 +43,6 @@ async function postStats(token, deckId, date, overrides = {}) {
         avg_remote_score: 3.0,
         avg_stable_score: 2.0,
         ...(overrides.deck_delta || {}),
-      },
-      daily_delta: {
-        cards_practiced_today: 2,
-        correct_first_try_today: 1,
-        ...(overrides.daily_delta || {}),
-      },
-      daily_snapshot: {
-        total_cards: 10,
-        total_core_cards: 0,
-        avg_remote_score: 3.0,
-        avg_stable_score: 2.0,
-        ...(overrides.daily_snapshot || {}),
       },
     });
   assert.equal(res.status, 200, `POST /stats/update faalde: ${JSON.stringify(res.body)}`);
@@ -82,7 +70,7 @@ describe("GET /v2/stats/changes", () => {
     const res = await getChanges(token, PAST);
     assert.equal(res.status, 200);
     assert.equal(res.body.deck_stats.length, 2, "beide deck_stats-rijen terug");
-    assert.equal(res.body.daily_snapshots.length, 2, "beide daily-rijen terug");
+    assert.deepEqual(res.body.daily_snapshots, [], "vervallen veld: leeg voor oude clients");
     assert.ok(res.body.server_time, "server_time aanwezig");
 
     // Responsevorm: avg_core_* zijn null als er geen core-kaarten geoefend zijn.
@@ -92,10 +80,6 @@ describe("GET /v2/stats/changes", () => {
     assert.equal(ds.avg_core_recent_score, null);
     assert.match(ds.date, /^\d{4}-\d{2}-\d{2}$/, "date is YYYY-MM-DD");
     assert.ok("updated_at" in ds);
-
-    const snap = res.body.daily_snapshots[0];
-    assert.equal(snap.avg_core_remote_score, null);
-    assert.equal(snap.avg_core_recent_score, null);
   });
 
   test("ontbrekende since → epoch → volledige historie (zoals /review/core)", async () => {
@@ -105,7 +89,6 @@ describe("GET /v2/stats/changes", () => {
     const res = await getChanges(token, undefined);
     assert.equal(res.status, 200);
     assert.equal(res.body.deck_stats.length, 1);
-    assert.equal(res.body.daily_snapshots.length, 1);
   });
 
   test("since = vorige server_time → hooguit de rijen uit het overlap-venster opnieuw, daarbuiten lege arrays", async () => {
@@ -124,7 +107,6 @@ describe("GET /v2/stats/changes", () => {
     assert.equal(second.status, 200);
     assert.ok(second.body.deck_stats.length <= 1, "hooguit de overlap-rij dubbel");
     for (const row of second.body.deck_stats) assert.equal(row.deck_id, deck.id);
-    assert.ok(second.body.daily_snapshots.length <= 1);
 
     // Een since ruim voorbij het schrijfmoment (buiten het overlap-venster)
     // → gegarandeerd lege arrays.
@@ -132,7 +114,6 @@ describe("GET /v2/stats/changes", () => {
     const third = await getChanges(token, pastOverlap);
     assert.equal(third.status, 200);
     assert.deepEqual(third.body.deck_stats, []);
-    assert.deepEqual(third.body.daily_snapshots, []);
   });
 
   test("ongeldige since → 400", async () => {

@@ -1,10 +1,9 @@
 // POST /v2/stats/update — total_cards/total_core_cards op deck_stats (absolute
-// overschrijfwaarden in deck_delta) + daily_snapshot als optioneel deprecatiepad.
+// overschrijfwaarden in deck_delta) + de vervallen daily-velden van oude clients.
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
 import app from "../src/app.js";
-import { pool } from "../src/db.js";
 import {
   tokenFor,
   createUser,
@@ -28,9 +27,9 @@ function postUpdate(token, body) {
     .send(body);
 }
 
-// Minimale geldige body; deck_delta overrides + al-dan-niet daily_snapshot.
-function body(deckId, date, { deckDelta = {}, dailySnapshot } = {}) {
-  const b = {
+// Minimale geldige body; deck_delta overrides.
+function body(deckId, date, { deckDelta = {} } = {}) {
+  return {
     date,
     deck_id: deckId,
     deck_delta: {
@@ -42,13 +41,7 @@ function body(deckId, date, { deckDelta = {}, dailySnapshot } = {}) {
       avg_stable_score: 2.0,
       ...deckDelta,
     },
-    daily_delta: {
-      cards_practiced_today: 1,
-      correct_first_try_today: 1,
-    },
   };
-  if (dailySnapshot !== undefined) b.daily_snapshot = dailySnapshot;
-  return b;
 }
 
 after(async () => {
@@ -63,7 +56,6 @@ describe("POST /v2/stats/update — deck_stats totals", () => {
       token,
       body(deck.id, "2026-07-01", {
         deckDelta: { total_cards: 42, total_core_cards: 18 },
-        dailySnapshot: { total_cards: 42, total_core_cards: 18, avg_remote_score: 3.0, avg_stable_score: 2.0 },
       })
     );
     assert.equal(res.status, 200);
@@ -75,9 +67,7 @@ describe("POST /v2/stats/update — deck_stats totals", () => {
     const { token, deck } = await freshUserWithDeck();
     const res = await postUpdate(
       token,
-      body(deck.id, "2026-07-01", {
-        dailySnapshot: { total_cards: 5, total_core_cards: 1, avg_remote_score: 3.0, avg_stable_score: 2.0 },
-      })
+      body(deck.id, "2026-07-01")
     );
     assert.equal(res.status, 200);
     assert.equal(res.body.deck_stats.total_cards, null);
@@ -121,32 +111,34 @@ describe("POST /v2/stats/update — deck_stats totals", () => {
   });
 });
 
-describe("POST /v2/stats/update — daily_snapshot optioneel", () => {
-  test("zonder daily_snapshot → response.daily_snapshot is null en user_daily_snapshot wordt niet aangemaakt", async () => {
-    const { user, token, deck } = await freshUserWithDeck();
+describe("POST /v2/stats/update — vervallen daily-velden (TODO 108)", () => {
+  test("zonder daily-velden → deck_stats geschreven, response.daily_snapshot is null", async () => {
+    const { token, deck } = await freshUserWithDeck();
     const res = await postUpdate(token, body(deck.id, "2026-07-04"));
     assert.equal(res.status, 200);
+    assert.ok(res.body.deck_stats);
     assert.equal(res.body.daily_snapshot, null);
-    assert.ok(res.body.deck_stats, "deck_stats wordt wel geschreven");
-
-    const snap = await pool.query(
-      `SELECT 1 FROM user_daily_snapshot WHERE user_id = $1 AND date = $2`,
-      [user.id, "2026-07-04"]
-    );
-    assert.equal(snap.rowCount, 0, "geen snapshot-rij aangemaakt");
   });
 
-  test("met daily_snapshot → snapshot wordt geschreven en teruggegeven", async () => {
+  test("oude client stuurt ze nog mee → genegeerd, ook als de inhoud onzin is", async () => {
     const { token, deck } = await freshUserWithDeck();
-    const res = await postUpdate(
-      token,
-      body(deck.id, "2026-07-05", {
-        dailySnapshot: { total_cards: 7, total_core_cards: 2, avg_remote_score: 3.0, avg_stable_score: 2.0 },
-      })
-    );
-    assert.equal(res.status, 200);
-    assert.ok(res.body.daily_snapshot, "snapshot terug");
-    assert.equal(res.body.daily_snapshot.total_cards, 7);
+    const valid = {
+      daily_delta: { cards_practiced_today: 1, correct_first_try_today: 1 },
+      daily_snapshot: { total_cards: 7, total_core_cards: 2, avg_remote_score: 3.0, avg_stable_score: 2.0 },
+    };
+    const invalid = { daily_delta: { cards_practiced_today: -5 }, daily_snapshot: "onzin" };
+    for (const [i, daily] of [valid, invalid].entries()) {
+      const res = await postUpdate(token, { ...body(deck.id, "2026-07-05"), ...daily });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.deck_stats.cards_practiced, i + 1, "deck_stats telt gewoon door");
+      assert.equal(res.body.daily_snapshot, null);
+    }
+  });
+
+  test("GET /stats/daily bestaat niet meer → 404", async () => {
+    const { token } = await freshUserWithDeck();
+    const res = await request(app).get("/v2/stats/daily").set("Authorization", `Bearer ${token}`);
+    assert.equal(res.status, 404);
   });
 
   test("ontbrekende deck_delta → 400", async () => {

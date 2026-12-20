@@ -25,11 +25,10 @@ function invalidStatsFields(obj, counterKeys, totalKeys, avgKeys) {
 // POST UPDATE STATS
 // ========================
 router.post("/update", authMiddleware, async (req, res) => {
-  const { date, deck_id, deck_delta, daily_delta, daily_snapshot } = req.body;
+  const { date, deck_id, deck_delta } = req.body;
 
-  // daily_snapshot is optioneel (deprecatiepad): weggelaten = user_daily_snapshot
-  // niet bijwerken. daily_delta voedt alleen die snapshot en is daarom eveneens
-  // optioneel geworden. deck_delta blijft verplicht — dat is de primaire schrijfweg.
+  // Oude clients sturen misschien nog daily_delta/daily_snapshot mee; die worden
+  // genegeerd (TODO 108): de app rekent het dagtotaal uit deck_stats.
   if (!date || !deck_id || !deck_delta) {
     return res.status(400).json({ error: "Missing fields" });
   }
@@ -52,26 +51,6 @@ router.post("/update", authMiddleware, async (req, res) => {
            "avg_core_remote_score", "avg_core_stable_score", "avg_core_recent_score"],
         )
       : "deck_delta must be an object",
-    daily_delta === undefined || daily_delta === null
-      ? null
-      : typeof daily_delta === "object" && !Array.isArray(daily_delta)
-        ? invalidStatsFields(
-            daily_delta,
-            ["cards_practiced_today", "correct_first_try_today", "core_practiced_today", "core_correct_first_try_today"],
-            [], [],
-          )
-        : "daily_delta must be an object",
-    daily_snapshot === undefined || daily_snapshot === null
-      ? null
-      : typeof daily_snapshot === "object" && !Array.isArray(daily_snapshot)
-        ? invalidStatsFields(
-            daily_snapshot,
-            [],
-            ["total_cards", "total_core_cards"],
-            ["avg_remote_score", "avg_stable_score", "avg_recent_score",
-             "avg_core_remote_score", "avg_core_stable_score", "avg_core_recent_score"],
-          )
-        : "daily_snapshot must be an object",
   );
   if (invalidInput) {
     return res.status(400).json({ error: invalidInput });
@@ -144,60 +123,9 @@ router.post("/update", authMiddleware, async (req, res) => {
        cards_added, cards_removed]
     );
 
-    // daily_snapshot weggelaten → user_daily_snapshot niet bijwerken (deprecatiepad).
-    let snapshot = null;
-    if (daily_snapshot) {
-      const {
-        cards_practiced_today = 0,
-        correct_first_try_today = 0,
-        core_practiced_today = 0,
-        core_correct_first_try_today = 0,
-      } = daily_delta || {};
-
-      const {
-        total_cards = null,
-        total_core_cards = null,
-        avg_remote_score = null,
-        avg_stable_score = null,
-        avg_recent_score = null,
-        avg_core_remote_score = null,
-        avg_core_stable_score = null,
-        avg_core_recent_score = null,
-      } = daily_snapshot;
-
-      const snapshotResult = await pool.query(
-        `INSERT INTO user_daily_snapshot
-           (user_id, date, total_cards, total_core_cards, cards_practiced_today, correct_first_try_today,
-            core_practiced_today, core_correct_first_try_today,
-            avg_remote_score, avg_stable_score, avg_recent_score,
-            avg_core_remote_score, avg_core_stable_score, avg_core_recent_score)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         ON CONFLICT (user_id, date) DO UPDATE SET
-           total_cards                 = COALESCE(EXCLUDED.total_cards,      user_daily_snapshot.total_cards),
-           total_core_cards            = COALESCE(EXCLUDED.total_core_cards, user_daily_snapshot.total_core_cards),
-           cards_practiced_today       = user_daily_snapshot.cards_practiced_today       + EXCLUDED.cards_practiced_today,
-           correct_first_try_today     = user_daily_snapshot.correct_first_try_today     + EXCLUDED.correct_first_try_today,
-           core_practiced_today         = user_daily_snapshot.core_practiced_today         + EXCLUDED.core_practiced_today,
-           core_correct_first_try_today = user_daily_snapshot.core_correct_first_try_today + EXCLUDED.core_correct_first_try_today,
-           avg_remote_score            = EXCLUDED.avg_remote_score,
-           avg_stable_score            = EXCLUDED.avg_stable_score,
-           avg_recent_score            = COALESCE(EXCLUDED.avg_recent_score, user_daily_snapshot.avg_recent_score),
-           avg_core_remote_score       = COALESCE(EXCLUDED.avg_core_remote_score, user_daily_snapshot.avg_core_remote_score),
-           avg_core_stable_score       = COALESCE(EXCLUDED.avg_core_stable_score, user_daily_snapshot.avg_core_stable_score),
-           avg_core_recent_score       = COALESCE(EXCLUDED.avg_core_recent_score, user_daily_snapshot.avg_core_recent_score),
-           updated_at                  = NOW()
-         RETURNING *`,
-      [req.user.id, date, total_cards, total_core_cards, cards_practiced_today, correct_first_try_today,
-         core_practiced_today, core_correct_first_try_today,
-         avg_remote_score, avg_stable_score, avg_recent_score,
-         avg_core_remote_score, avg_core_stable_score, avg_core_recent_score]
-      );
-      snapshot = snapshotResult.rows[0];
-    }
-
     res.json({
       deck_stats: deckStatsResult.rows[0],
-      daily_snapshot: snapshot,
+      daily_snapshot: null, // oude clients: null = niets over te nemen
     });
 
   } catch (err) {
@@ -210,7 +138,7 @@ router.post("/update", authMiddleware, async (req, res) => {
 // ========================
 // GET STATS CHANGES (incrementele stats-delta sinds `since`)
 // ========================
-// Aparte delta-cursor voor deck_stats + user_daily_snapshot, in de stijl van
+// Aparte delta-cursor voor deck_stats, in de stijl van
 // GET /review/core: filter op updated_at > since (strikt >), server_time =
 // DB NOW() bij query-start als volgend watermerk. `since` leeg/weg → epoch
 // (eerste sync → volledige historie).
@@ -242,24 +170,16 @@ router.get("/changes", authMiddleware, async (req, res) => {
       [SYNC_WATERMARK_OVERLAP_SECONDS]
     );
 
-    const [deckStatsResult, snapshotsResult] = await Promise.all([
-      pool.query(
-        `SELECT * FROM deck_stats
-         WHERE user_id = $1 AND updated_at > $2
-         ORDER BY updated_at ASC`,
-        [req.user.id, sinceDate]
-      ),
-      pool.query(
-        `SELECT * FROM user_daily_snapshot
-         WHERE user_id = $1 AND updated_at > $2
-         ORDER BY updated_at ASC`,
-        [req.user.id, sinceDate]
-      ),
-    ]);
+    const deckStatsResult = await pool.query(
+      `SELECT * FROM deck_stats
+       WHERE user_id = $1 AND updated_at > $2
+       ORDER BY updated_at ASC`,
+      [req.user.id, sinceDate]
+    );
 
     res.json({
       deck_stats: deckStatsResult.rows,
-      daily_snapshots: snapshotsResult.rows,
+      daily_snapshots: [], // vervallen; leeg voor oude clients
       server_time: serverTimeResult.rows[0].now,
     });
 
@@ -339,26 +259,6 @@ router.get("/deck/:deckId", authMiddleware, async (req, res) => {
        WHERE user_id = $1 AND deck_id = $2
        ORDER BY date DESC`,
       [req.user.id, deckId]
-    );
-
-    res.json(result.rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Server error" });
-  }
-});
-
-
-// ========================
-// GET DAILY SNAPSHOTS
-// ========================
-router.get("/daily", authMiddleware, async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT * FROM user_daily_snapshot
-       WHERE user_id = $1
-       ORDER BY date DESC`,
-      [req.user.id]
     );
 
     res.json(result.rows);

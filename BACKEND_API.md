@@ -23,13 +23,13 @@ De backend kent één naamset:
 - **`remote_*`** — de long-term score (voorheen `ltm_score`): `remote_score`, `avg_remote_score`.
 - **`stable_*`** — de short-term score (voorheen `stm_score`): `stable_score`, `avg_stable_score`.
 - **`recent_*`** — recente score: `recent_score` (smallint, default 0), `avg_recent_score` (numeric, nullable).
-- **`core_*`** — het kaarttype "core" (`is_core`) en de daarvan afgeleide tellingen + gemiddelden: `core_cards_practiced`, `core_correct_first_try`, `total_core_cards`, `total_core_count`, `core_practiced_today`, `core_correct_first_try_today`, en de gemiddelde scores over alléén core-kaarten: `avg_core_remote_score`, `avg_core_stable_score`, `avg_core_recent_score` (numeric, nullable).
+- **`core_*`** — het kaarttype "core" (`is_core`) en de daarvan afgeleide tellingen + gemiddelden: `core_cards_practiced`, `core_correct_first_try`, `total_core_cards`, `total_core_count`, en de gemiddelde scores over alléén core-kaarten: `avg_core_remote_score`, `avg_core_stable_score`, `avg_core_recent_score` (numeric, nullable).
 
 > `ltm` was vroeger twee dingen tegelijk — een **score** én een **kaarttype**. De score heet nu `remote`, het type `core`.
 
 **`recent` is optioneel bij writes:**
 - `recent_score` bij `POST /review/progress`: **weggelaten = waarde blijft onveranderd**.
-- `avg_recent_score` en `avg_core_remote_score`/`avg_core_stable_score`/`avg_core_recent_score` in `deck_delta`/`daily_snapshot` bij `POST /stats/update`: weggelaten = bestaande waarde blijft staan. (`avg_remote_score`/`avg_stable_score` overschrijven daarentegen altijd, ook met `null`.)
+- `avg_recent_score` en `avg_core_remote_score`/`avg_core_stable_score`/`avg_core_recent_score` in `deck_delta` bij `POST /stats/update`: weggelaten = bestaande waarde blijft staan. (`avg_remote_score`/`avg_stable_score` overschrijven daarentegen altijd, ook met `null`.)
 - `total_cards`/`total_core_cards` in `deck_delta` bij `POST /stats/update`: absolute deckgroottes die de bestaande waarde overschrijven; weggelaten = onveranderd. Bestaande rijen zijn `null` (geen backfill). Oudere clients sturen ze niet mee.
 - `cards_added`/`cards_removed` in `deck_delta` bij `POST /stats/update`: **optelbare tellers** (zoals `cards_practiced`), géén absolute waarden zoals `total_cards`. Weggelaten = delta 0, dus de stand blijft staan. Ze zijn nooit `null`: bestaande rijen staan op `0`. Een gereset kaart stuurt de client als beide tegelijk — zijn voortgang verdwijnt, dus hij verlaat de geoefende verzameling en komt als nieuwe kaart terug.
 
@@ -1211,7 +1211,7 @@ Alle stats-endpoints vereisen authenticatie. Data is altijd gefilterd op de inge
 ---
 
 ### POST `/stats/update`
-Verwerk één beantwoorde kaart: tel delta's op in `deck_stats` en `user_daily_snapshot`. Wordt per kaart aangeroepen direct na het beantwoorden.
+Verwerk één beantwoorde kaart: tel delta's op in `deck_stats`. Wordt per kaart aangeroepen direct na het beantwoorden.
 
 **Request body:**
 ```json
@@ -1230,24 +1230,6 @@ Verwerk één beantwoorde kaart: tel delta's op in `deck_stats` en `user_daily_s
     "total_core_cards": 18,          // optioneel — absoluut aantal core-kaarten in dit deck (overschrijft; weglaten = onveranderd)
     "avg_remote_score": 3.40,        // actuele gemiddelde remote_score over alle kaarten (overschrijft)
     "avg_stable_score": 1.80,        // actuele gemiddelde stable_score over alle kaarten (overschrijft)
-    "avg_recent_score": 2.10,        // optioneel — gemiddelde recent_score over alle kaarten (weglaten = onveranderd)
-    "avg_core_remote_score": 3.80,   // optioneel — gemiddelde remote_score over alleen core-kaarten
-    "avg_core_stable_score": 2.40,   // optioneel — gemiddelde stable_score over alleen core-kaarten
-    "avg_core_recent_score": 2.90    // optioneel — gemiddelde recent_score over alleen core-kaarten
-  },
-
-  "daily_delta": {            // optioneel — delta voor de dagelijkse user-totalen (0 of 1 per veld); alleen gebruikt als daily_snapshot meekomt
-    "cards_practiced_today": 1,
-    "correct_first_try_today": 1,
-    "core_practiced_today": 0,
-    "core_correct_first_try_today": 0
-  },
-
-  "daily_snapshot": {         // optioneel (deprecatiepad) — weggelaten = user_daily_snapshot niet bijwerken; nieuwe clients sturen dit niet meer
-    "total_cards": 42,        // optioneel — weglaten als onveranderd (bijv. bij reviews)
-    "total_core_cards": 18,    // optioneel — weglaten als onveranderd
-    "avg_remote_score": 3.40,        // gemiddelde remote_score over alle kaarten (overschrijft)
-    "avg_stable_score": 1.80,        // gemiddelde stable_score over alle kaarten (overschrijft)
     "avg_recent_score": 2.10,        // optioneel — gemiddelde recent_score over alle kaarten (weglaten = onveranderd)
     "avg_core_remote_score": 3.80,   // optioneel — gemiddelde remote_score over alleen core-kaarten
     "avg_core_stable_score": 2.40,   // optioneel — gemiddelde stable_score over alleen core-kaarten
@@ -1280,30 +1262,15 @@ Verwerk één beantwoorde kaart: tel delta's op in `deck_stats` en `user_daily_s
     "avg_core_recent_score": "2.90",
     "updated_at": "2026-05-14T14:32:00.000Z"
   },
-  "daily_snapshot": {
-    "id": "uuid",
-    "user_id": "uuid",
-    "date": "2026-05-14",
-    "total_cards": 42,
-    "total_core_cards": 18,
-    "cards_practiced_today": 5,
-    "correct_first_try_today": 3,
-    "core_practiced_today": 2,
-    "core_correct_first_try_today": 1,
-    "avg_remote_score": "3.40",
-    "avg_stable_score": "1.80",
-    "avg_recent_score": "2.10",
-    "avg_core_remote_score": "3.80",
-    "avg_core_stable_score": "2.40",
-    "avg_core_recent_score": "2.90",
-    "updated_at": "2026-05-14T14:32:00.000Z"
-  }
+  "daily_snapshot": null
 }
 ```
 
-`total_cards`/`total_core_cards` op `deck_stats` zijn de per-deck deckgroottes op die datum; ze zijn `null` zolang ze nog nooit gezet zijn (geen backfill). `cards_added`/`cards_removed` zijn de mutaties van die dag en staan standaard op `0`; de client gebruikt ze om een scoredaling in de grafiek te verklaren, want een verse kaart telt in elk gemiddelde als 0 en verdunt de score dus zichtbaar. Wordt `daily_snapshot` weggelaten, dan blijft `user_daily_snapshot` ongemoeid en is `daily_snapshot` in de response `null`.
+`total_cards`/`total_core_cards` op `deck_stats` zijn de per-deck deckgroottes op die datum; ze zijn `null` zolang ze nog nooit gezet zijn (geen backfill). `cards_added`/`cards_removed` zijn de mutaties van die dag en staan standaard op `0`; de client gebruikt ze om een scoredaling in de grafiek te verklaren, want een verse kaart telt in elk gemiddelde als 0 en verdunt de score dus zichtbaar.
 
-**Validatie:** de tellervelden (`cards_practiced`, `cards_correct_first_try`, `core_*`, `cards_added`, `cards_removed`, `*_today`) moeten niet-negatieve integers zijn (max 10000 per request) — negatieve of absurde deltas zouden de cumulatieve tellers permanent corrumperen. `total_cards`/`total_core_cards` zijn niet-negatieve integers; de `avg_*`-velden eindige getallen; `date` een geldige datum.
+**Vervallen velden:** oude clients sturen misschien nog `daily_delta` en `daily_snapshot` mee. De server negeert ze zonder fout; `daily_snapshot` in de response is altijd `null`. Het dagtotaal over alle decks rekent de client uit `deck_stats` (gewogen op `total_cards` per datum).
+
+**Validatie:** de tellervelden (`cards_practiced`, `cards_correct_first_try`, `core_*`, `cards_added`, `cards_removed`) moeten niet-negatieve integers zijn (max 10000 per request) — negatieve of absurde deltas zouden de cumulatieve tellers permanent corrumperen. `total_cards`/`total_core_cards` zijn niet-negatieve integers; de `avg_*`-velden eindige getallen; `date` een geldige datum.
 
 **Foutcodes:**
 - `400` — ontbrekende velden (`date`, `deck_id` of `deck_delta`) of een veld dat de validatie hierboven niet haalt
@@ -1312,18 +1279,18 @@ Verwerk één beantwoorde kaart: tel delta's op in `deck_stats` en `user_daily_s
 ---
 
 ### GET `/stats/changes` 🔒
-Incrementele stats-delta: alle `deck_stats`- en `user_daily_snapshot`-rijen van de gebruiker die **gewijzigd zijn sinds `since`**. Zelfde stijl als `/review/core` en `/sync/changes` — niet de volledige lijst, alleen het verschil — bedoeld om de stats op andere apparaten incrementeel bij te werken. **Aparte cursor**, los van `/sync/changes`. Read-only, niet gepagineerd.
+Incrementele stats-delta: alle `deck_stats`-rijen van de gebruiker die **gewijzigd zijn sinds `since`**. Zelfde stijl als `/review/core` en `/sync/changes` — niet de volledige lijst, alleen het verschil — bedoeld om de stats op andere apparaten incrementeel bij te werken. **Aparte cursor**, los van `/sync/changes`. Read-only, niet gepagineerd.
 
 Alleen levende rijen worden teruggegeven; er is **geen soft-delete**. Een `deck_stats`-rij verdwijnt alleen als het deck verdwijnt, en deck-deletes lopen al via `/sync/changes` — de client ruimt de bijbehorende lokale stats-orphans zelf op.
 
 **Query params:**
 - `since` (optioneel) — ISO 8601 timestamp. Alleen rijen met `updated_at > since` (strikt `>`) worden teruggegeven. Leeg of weggelaten = epoch, dus de eerste sync geeft de volledige historie terug.
 
-De rij-objecten hebben exact dezelfde veldnamen als `/stats/deck/:deckId` (`deck_stats`) en `/stats/daily` (`daily_snapshots`). De `avg_core_*`-velden zijn `null` als er geen core-kaarten geoefend zijn (niet `0`). `deck_stats.total_cards`/`total_core_cards` zijn `null` voor rijen waar ze nog nooit gezet zijn. `date` is `YYYY-MM-DD`.
+De rij-objecten hebben exact dezelfde veldnamen als `/stats/deck/:deckId`. De `avg_core_*`-velden zijn `null` als er geen core-kaarten geoefend zijn (niet `0`). `deck_stats.total_cards`/`total_core_cards` zijn `null` voor rijen waar ze nog nooit gezet zijn. `date` is `YYYY-MM-DD`.
 
-> **Deprecatie:** `daily_snapshots` blijft voorlopig in de response staan, maar nieuwe clients berekenen de "all decks"-statistieken door `deck_stats` te aggregeren (gewogen op `total_cards` per datum) en lezen `user_daily_snapshot` niet meer. Zodra oude clients uitgefaseerd zijn vervalt `daily_snapshots` hier en wordt de tabel gedropt.
+> **Vervallen:** `daily_snapshots` is altijd een lege lijst en staat er alleen nog voor oude clients. Het dagtotaal over alle decks rekent de client uit `deck_stats`.
 
-**Response `200`:** object met `deck_stats` + `daily_snapshots` (delta) + `server_time` (volgend watermerk)
+**Response `200`:** object met `deck_stats` (delta) + `server_time` (volgend watermerk)
 ```json
 {
   "deck_stats": [
@@ -1349,30 +1316,11 @@ De rij-objecten hebben exact dezelfde veldnamen als `/stats/deck/:deckId` (`deck
       "updated_at": "2026-06-25T10:00:00.000Z"
     }
   ],
-  "daily_snapshots": [
-    {
-      "id": "uuid",
-      "user_id": "uuid",
-      "date": "2026-06-25",
-      "total_cards": 42,
-      "total_core_cards": 18,
-      "cards_practiced_today": 5,
-      "correct_first_try_today": 3,
-      "core_practiced_today": 2,
-      "core_correct_first_try_today": 1,
-      "avg_remote_score": "3.40",
-      "avg_stable_score": "1.80",
-      "avg_recent_score": "2.10",
-      "avg_core_remote_score": null,
-      "avg_core_stable_score": null,
-      "avg_core_recent_score": null,
-      "updated_at": "2026-06-25T10:00:00.000Z"
-    }
-  ],
+  "daily_snapshots": [],
   "server_time": "2026-06-25T10:00:01.000Z"
 }
 ```
-Geen wijzigingen sinds `since` → `"deck_stats": []` en `"daily_snapshots": []` met status `200`, plus de actuele `server_time`. De client stuurt `server_time` mee als `since` bij de volgende call. Filter en `server_time` gebruiken dezelfde tijdsbron (DB-klok); `updated_at` wordt server-side bij elke wijziging bijgewerkt, dus de client-klok is nooit de bron van het watermerk.
+Geen wijzigingen sinds `since` → `"deck_stats": []` met status `200`, plus de actuele `server_time`. De client stuurt `server_time` mee als `since` bij de volgende call. Filter en `server_time` gebruiken dezelfde tijdsbron (DB-klok); `updated_at` wordt server-side bij elke wijziging bijgewerkt, dus de client-klok is nooit de bron van het watermerk.
 
 > **Overlap-venster:** `server_time` wordt vóór de data-queries genomen en staat bewust enkele seconden (default 5, `SYNC_WATERMARK_OVERLAP_SECONDS`) in het verleden. Writes die rond het query-moment committen vallen daardoor gegarandeerd binnen het volgende delta-venster — maar rijen uit die laatste seconden kunnen dus **dubbel** geleverd worden. De client moet deltas idempotent verwerken (upsert op id); dat deed hij al.
 
@@ -1444,35 +1392,6 @@ Alle dagelijkse statistieken voor één deck, gesorteerd van nieuw naar oud. Mee
     "cards_removed": 0,
     "total_cards": 42,
     "total_core_cards": 18,
-    "avg_remote_score": "3.40",
-    "avg_stable_score": "1.80",
-    "avg_recent_score": "2.10",
-    "avg_core_remote_score": "3.80",
-    "avg_core_stable_score": "2.40",
-    "avg_core_recent_score": "2.90",
-    "updated_at": "2026-05-14T14:32:00.000Z"
-  }
-]
-```
-
----
-
-### GET `/stats/daily`
-Alle dagelijkse snapshots van de gebruiker, gesorteerd van nieuw naar oud. Gebruik `updated_at` om te bepalen of de lokale cache verouderd is.
-
-**Response `200`:**
-```json
-[
-  {
-    "id": "uuid",
-    "user_id": "uuid",
-    "date": "2026-05-14",
-    "total_cards": 42,
-    "total_core_cards": 18,
-    "cards_practiced_today": 5,
-    "correct_first_try_today": 3,
-    "core_practiced_today": 2,
-    "core_correct_first_try_today": 1,
     "avg_remote_score": "3.40",
     "avg_stable_score": "1.80",
     "avg_recent_score": "2.10",

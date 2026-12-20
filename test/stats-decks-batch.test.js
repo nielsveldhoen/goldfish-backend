@@ -37,13 +37,6 @@ async function postStats(token, deckId, date) {
         avg_remote_score: 3.0,
         avg_stable_score: 2.0,
       },
-      daily_delta: { cards_practiced_today: 2, correct_first_try_today: 1 },
-      daily_snapshot: {
-        total_cards: 10,
-        total_core_cards: 0,
-        avg_remote_score: 3.0,
-        avg_stable_score: 2.0,
-      },
     });
   assert.equal(res.status, 200, `POST /stats/update faalde: ${JSON.stringify(res.body)}`);
 }

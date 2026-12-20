@@ -25,7 +25,7 @@ niet op basis van wat de migraties zouden moeten hebben gedaan.
 | Verificatie-/reset-tokens | `email_verification_tokens`, `password_reset_tokens` | Alleen SHA-256-hashes, met expiry; de purge-job ruimt verlopen exemplaren al op. |
 | Sociale relaties | `contacts`, `deck_shares`, `group_members`, `group_decks` | Wie kent wie, wie deelt wat. |
 | Inhoud | `decks`, `cards` | Kan alles bevatten wat de gebruiker intypt — behandel als persoonsgegeven. |
-| Leergedrag | `user_card_progress`, `deck_stats`, `user_daily_snapshot` | Wanneer en hoe goed iemand leert. |
+| Leergedrag | `user_card_progress`, `deck_stats` | Wanneer en hoe goed iemand leert. |
 | IP-adressen | pm2/nginx-logs | Alleen in logs (security-events, access-log), niet in de database. Vallen onder logretentie, niet onder een account-delete. |
 
 **E-mail lekt naar buiten via precies één route:** `GET /v2/contacts` geeft het adres van je
@@ -37,7 +37,7 @@ bewust **nooit** een e-mailadres — alleen `user_id` + `username`. Dat ondersch
 Uitgelezen uit de FK-regels in productie:
 
 **CASCADE (verdwijnt vanzelf):** `contacts`, `decks` → `cards` → `user_card_progress`,
-`deck_stats`, `user_daily_snapshot`, `group_members`, `groups` (waar je owner van bent),
+`deck_stats`, `group_members`, `groups` (waar je owner van bent),
 `group_decks.added_by`, `email_verification_tokens`, `password_reset_tokens`.
 `group_members.invited_by` wordt `SET NULL`.
 
@@ -195,7 +195,7 @@ Zo is er geen aparte unauthenticated cancel-token-flow nodig.
    FK-anker blijft staan; de bestaande purge ruimt soft-deleted groepen zonder share-rijen
    al op.
 7. `DELETE FROM users WHERE id = $me` — de cascade doet de rest: contacts, group_members,
-   `user_card_progress`, `deck_stats`, `user_daily_snapshot`, tokens, en `group_decks`-rijen
+   `user_card_progress`, `deck_stats`, tokens, en `group_decks`-rijen
    die hij toevoegde (`added_by` CASCADE — catalogusvermeldingen van hem in andermans
    groepen verdwijnen dus mee; verwijzen ze naar een geörphand deck, dan verliezen die
    groepsleden hun catalogus-ingang, maar bestaande group-shares blijven werken).

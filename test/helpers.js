@@ -125,7 +125,6 @@ export async function cleanupUser(userId) {
   );
   await pool.query(`DELETE FROM user_card_progress WHERE user_id = $1`, [userId]);
   await pool.query(`DELETE FROM deck_stats WHERE user_id = $1`, [userId]);
-  await pool.query(`DELETE FROM user_daily_snapshot WHERE user_id = $1`, [userId]);
   await pool.query(
     `DELETE FROM cards WHERE deck_id IN (SELECT id FROM decks WHERE user_id = $1)`,
     [userId]

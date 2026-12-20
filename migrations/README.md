@@ -93,6 +93,7 @@ sudo -u postgres psql -d goldfish -f 022_subscriptions.sql
 | `045_order_and_mixed_deps.sql` | `cards.sort_key` (eigen volgorde, fractionele sleutel, NULL = op aanmaakdatum), tabel `card_block_dependencies` (kaart wacht op blok), trigger staat randen tussen losse kaarten toe (de wortel is ook een plek). Zie ORDER_PLAN.md. Reverse: `045_order_and_mixed_deps_down.sql` | ja, idempotent |
 | `046_topo_geo.sql` | `cards.geo` (GeoJSON-vorm + `mode` benoemen/aanwijzen) en `decks.map` (bbox, contour, achtergrondlagen) voor topografie-decks; zie TOPOGRAFIE_PLAN.md. Reverse: `046_topo_geo_down.sql` | ja, idempotent |
 | `047_srs_params.sql` | tabel `user_srs_params`: parameterblok van SRS v5 per gebruiker (jsonb, plus `version` en `checked_at` voor de winregel in `src/routes/srs.js`). Reverse: `047_srs_params_down.sql` | ja, idempotent |
+| `070_drop_user_daily_snapshot.sql` | verwijdert de tabel `user_daily_snapshot` met alle rijen: de app rekent het dagtotaal uit `deck_stats` (TODO 108). **Pas draaien als de backend zonder deze tabel live is** (de oude leest hem bij elke `GET /stats/changes`); de nieuwe werkt met en zonder. Reverse: `070_drop_user_daily_snapshot_down.sql` (zet de tabel leeg terug) | ja, idempotent (`DROP TABLE IF EXISTS`) |
 
 **Minimale clientversie bijstellen** (geen migratie — gewoon DML):
 ```sql

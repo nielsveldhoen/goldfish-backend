@@ -93,8 +93,6 @@ describe("één naamset: remote/core/stable/recent", () => {
           avg_remote_score: 3.4,
           avg_stable_score: 1.8,
         },
-        daily_delta: { cards_practiced_today: 3, correct_first_try_today: 2 },
-        daily_snapshot: { total_cards: 10, total_core_cards: 4, avg_remote_score: 3.4, avg_stable_score: 1.8 },
       });
     assert.equal(post.status, 200);
 

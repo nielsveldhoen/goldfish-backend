@@ -26,7 +26,7 @@ import { ACCOUNT_RESTORE_MONTHS } from "../utils/accountBlock.js";
 //      plus owner_id NULL als FK-anker; de bestaande purge ruimt soft-deleted
 //      groepen zonder share-rijen al op.
 //   5. DELETE FROM users — de cascade doet de rest (contacts, progress,
-//      stats, snapshots, memberships, tokens, group_decks.added_by).
+//      stats, memberships, tokens, group_decks.added_by).
 //
 // Geen synthetische owner-tombstones (withOwnerTombstone=false): alle
 // apparaten van de gebruiker zijn sinds de aanvraag uitgelogd.
