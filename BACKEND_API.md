@@ -1974,11 +1974,13 @@ AI legt een getypt antwoord uit een gewone reviewsessie naast de kaart. Het oord
 ### POST `/ai/check-answer/chat` 💰
 Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?", "geef een voorbeeld"). Na `/ai/check-answer` stuurt de client de kaart, het antwoord, het oordeel en het gesprek tot nu toe mee; de server bewaart niets behalve de verbruiksregel (`ai_usage`, doel `answer_chat`). Entitlement `ai_answer_check`; telt mee in de dagcap van `ai_insight`. Leesrecht op het deck zoals bij `/ai/check-answer`.
 
-`{ "question": "…", "expected": "…", "answer": "…", "verdict": "wrong", "feedback?": "…", "answer_check?": { … }, "messages": [{ "role": "learner", "text": "Waarom is dit fout?" }], "deck_id": "uuid", "language?": "nl", "model?": "…" }` → `200`
+Kan ook zonder controle vooraf, als er geen antwoord of geen oordeel is (todo #154).
+
+`{ "question": "…", "expected": "…", "answer?": "…", "verdict?": "wrong", "feedback?": "…", "answer_check?": { … }, "messages": [{ "role": "learner", "text": "Waarom is dit fout?" }], "deck_id": "uuid", "language?": "nl", "model?": "…" }` → `200`
 ```json
 { "reply": "De kaart vraagt alleen het zelfstandig naamwoord …", "proposal": null, "can_edit": true, "model": "claude-haiku-5-5", "language": "nl", "cost": { "reference_model": "claude-haiku-5-5", "reference_usd": 0.0004, "input_tokens": 512, "output_tokens": 60, "calls": 1 } }
 ```
-- `verdict`: het eerdere oordeel, `correct` of `wrong`; `feedback` (optioneel) de uitleg erbij. Het gesprek verandert het oordeel niet: de gebruiker kiest zelf.
+- `verdict`: het eerdere oordeel, `correct` of `wrong`; `feedback` (optioneel) de uitleg erbij. Weglaten of `null` (sinds todo #154) = er is geen oordeel; `answer` mag dan ook ontbreken of leeg zijn (kaart omgedraaid, geen idee) en de AI doet niet alsof er een fout antwoord was. Met `verdict` is `answer` verplicht. Een oudere server geeft zonder `verdict` `400`. Het gesprek verandert het oordeel niet: de gebruiker kiest zelf.
 - `proposal` (todo #128): `null`, of `{ "question": "…" | null, "answer": "…" | null, "reason": "…" }` — een door de AI voorgestelde verbetering van de kaart als in het gesprek blijkt dat die niet klopt (`null` = dat deel blijft). Alleen een voorstel: de server slaat niets op. Accepteert de gebruiker het, dan bewaart de client het via de gewone `PUT /cards/:id` (bewerkrecht vereist) en eventueel `DELETE /review/progress/:card_id` (statistieken resetten). De tekst is al gerepareerd voor taaltags (losse accolades ge-escaped). `can_edit`: of de gebruiker de kaarten van het deck mag bewerken; zonder dat recht is `proposal` altijd `null`.
 - `messages`: oud → nieuw, `role` `learner` of `tutor`, hooguit **20** berichten van elk hooguit **2.000** tekens; het laatste is een niet-leeg `learner`-bericht. Stuur bij een langer gesprek alleen de laatste 20 mee.
 - `question`, `expected`, `answer`, `feedback`: max 4.000 tekens. `deck_id` verplicht (`400`; niet leesbaar: `404`). Taal van het antwoord zoals bij `/ai/check-answer`. `reply` max 2.000 tekens. Standaardmodel: Haiku.

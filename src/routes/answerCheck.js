@@ -19,14 +19,16 @@
 // overeen met de achterkant of een van de goede antwoorden, dan is het goed
 // zonder AI-call (matched: true). Anders krijgt de AI de controlepunten mee.
 //
-//   POST /ai/check-answer/chat { question, expected, answer, verdict, feedback?,
+//   POST /ai/check-answer/chat { question, expected, answer?, verdict?, feedback?,
 //                               answer_check?, messages, deck_id, language?, model? }
 //     → { reply, proposal, can_edit, model, language, cost }
 //
 // Doorpraten over een gecontroleerd antwoord ("waarom is dit fout?"). Het
 // gesprek wordt niet bewaard: de client stuurt het tot nu toe mee (oud →
 // nieuw, het laatste bericht is van de leerling). Zelfde entitlement, dagcap
-// en leesrecht op het deck als de controle zelf.
+// en leesrecht op het deck als de controle zelf. Zonder verdict (#154) is er
+// geen oordeel; answer mag dan ontbreken of leeg zijn: de leerling draaide de
+// kaart om of wist het niet.
 //
 // proposal (todo #128): null, of { question, answer, reason } — een door de
 // AI voorgestelde verbetering van de kaart (question/answer null = dat deel
@@ -251,11 +253,16 @@ router.post(
       question, expected, answer, verdict, feedback, answer_check, messages, deck_id, model, language,
     } = req.body ?? {};
     const max = AI_LIMITS.ANSWER_CHECK_FIELD_MAX;
-    for (const [value, name] of [[question, "question"], [expected, "expected"], [answer, "answer"]]) {
-      const invalid = invalidString(value, name, max, { required: true });
+    // Geen oordeel (#154): doorvragen zonder controle vooraf. Een antwoord
+    // hoeft er dan niet te zijn.
+    const judged = verdict !== undefined && verdict !== null;
+    for (const [value, name, required] of [
+      [question, "question", true], [expected, "expected", true], [answer, "answer", judged],
+    ]) {
+      const invalid = invalidString(value, name, max, { required });
       if (invalid) return res.status(400).json({ error: invalid });
     }
-    if (!VERDICTS.includes(verdict)) {
+    if (judged && !VERDICTS.includes(verdict)) {
       return res.status(400).json({ error: "verdict must be correct or wrong" });
     }
     const invalid = invalidString(feedback, "feedback", max)
@@ -283,8 +290,10 @@ router.post(
         purpose: PURPOSES.ANSWER_CHAT,
         system: TASKS.answer_chat.system,
         input: buildInput("answer_chat", {
-          question: plain(question), expected: plain(expected), answer, verdict,
-          feedback: feedback ?? "",
+          question: plain(question), expected: plain(expected),
+          ...(judged
+            ? { answer, verdict, feedback: feedback ?? "" }
+            : answer?.trim() ? { answer } : { no_answer: true }),
           ...(rules?.notes ? { check_points: rules.notes } : {}),
           messages: messages.map((m) => ({ role: m.role, text: m.text })),
           can_edit: canEdit,

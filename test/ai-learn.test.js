@@ -273,12 +273,45 @@ describe("POST /ai/check-answer/chat", () => {
     assert.ok(after.rows[0].usd >= 0);
   });
 
+  test("zonder oordeel (#154): geen antwoord gegeven, of een ongecontroleerd antwoord", async () => {
+    setFakeHandler(({ task }) => (task === "answer_chat" ? { reply: "Een ezelsbruggetje." } : undefined));
+    const open = { ...base() };
+    delete open.verdict;
+    delete open.feedback;
+    for (const answer of [undefined, null, "", "  "]) {
+      const res = await chat(token, { ...open, answer });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.reply, "Een ezelsbruggetje.");
+      assert.ok(res.body.cost.reference_usd > 0);
+      const { data } = fakeCalls.at(-1);
+      assert.equal(data.no_answer, true);
+      assert.equal(data.expected, "huis");
+      for (const key of ["answer", "verdict", "feedback"]) assert.ok(!(key in data), key);
+    }
+    // Wel iets getypt, niet gecontroleerd; verdict null telt als geen oordeel.
+    const res = await chat(token, { ...open, answer: "hut", verdict: null });
+    assert.equal(res.status, 200);
+    const { data } = fakeCalls.at(-1);
+    assert.equal(data.answer, "hut");
+    for (const key of ["no_answer", "verdict", "feedback"]) assert.ok(!(key in data), key);
+    // Mét oordeel verandert er niets voor oude apps.
+    await chat(token, base());
+    assert.equal(fakeCalls.at(-1).data.verdict, "wrong");
+    assert.ok(!("no_answer" in fakeCalls.at(-1).data));
+    setFakeHandler(null);
+  });
+
   test("validatie: velden, oordeel, berichten, deck", async () => {
     const bad = async (patch) => (await chat(token, { ...base(), ...patch })).status;
     assert.equal(await bad({ question: undefined }), 400);
     assert.equal(await bad({ expected: 5 }), 400);
     assert.equal(await bad({ verdict: "almost" }), 400);
-    assert.equal(await bad({ verdict: undefined }), 400);
+    assert.equal(await bad({ verdict: "" }), 400);
+    // Met een oordeel hoort een antwoord; zonder is het optioneel, niet vrij.
+    assert.equal(await bad({ answer: undefined }), 400);
+    assert.equal(await bad({ answer: "" }), 400);
+    assert.equal(await bad({ verdict: undefined, answer: 5 }), 400);
+    assert.equal(await bad({ verdict: undefined, answer: "x".repeat(4001) }), 400);
     assert.equal(await bad({ feedback: "x".repeat(4001) }), 400);
     assert.equal(await bad({ messages: [] }), 400);
     assert.equal(await bad({ messages: "hoi" }), 400);
