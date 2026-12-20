@@ -11,7 +11,7 @@ import { broadcast, broadcastDeck } from "../ws.js";
 import { LIMITS, invalidTags, cleanTags } from "../utils/validate.js";
 import { isDeckLanguage } from "../ai/language.js";
 import { setLanguageChoice } from "../utils/translations.js";
-import { isDeckOwnerSql, revokeShares } from "../utils/deckAccess.js";
+import { isDeckOwnerSql, listableDeckSql, revokeShares } from "../utils/deckAccess.js";
 import { GOLDFISH_USER_ID, isAdmin } from "./admin.js";
 
 const router = express.Router();
@@ -538,7 +538,7 @@ router.get("/decks/public", authMiddleware, publicSearchLimiter, async (req, res
        JOIN users u ON u.id = d.user_id
        WHERE d.is_public = true
          AND d.deleted_at IS NULL
-         AND d.blocked_at IS NULL
+         AND ${listableDeckSql("d")}
          AND d.user_id <> $1
          ${goldfishCond}
          ${searchCond}
@@ -579,7 +579,7 @@ const RANKING_SQL = `
                 WHERE s.deck_id = d.id AND s.kind = 'subscribed'
                   AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL) AS follower_count
         FROM decks d
-        WHERE d.is_public = true AND d.deleted_at IS NULL AND d.blocked_at IS NULL) f
+        WHERE d.is_public = true AND d.deleted_at IS NULL AND ${listableDeckSql("d")}) f
   ORDER BY rank
   LIMIT ${POPULAR_SNAPSHOT_SIZE}`;
 
@@ -639,7 +639,7 @@ router.get("/decks/public/popular", authMiddleware, publicSearchLimiter, async (
        JOIN users u ON u.id = d.user_id
        WHERE d.is_public = true
          AND d.deleted_at IS NULL
-         AND d.blocked_at IS NULL
+         AND ${listableDeckSql("d")}
          AND d.user_id <> $1
          ${goldfishCond}
        ORDER BY p.rank
@@ -678,9 +678,9 @@ router.post("/decks/:id/follow", authMiddleware, async (req, res) => {
     // Alleen levende, publieke decks van iemand anders; anders 404 (geen
     // onderscheid tussen "bestaat niet" en "niet publiek").
     const deckCheck = await client.query(
-      `SELECT user_id, language, translations FROM decks
-       WHERE id = $1 AND is_public = true AND deleted_at IS NULL AND blocked_at IS NULL
-         AND user_id <> $2`,
+      `SELECT d.user_id, d.language, d.translations FROM decks d
+       WHERE d.id = $1 AND d.is_public = true AND d.deleted_at IS NULL AND ${listableDeckSql("d")}
+         AND d.user_id <> $2`,
       [id, req.user.id]
     );
     // Goldfish-decks voorlopig alleen voor beheerders (zie routes/admin.js).

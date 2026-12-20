@@ -1,19 +1,23 @@
 // Meldingen "moet bewerkt worden" (migratie 065, routes/flags.js): wie mag
 // melden, wie het op zijn Te doen-lijst krijgt, opnieuw melden, afhandelen,
 // intrekken en de WS-melding.
-import { test, describe, before, after } from "node:test";
+import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import http from "http";
 import WebSocket from "ws";
+import { listableDeckSql } from "../src/utils/deckAccess.js";
 import request from "supertest";
 import "../src/config/env.js";
 import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createWsServer } from "../src/ws.js";
+import { mailer } from "../src/utils/sendVerificationEmail.js";
 import {
   tokenFor, createUser, createDeck, createCard, createAcceptedShare, createProgress,
   cleanupUser, closePool,
 } from "./helpers.js";
+
+mock.method(mailer, "sendAccountRemovedEmail", async () => {});
 
 const createdUserIds = [];
 async function freshUser() {
@@ -249,6 +253,23 @@ describe("content flags", () => {
     assert.equal(ownerTodo.warnings.length, 1);
     assert.equal(ownerTodo.warnings[0].message, "Haal dit deck offline.");
     assert.equal(ownerTodo.warnings[0].deck_title, "Vogels");
+    assert.equal(ownerTodo.warnings[0].deck_id, deck.id);
+    assert.equal(ownerTodo.warnings[0].card_id, null, "melding over het hele deck");
+
+    // Vanuit de deckweergave met één gemelde kaart: de waarschuwing wijst die aan.
+    await flag(reader.token, { deck_id: deck.id, card_ids: [card1.id], reason: "inappropriate" });
+    const viaDeck = await request(app).post(`/v2/flags/moderation/decks/${deck.id}/moderate`)
+      .set("Authorization", `Bearer ${moderator.token}`).send({ action: "warn", message: "Deze kaart." });
+    assert.equal(viaDeck.status, 200);
+    const second = (await todo(owner.token)).body.warnings.find((w) => w.message === "Deze kaart.");
+    assert.equal(second.card_id, card1.id);
+    assert.ok(second.card_question);
+    await pool.query(`UPDATE cards SET deleted_at = now() WHERE id = $1`, [card1.id]);
+    const left = (await todo(owner.token)).body.warnings;
+    assert.ok(!left.some((w) => w.id === second.id), "kaart weg: niets meer te doen");
+    assert.equal(left.length, 1, "die over het deck blijft");
+    await pool.query(`UPDATE cards SET deleted_at = NULL WHERE id = $1`, [card1.id]);
+    await request(app).post(`/v2/flags/warnings/${second.id}/seen`).set("Authorization", `Bearer ${owner.token}`);
     const seen = await request(app).post(`/v2/flags/warnings/${ownerTodo.warnings[0].id}/seen`)
       .set("Authorization", `Bearer ${owner.token}`);
     assert.equal(seen.status, 204);
@@ -256,9 +277,9 @@ describe("content flags", () => {
 
     // De melder hoort de uitkomst, maar niet wie de moderator was.
     const updates = (await todo(reader.token)).body.updates.filter((x) => x.deck_id === deck.id);
-    assert.equal(updates.length, 2);
+    assert.equal(updates.length, 3);
     assert.ok(updates.every((x) => x.handled_by_username === null));
-    assert.deepEqual(updates.map((x) => x.moderation_action).sort(), ["dismiss", "warn"]);
+    assert.deepEqual(updates.map((x) => x.moderation_action).sort(), ["dismiss", "warn", "warn"]);
     assert.equal((await moderation(moderator.token)).body.flags.filter((x) => x.deck_id === deck.id).length, 0);
   });
 
@@ -266,7 +287,7 @@ describe("content flags", () => {
     const { owner, reader, deck } = await setup();
     const moderator = await moderatorUser();
     const id = (await flag(reader.token, { deck_id: deck.id, reason: "illegal" })).body.flags[0].id;
-    const res = await moderate(moderator.token, id, { action: "delete_account" });
+    const res = await moderate(moderator.token, id, { action: "delete_account", message: "Illegale kopieën." });
     assert.equal(res.status, 200);
     const row = (await pool.query(
       `SELECT banned_at, deletion_requested_at FROM users WHERE id = $1`, [owner.user.id])).rows[0];
@@ -283,7 +304,7 @@ describe("content flags", () => {
       const adminDeck = await createDeck(admin.user.id, "Beheer");
       await createAcceptedShare(adminDeck.id, admin.user.id, reader.user.id);
       const fid = (await flag(reader.token, { deck_id: adminDeck.id, reason: "illegal" })).body.flags[0].id;
-      const denied = await moderate(moderator.token, fid, { action: "delete_account" });
+      const denied = await moderate(moderator.token, fid, { action: "delete_account", message: "Illegale kopieën." });
       assert.equal(denied.status, 403);
       assert.equal(denied.body.code, "protected_account");
     } finally {
@@ -456,19 +477,26 @@ describe("content flags", () => {
     assert.equal(d.body.closed, 1);
   });
 
-  test("account verwijderen blokkeert ook alle decks van de eigenaar; volgers houden ze", async () => {
+  test("account verwijderen blokkeert alleen het gemelde deck; het andere blijft werken maar is onvindbaar", async () => {
     const { owner, reader, deck } = await setup();
     const moderator = await moderatorUser();
-    const other = await createDeck(owner.user.id, "Tweede");
+    const title = `Tweede-${Date.now()}`;
+    const other = await createDeck(owner.user.id, title);
+    await createCard(other.id);
+    await pool.query(`UPDATE decks SET is_public = true WHERE id = $1`, [other.id]);
     await createAcceptedShare(other.id, owner.user.id, reader.user.id);
     const fid = (await flag(reader.token, { deck_id: deck.id, reason: "illegal" })).body.flags[0].id;
-    assert.equal((await moderate(moderator.token, fid, { action: "delete_account" })).status, 200);
+    assert.equal((await moderate(moderator.token, fid, { action: "delete_account", message: "Illegale kopieën." })).status, 200);
     const { rows } = await pool.query(
       `SELECT count(*)::int AS n FROM decks WHERE user_id = $1 AND blocked_at IS NOT NULL`, [owner.user.id]);
-    assert.equal(rows[0].n, 2);
+    assert.equal(rows[0].n, 1);
     const d = await getDeck(reader.token, other.id);
     assert.equal(d.status, 200);
-    assert.ok(d.body.blocked_at);
+    assert.equal(d.body.blocked_at, null);
+    const cards = await auth(request(app).get(`/v2/cards?deck_id=${other.id}`), reader.token);
+    assert.equal(cards.body.length, 1);
+    const pub = await auth(request(app).get(`/v2/decks/public?search=${title}`), moderator.token);
+    assert.equal(pub.body.length, 0);
   });
 
   test("melder krijgt de afhandeling met toelichting en de kaart van nu; gezien = weg", async () => {
@@ -498,6 +526,20 @@ describe("content flags", () => {
     assert.equal((await todo(reader.token)).body.updates.filter((x) => x.id === id).length, 0);
   });
 
+  test("melder krijgt ook bericht als het niet wordt aangepast (kaart en deck)", async () => {
+    const { editor, reader, deck, card1 } = await setup();
+    for (const body of [{ card_ids: [card1.id] }, {}]) {
+      const id = (await flag(reader.token, {
+        deck_id: deck.id, reason: "incorrect", ...body,
+      })).body.flags[0].id;
+      await request(app).post(`/v2/flags/${id}/handle`)
+        .set("Authorization", `Bearer ${editor.token}`).send({ status: "rejected", note: "Klopt wel" });
+      const update = (await todo(reader.token)).body.updates.find((x) => x.id === id);
+      assert.equal(update?.status, "rejected");
+      assert.equal(update.handled_note, "Klopt wel");
+    }
+  });
+
   test("wie zijn eigen melding afhandelt krijgt er geen bericht over", async () => {
     const { editor, deck } = await setup();
     const id = (await flag(editor.token, { deck_id: deck.id, reason: "unclear" })).body.flags[0].id;
@@ -525,6 +567,241 @@ describe("content flags", () => {
     } finally {
       delete process.env.ADMIN_USERS;
     }
+  });
+
+  const fixRoute = (token, id, body) =>
+    request(app).post(`/v2/flags/${id}/fix`).set("Authorization", `Bearer ${token}`).send(body);
+  const deckFlags = (token, id) =>
+    request(app).get(`/v2/flags/deck/${id}`).set("Authorization", `Bearer ${token}`);
+  const editCard = (token, card, question) =>
+    request(app).put(`/v2/cards/${card.id}`).set("Authorization", `Bearer ${token}`)
+      .send({ question, answer: "a", is_core: false });
+
+  test("illegaal: na een waarschuwing open tot de aanpassing is goedgekeurd", async () => {
+    const { owner, editor, reader, deck, card1 } = await setup();
+    const moderator = await moderatorUser();
+    const count = async () => (await todo(moderator.token)).body.moderation_count;
+    const mine = async () => (await moderation(moderator.token)).body.fixes.filter((x) => x.deck_id === deck.id);
+    const before = await count();
+    const f = (await flag(reader.token, { deck_id: deck.id, card_ids: [card1.id], reason: "illegal" })).body.flags[0];
+    assert.deepEqual((await deckFlags(owner.token, deck.id)).body.fixes, [], "nog geheim voor de eigenaar");
+    await moderate(moderator.token, f.id, { action: "warn", message: "Haal dit weg." });
+
+    // Rood: staat nog op de lijst, telt niet als werk voor de moderator.
+    let list = await mine();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].fix_state, "todo");
+    assert.equal(list[0].card_id, card1.id);
+    assert.equal(await count(), before);
+    const own = (await deckFlags(owner.token, deck.id)).body.fixes;
+    assert.deepEqual(own.map((x) => [x.card_id, x.state, x.message]), [[card1.id, "todo", "Haal dit weg."]]);
+    assert.equal((await todo(owner.token)).body.fixes.length, 1);
+    assert.deepEqual((await deckFlags(editor.token, deck.id)).body.fixes, [], "alleen de eigenaar");
+    assert.deepEqual((await deckFlags(reader.token, deck.id)).body.fixes, []);
+
+    // Verplaatsen telt niet, de inhoud wijzigen wel; daarna zelf markeren: oranje.
+    const submit = () => request(app).post(`/v2/flags/${list[0].id}/fix/submit`)
+      .set("Authorization", `Bearer ${owner.token}`);
+    await pool.query(`UPDATE cards SET sort_key = 'zz' WHERE id = $1`, [card1.id]);
+    assert.equal((await mine())[0].fix_state, "todo");
+    assert.equal((await submit()).body.code, "not_changed");
+    assert.equal((await editCard(owner.token, card1, "Nieuwe vraag")).status, 200);
+    assert.equal((await mine())[0].fix_state, "todo", "wijzigen alleen is niet genoeg");
+    assert.equal((await deckFlags(owner.token, deck.id)).body.fixes[0].changed, true);
+    assert.equal(await count(), before);
+    assert.equal((await submit()).status, 200);
+    assert.equal((await mine())[0].fix_state, "edited");
+    assert.equal((await deckFlags(owner.token, deck.id)).body.fixes[0].state, "edited");
+    assert.equal(await count(), before + 1);
+
+    // Afgewezen: weer rood, met een nieuwe waarschuwing.
+    const id = list[0].id;
+    assert.equal((await fixRoute(owner.token, id, { action: "accept" })).status, 404);
+    assert.equal((await fixRoute(moderator.token, id, { action: "refuse" })).status, 400);
+    assert.equal((await fixRoute(moderator.token, id, { action: "refuse", message: "Het antwoord ook." })).status, 200);
+    assert.equal((await mine())[0].fix_state, "todo");
+    const w = (await todo(owner.token)).body.warnings.find((x) => x.message === "Het antwoord ook.");
+    assert.equal(w.card_id, card1.id);
+
+    // Goedgekeurd: overal weg.
+    await editCard(owner.token, card1, "Nog nieuwer");
+    assert.equal((await fixRoute(moderator.token, id, { action: "accept" })).status, 200);
+    assert.equal((await mine()).length, 0);
+    assert.deepEqual((await deckFlags(owner.token, deck.id)).body.fixes, []);
+    assert.equal((await fixRoute(moderator.token, id, { action: "accept" })).status, 404);
+    assert.ok(!(await todo(owner.token)).body.warnings.some((x) => x.card_id === card1.id),
+      "na akkoord geen oude waarschuwing meer");
+    // En de eigenaar hoort dat het akkoord is, tot hij het zag.
+    const ok = (await todo(owner.token)).body.approvals;
+    assert.deepEqual(ok.map((x) => [x.id, x.card_id, x.card_question]), [[id, card1.id, "Nog nieuwer"]]);
+    const seen = (token) => request(app).post(`/v2/flags/${id}/fix/seen`).set("Authorization", `Bearer ${token}`);
+    assert.equal((await seen(reader.token)).status, 404);
+    assert.equal((await seen(owner.token)).status, 204);
+    assert.deepEqual((await todo(owner.token)).body.approvals, []);
+  });
+
+  test("aanpassing: kaart verwijderd; hele deck zonder melding; niet vindbaar tot akkoord", async () => {
+    const { owner, reader, deck, card1, card2 } = await setup();
+    const moderator = await moderatorUser();
+    const listable = async () => (await pool.query(
+      `SELECT ${listableDeckSql("d")} AS ok FROM decks d WHERE id = $1`, [deck.id])).rows[0].ok;
+    const mine = async () => (await moderation(moderator.token)).body.fixes.filter((x) => x.deck_id === deck.id);
+    // Twee melders en twee kaarten: per kaart één regel.
+    await flag(reader.token, { deck_id: deck.id, card_ids: [card1.id, card2.id], reason: "illegal" });
+    const f = (await flag(owner.token, { deck_id: deck.id, card_ids: [card1.id], reason: "illegal" })).body.flags[0];
+    await moderate(moderator.token, f.id, { action: "warn", message: "Weg ermee." });
+    assert.equal((await mine()).length, 2);
+    assert.equal(await listable(), false);
+    assert.equal((await todo(owner.token)).body.warnings.length, 1);
+    await pool.query(`UPDATE cards SET deleted_at = now() WHERE id = ANY($1::uuid[])`, [[card1.id, card2.id]]);
+    // Voor de eigenaar klaar, voor de moderator pas na "opgelost".
+    assert.deepEqual((await todo(owner.token)).body.warnings, [], "kaart weg, waarschuwing weg");
+    assert.equal(await listable(), true);
+    assert.deepEqual((await deckFlags(owner.token, deck.id)).body.fixes, []);
+    const gone = await mine();
+    assert.deepEqual(gone.map((x) => x.fix_state), ["deleted", "deleted"]);
+    assert.ok(gone[0].card_question, "de moderator ziet nog waar het om ging");
+    assert.equal((await fixRoute(moderator.token, gone[0].id, { action: "refuse", message: "x" })).status, 409);
+    for (const g of gone) assert.equal((await fixRoute(moderator.token, g.id, { action: "accept" })).status, 200);
+    assert.equal((await mine()).length, 0);
+
+    // Ongepast vraagt geen goedkeuring; een besluit zonder melding gaat over het deck.
+    await flag(reader.token, { deck_id: deck.id, reason: "inappropriate" });
+    const viaDeck = (body) => request(app).post(`/v2/flags/moderation/decks/${deck.id}/moderate`)
+      .set("Authorization", `Bearer ${moderator.token}`).send(body);
+    await viaDeck({ action: "warn", message: "Netjes." });
+    assert.equal((await mine()).length, 0);
+    await viaDeck({ action: "warn", message: "Illegaal." });
+    const [whole] = await mine();
+    assert.equal(whole.card_id, null);
+    assert.equal(whole.fix_state, "todo");
+    await viaDeck({ action: "warn", message: "Nogmaals." });
+    assert.equal((await mine()).length, 1, "geen tweede regel");
+    // Een heel deck: pas naar de moderator als de eigenaar zegt dat het klaar is.
+    const submit = (token) => request(app).post(`/v2/flags/${whole.id}/fix/submit`)
+      .set("Authorization", `Bearer ${token}`);
+    const ownFix = async () => (await deckFlags(owner.token, deck.id)).body.fixes[0];
+    const waiting = (await todo(moderator.token)).body.moderation_count;
+    assert.equal((await ownFix()).changed, false);
+    let r = await submit(owner.token);
+    assert.deepEqual([r.status, r.body.code], [409, "not_changed"]);
+    await pool.query(`UPDATE decks SET title = 'Andere titel' WHERE id = $1`, [deck.id]);
+    assert.equal((await mine())[0].fix_state, "todo");
+    assert.deepEqual([(await ownFix()).state, (await ownFix()).changed], ["todo", true]);
+    assert.equal((await submit(reader.token)).status, 404);
+    assert.equal((await submit(owner.token)).status, 200);
+    assert.equal((await submit(owner.token)).status, 200, "nog eens mag");
+    assert.equal((await mine())[0].fix_state, "edited");
+    assert.equal((await ownFix()).state, "edited");
+    assert.equal((await todo(moderator.token)).body.moderation_count, waiting + 1);
+    // Afgewezen: weer aan de eigenaar, en opnieuw voorleggen na een wijziging.
+    assert.equal((await fixRoute(moderator.token, whole.id, { action: "refuse", message: "Nog niet." })).status, 200);
+    assert.deepEqual([(await ownFix()).state, (await ownFix()).changed], ["todo", false]);
+    r = await submit(owner.token);
+    assert.equal(r.status, 409);
+    await pool.query(`UPDATE decks SET title = 'Derde titel' WHERE id = $1`, [deck.id]);
+    const view = await request(app).get(`/v2/flags/moderation/decks/${deck.id}`)
+      .set("Authorization", `Bearer ${moderator.token}`);
+    assert.equal(view.body.fixes.length, 1);
+
+    // Blokkeren: blijft open, alleen op te lossen via vrijgeven.
+    await viaDeck({ action: "block_deck", message: "Dicht." });
+    assert.equal((await mine())[0].deck_blocked, true);
+    assert.equal((await fixRoute(moderator.token, whole.id, { action: "accept" })).status, 409);
+    assert.equal((await submit(owner.token)).body.code, "deck_blocked");
+    const block = (await todo(owner.token)).body.blocks[0];
+    assert.equal(block.owner_seen, false);
+    await pool.query(`UPDATE decks SET title = 'Vierde titel' WHERE id = $1`, [deck.id]);
+    assert.equal((await request(app).post(`/v2/flags/blocks/${block.id}/request`)
+      .set("Authorization", `Bearer ${owner.token}`).send({ note: "Klaar." })).status, 200);
+    assert.equal((await mine())[0].fix_state, "edited", "het verzoek telt als klaar");
+    assert.equal((await request(app).post(`/v2/flags/blocks/${block.id}/lift`)
+      .set("Authorization", `Bearer ${moderator.token}`).send({})).status, 200);
+    assert.equal((await mine()).length, 0);
+    const after = (await todo(owner.token)).body;
+    assert.equal(after.blocks[0].owner_seen, false);
+    assert.ok(!after.approvals.some((x) => x.id === whole.id), "de vrijgave is het bericht");
+    assert.equal(after.approvals.length, 2, "de twee verwijderde kaarten");
+  });
+
+  test("deckweergave: een privédeck dat de moderator niet volgt, met blokken en volgorde", async () => {
+    const { reader, deck, card1, card2 } = await setup();
+    const moderator = await moderatorUser();
+    const block = "11111111-1111-4111-8111-111111111111";
+    await pool.query(`UPDATE decks SET blocks = $2::jsonb WHERE id = $1`,
+      [deck.id, JSON.stringify([{ id: block, name: "Zangvogels" }])]);
+    await pool.query(`UPDATE cards SET block_id = $2, sort_key = 'b' WHERE id = $1`, [card1.id, block]);
+    const view = () => request(app).get(`/v2/flags/moderation/decks/${deck.id}`)
+      .set("Authorization", `Bearer ${moderator.token}`);
+    assert.equal((await view()).status, 404, "zonder melding blijft het dicht");
+    const f = (await flag(reader.token, { deck_id: deck.id, card_ids: [card2.id], reason: "illegal" })).body.flags[0];
+    assert.ok((await moderation(moderator.token)).body.flags.some((x) => x.id === f.id));
+    const { body } = await view();
+    assert.equal(body.deck.blocks[0].name, "Zangvogels");
+    assert.equal(body.cards.length, 2);
+    const c = body.cards.find((x) => x.id === card1.id);
+    assert.equal(c.block_id, block);
+    assert.equal(c.sort_key, "b");
+    const own = await request(app).get("/v2/decks").set("Authorization", `Bearer ${moderator.token}`);
+    assert.ok(!JSON.stringify(own.body).includes(deck.id), "niet in zijn decklijst");
+  });
+
+  test("verwijderd vóór of na het besluit: blijft bij de moderator tot opgelost", async () => {
+    const { owner, reader, deck, card1 } = await setup();
+    const moderator = await moderatorUser();
+    const count = async () => (await todo(moderator.token)).body.moderation_count;
+    const body = async () => (await moderation(moderator.token)).body;
+    const before = await count();
+    // Nog geen besluit, en de eigenaar haalt de kaart weg.
+    const f = (await flag(reader.token, { deck_id: deck.id, card_ids: [card1.id], reason: "illegal" })).body.flags[0];
+    assert.equal(await count(), before + 1);
+    assert.equal((await request(app).delete(`/v2/cards/${card1.id}`)
+      .set("Authorization", `Bearer ${owner.token}`)).status, 200);
+    let b = await body();
+    assert.ok(!b.flags.some((x) => x.id === f.id));
+    const row = b.fixes.find((x) => x.id === f.id);
+    assert.equal(row.fix_state, "deleted");
+    assert.equal(row.deck_deleted, false);
+    assert.equal(await count(), before + 1);
+    assert.equal((await fixRoute(moderator.token, f.id, { action: "accept" })).status, 200);
+    assert.equal(await count(), before);
+    const heard = (await todo(reader.token)).body.updates.find((x) => x.id === f.id);
+    assert.equal(heard.status, "resolved");
+    assert.equal((await todo(owner.token)).body.warnings.length, 0);
+
+    // Het hele deck weg, na een waarschuwing.
+    await pool.query(`UPDATE deck_shares SET revoked_at = now() WHERE deck_id = $1`, [deck.id]);
+    await request(app).post(`/v2/flags/moderation/decks/${deck.id}/moderate`)
+      .set("Authorization", `Bearer ${moderator.token}`).send({ action: "warn", message: "Weg ermee." });
+    assert.equal((await request(app).delete(`/v2/decks/${deck.id}`)
+      .set("Authorization", `Bearer ${owner.token}`)).status, 200);
+    b = await body();
+    const whole = b.fixes.find((x) => x.deck_id === deck.id);
+    assert.equal(whole.fix_state, "deleted");
+    assert.equal(whole.deck_deleted, true);
+    assert.equal(whole.deck_title, "Vogels");
+    assert.deepEqual((await todo(owner.token)).body.fixes.filter((x) => x.deck_id === deck.id), []);
+    assert.equal((await fixRoute(moderator.token, whole.id, { action: "accept" })).status, 200);
+    assert.ok(!(await body()).fixes.some((x) => x.deck_id === deck.id));
+  });
+
+  test("moderator krijgt flags_changed als de gemelde kaart is aangepast", async () => {
+    const { owner, reader, deck, card1 } = await setup();
+    const moderator = await moderatorUser();
+    const f = (await flag(reader.token, { deck_id: deck.id, card_ids: [card1.id], reason: "illegal" })).body.flags[0];
+    await moderate(moderator.token, f.id, { action: "warn", message: "Haal dit weg." });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    ws.send(JSON.stringify({ type: "auth", token: moderator.token }));
+    await new Promise((r) => setTimeout(r, 200));
+    const got = new Promise((resolve) => ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === "flags_changed") resolve(msg);
+    }));
+    await editCard(owner.token, card1, "Aangepast");
+    const msg = await Promise.race([got, new Promise((_, rej) => setTimeout(() => rej(new Error("geen event")), 3000))]);
+    assert.equal(msg.payload[0].deck_id, deck.id);
+    ws.close();
   });
 
   test("editors krijgen flags_changed over de WebSocket", async () => {

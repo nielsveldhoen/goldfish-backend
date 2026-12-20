@@ -107,7 +107,66 @@ export const mailer = {
       `,
     });
   },
+
+  // Account verwijderd door een moderator (067). `message` is door een
+  // moderator getypt: escapen. Antwoorden komen bij de klantenservice aan.
+  async sendAccountRemovedEmail(email, { caseNumber, message, supportEmail }) {
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    await resend.emails.send({
+      from: process.env.FROM_EMAIL,
+      to: email,
+      replyTo: supportEmail,
+      subject: `Je Goldfish-account is verwijderd (${caseNumber})`,
+      html: `
+        <p>Een moderator heeft je Goldfish-account verwijderd. Je kunt niet
+        meer inloggen.</p>
+        <p>Reden: ${escapeHtml(message)}</p>
+        <p>Ben je het hier niet mee eens? Antwoord dan op deze mail, of mail
+        vanaf dit adres naar <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.
+        Vermeld het zaaknummer <strong>${escapeHtml(caseNumber)}</strong>. We kunnen het
+        account tot 12 maanden na vandaag herstellen; daarna wordt het gewist.</p>
+      `,
+    });
+  },
+
+  // Bevestiging dat een herstelverzoek echt van de eigenaar komt.
+  async sendConfirmRestoreEmail(email, { caseNumber, token, supportEmail }) {
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    const url = `${process.env.APP_URL}/auth/confirm-restore?token=${token}`;
+    await resend.emails.send({
+      from: process.env.FROM_EMAIL,
+      to: email,
+      replyTo: supportEmail,
+      subject: `Bevestig je herstelverzoek (${caseNumber})`,
+      html: `
+        <p>We kregen een verzoek om je Goldfish-account te herstellen. Bevestig
+        dat het van jou komt:</p>
+        <p><a href="${url}">${url}</a></p>
+        <p>Deze link is 7 dagen geldig. Heb je dit niet gevraagd, dan hoef je
+        niets te doen.</p>
+      `,
+    });
+  },
+
+  // Naar de beheerder. Bewust zonder onderwerp van de zaak: mail is niet
+  // versleuteld.
+  async sendModerationUrgentEmail(email) {
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    await resend.emails.send({
+      from: process.env.FROM_EMAIL,
+      to: email,
+      subject: "Goldfish: er ligt een dringende moderatiezaak",
+      html: `
+        <p>Een moderator heeft een deck dichtgezet dat alleen jij kunt
+        afhandelen. Open Goldfish, Beheer, Moderatiezaken.</p>
+      `,
+    });
+  },
 };
+
+const escapeHtml = (s) =>
+  String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 export const sendVerificationEmail = (email, token) =>
   mailer.sendVerificationEmail(email, token);

@@ -12,5 +12,9 @@ logs/
 
 # Foto's en geluid van kaarten (MEDIA_DIR, migratie 053): gegenereerd, niet in git
 media/
+
+# Versleutelde bewijspakketten (EVIDENCE_DIR, migratie 067): nooit in git
+evidence/
+*.gfevidence
 scripts/decks/.cache/
 scripts/decks/out/

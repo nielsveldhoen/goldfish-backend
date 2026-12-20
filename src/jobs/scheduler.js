@@ -1,5 +1,6 @@
 import { purgeTombstones } from "./purgeTombstones.js";
 import { purgeDeletedAccounts } from "./purgeDeletedAccounts.js";
+import { purgeEvidence } from "../utils/evidence.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -24,6 +25,11 @@ export function startTombstonePurgeScheduler() {
       await purgeTombstones();
     } catch (err) {
       console.error("[scheduler] purgeTombstones run failed:", err);
+    }
+    try {
+      await purgeEvidence();
+    } catch (err) {
+      console.error("[scheduler] purgeEvidence run failed:", err);
     }
   };
 

@@ -16,7 +16,11 @@ import syncRoutes from "./routes/sync.js";
 import statsRoutes from "./routes/stats.js";
 import contactRoutes from "./routes/contacts.js";
 import inviteRoutes from "./routes/invites.js";
-import flagRoutes from "./routes/flags.js";
+import flagRoutes, { isModerator } from "./routes/flags.js";
+import accountRoutes from "./routes/account.js";
+import adminModerationRoutes from "./routes/adminModeration.js";
+import confirmRestoreRoutes from "./routes/confirmRestore.js";
+import { mediaAccess } from "./utils/mediaLock.js";
 import subscriptionRoutes from "./routes/subscriptions.js";
 import shareRoutes from "./routes/shares.js";
 import groupRoutes from "./routes/groups.js";
@@ -137,6 +141,8 @@ api.use("/contacts", contactRoutes);
 // Uitnodigingslinks, eventueel met decks (migratie 063).
 api.use("/invites", inviteRoutes);
 api.use("/flags", flagRoutes);
+// Mijn account is geblokkeerd: waarom, en deblokkade aanvragen (067).
+api.use("/account", accountRoutes);
 api.use("/groups", groupRoutes);
 api.use("/exams", examRoutes);
 api.use("/subscriptions", subscriptionRoutes);
@@ -155,6 +161,7 @@ api.use("/media", mediaRoutes);
 api.use("/translations", translationRoutes);
 // Beheer: alleen ADMIN_USERS (standaard niels), 404 voor de rest.
 api.use("/admin", adminRoutes);
+api.use("/admin/moderation", adminModerationRoutes);
 
 // Open discovery-endpoint: nooit achter de client-versiegate, zodat een te oude
 // client hier kan zien dat hij moet updaten (min_client_build = vereiste
@@ -186,10 +193,21 @@ app.use("/media", (req, res, next) => {
   if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
   if (!MEDIA_NAME.test(req.path)) return res.status(404).end();
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-  next();
+  // Bestanden van geblokkeerde decks: alleen met een sleutel (mediaLock.js).
+  mediaAccess(req.path.slice(1, 65), req.query.k, isModerator).then((access) => {
+    if (access === "denied") {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(404).end();
+    }
+    res.locals.privateMedia = access === "private";
+    next();
+  }, next);
 }, express.static(MEDIA_DIR, {
   immutable: true,
   maxAge: "365d",
+  setHeaders: (res) => {
+    if (res.locals.privateMedia) res.setHeader("Cache-Control", "private, no-store");
+  },
   index: false,
   dotfiles: "deny",
 }), (req, res) => res.status(404).end());
@@ -209,6 +227,8 @@ const sameOriginReferrer = (req, res, next) => {
 };
 app.use("/auth/reset-password", sameOriginReferrer, passwordResetRoutes);
 app.use("/auth/verify-email", sameOriginReferrer, verifyEmailRoutes);
+// Herstelverzoek van een verwijderd account bevestigen (067).
+app.use("/auth/confirm-restore", sameOriginReferrer, confirmRestoreRoutes);
 
 // Alle API-routes zitten onder een expliciet versie-prefix en achter de
 // client-versiegate. Nu alleen /v2; een toekomstige versie krijgt een eigen

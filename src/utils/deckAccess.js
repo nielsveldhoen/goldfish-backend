@@ -8,11 +8,16 @@
 // ontvanger accepteert of wijst af. Draagt zo'n rij can_edit, dan heeft de
 // recipient bovendien volledig kaartbeheer (canEditDeckSql). Deck-writes,
 // delen en catalogusbeheer blijven owner-only (isDeckOwnerSql).
+import { pendingFixSql } from "./flagFixes.js";
 
-// Leestoegang tot deck `alias` voor user-parameter `userParam` (bijv. '$1').
+// Heeft `userParam` (bijv. '$1') deck `alias`: eigenaar of een actieve
+// deelrij. Zegt NIET dat hij de inhoud mag zien: een geblokkeerd deck houdt
+// iedereen (met zijn scores), maar de kaarten zijn dan dicht. Alleen gebruiken
+// voor de deck-rij zelf (via maskLockedDeck) en voor eigen voortgang; voor
+// inhoud is er canReadDeckSql.
 // LET OP: userParam komt meermaals in het fragment terug; de aanroeper moet
 // dezelfde parameter-index gebruiken.
-export function canReadDeckSql(alias, userParam) {
+export function hasDeckSql(alias, userParam) {
   return `(${alias}.user_id = ${userParam} OR EXISTS (
     SELECT 1 FROM deck_shares _s
     WHERE _s.deck_id = ${alias}.id
@@ -21,24 +26,73 @@ export function canReadDeckSql(alias, userParam) {
       AND _s.accepted_at IS NOT NULL))`;
 }
 
+// Is de inhoud van deck `alias` dicht voor `userParam`? Geblokkeerd door een
+// moderator (066): voor iedereen behalve de eigenaar. Verzegeld (067,
+// mogelijk kindermisbruik): ook voor de eigenaar.
+export function lockedDeckSql(alias, userParam) {
+  return `(${alias}.sealed_at IS NOT NULL
+    OR (${alias}.blocked_at IS NOT NULL AND ${alias}.user_id IS DISTINCT FROM ${userParam}))`;
+}
+
+// Mag `userParam` de inhoud (kaarten, vertalingen, kennis) lezen?
+export function canReadDeckSql(alias, userParam) {
+  return `(${hasDeckSql(alias, userParam)} AND NOT ${lockedDeckSql(alias, userParam)})`;
+}
+
+// De deck-rij zoals iemand hem krijgt voor wie de inhoud dicht is: titel en
+// eigen instellingen blijven, de rest van de inhoud gaat eruit. `role` is
+// 'owner' of iets anders. content_locked: de app wist dan zijn lokale kaarten.
+// under_review: de eigenaar ziet "in onderzoek" (verzegeld).
+export function maskLockedDeck(row) {
+  const { sealed_at, ...deck } = row;
+  const owner = deck.role === "owner";
+  const locked = Boolean(sealed_at) || (Boolean(deck.blocked_at) && !owner);
+  if (!locked) return { ...deck, content_locked: false };
+  return {
+    ...deck,
+    content_locked: true,
+    ...(owner ? { under_review: true } : {}),
+    can_edit: false,
+    ...("description" in deck ? { description: null } : {}),
+    ...("blocks" in deck ? { blocks: [] } : {}),
+    ...("map" in deck ? { map: null } : {}),
+  };
+}
+
+// Mag deck `d` gevonden en gevolgd worden door mensen die het nog niet hebben?
+// Niet als het geblokkeerd is, als er een open melding "illegaal" op ligt (tot
+// het oordeel, of tot de gevraagde aanpassing is goedgekeurd; bestaande volgers
+// merken niets) of als het account van de
+// eigenaar geblokkeerd of verwijderd is.
+export function listableDeckSql(alias) {
+  return `(${alias}.blocked_at IS NULL AND ${alias}.sealed_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM content_flags _lf
+                     WHERE _lf.deck_id = ${alias}.id
+                       AND ((_lf.status = 'open' AND _lf.reason = 'illegal') OR ${pendingFixSql("_lf")}))
+    AND NOT EXISTS (SELECT 1 FROM users _lu
+                     WHERE _lu.id = ${alias}.user_id
+                       AND (_lu.blocked_at IS NOT NULL OR _lu.banned_at IS NOT NULL)))`;
+}
+
 // Kaartbeheer (create/update/delete van kaarten): de eigenaar óf een
 // recipient met een actieve, geaccepteerde share-rij met can_edit. Het recht
 // zit op de rij en sterft dus automatisch mee met een revoke/kick/unfollow.
+// In een geblokkeerd deck kan alleen de eigenaar nog iets aanpassen.
 export function canEditDeckSql(alias, userParam) {
-  return `(${alias}.user_id = ${userParam} OR EXISTS (
+  return `((${alias}.user_id = ${userParam} OR EXISTS (
     SELECT 1 FROM deck_shares _s
     WHERE _s.deck_id = ${alias}.id
       AND _s.recipient_id = ${userParam}
       AND _s.revoked_at IS NULL
       AND _s.accepted_at IS NOT NULL
-      AND _s.can_edit))`;
+      AND _s.can_edit)) AND NOT ${lockedDeckSql(alias, userParam)})`;
 }
 
 // Owner-only: deck-writes (PUT/DELETE /decks, bulk-delete), share-beheer en
 // groepscatalogus. Bewust een apart fragment naast canEditDeckSql, zodat elke
 // callsite expliciet zegt welk niveau hij bedoelt.
 export function isDeckOwnerSql(alias, userParam) {
-  return `${alias}.user_id = ${userParam}`;
+  return `(${alias}.user_id = ${userParam} AND ${alias}.sealed_at IS NULL)`;
 }
 
 // Effectieve archiefvlag: de eigenaar houdt de deck-kolom, een recipient
@@ -101,7 +155,7 @@ export function ownerJoinSql(alias) {
 export function shapeDeckRow(row) {
   const { effective_inactive, effective_tags, effective_core_only, ...deck } = row;
   return {
-    ...deck,
+    ...maskLockedDeck(deck),
     inactive: effective_inactive,
     ...(effective_tags !== undefined ? { tags: effective_tags } : {}),
     ...(effective_core_only !== undefined ? { core_only: effective_core_only } : {}),
@@ -274,7 +328,7 @@ export async function successorFor(client, deckId) {
     `SELECT s.recipient_id AS id, u.username
        FROM deck_shares s JOIN users u ON u.id = s.recipient_id
       WHERE s.deck_id = $1 AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
-        AND u.banned_at IS NULL AND u.deletion_requested_at IS NULL
+        AND u.banned_at IS NULL AND u.blocked_at IS NULL AND u.deletion_requested_at IS NULL
       ORDER BY s.can_edit DESC, s.accepted_at ASC, s.created_at ASC
       LIMIT 1`,
     [deckId]

@@ -3,7 +3,7 @@ import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { invalidCounterDelta, invalidTotal, invalidAvg, invalidDate, firstError } from "../utils/validate.js";
-import { canReadDeckSql } from "../utils/deckAccess.js";
+import { hasDeckSql } from "../utils/deckAccess.js";
 
 const router = express.Router();
 
@@ -104,7 +104,7 @@ router.post("/update", authMiddleware, async (req, res) => {
     // daar hun eigen stats op (deck_stats is user_id-gescoped).
     const accessCheck = await pool.query(
       `SELECT d.id FROM decks d
-       WHERE d.id = $1 AND ${canReadDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
+       WHERE d.id = $1 AND ${hasDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
       [deck_id, req.user.id]
     );
 
@@ -293,7 +293,7 @@ router.get("/decks", authMiddleware, async (req, res) => {
   try {
     const decksResult = await pool.query(
       `SELECT d.id FROM decks d
-       WHERE ${canReadDeckSql("d", "$1")} AND d.deleted_at IS NULL
+       WHERE ${hasDeckSql("d", "$1")} AND d.deleted_at IS NULL
        ${deckIds ? "AND d.id = ANY($2::uuid[])" : ""}`,
       deckIds ? [req.user.id, deckIds] : [req.user.id]
     );

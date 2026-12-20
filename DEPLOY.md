@@ -383,6 +383,22 @@ Een vrijgegeven gedeeld deck houdt zijn foto's voor de volgers. De rest (AI spli
 verwijderd account, nooit op een kaart gezet) ruimt de dagelijkse purgeTombstones-ronde op.
 De vogelbestanden hebben geen uploadrij en blijven altijd staan.
 
+## Moderatie en bewijs (migratie 067)
+
+- **Adres `support@goldfishstudy.app` moet bestaan** voordat dit live gaat: het staat in de app, in de
+  mails, in de voorwaarden en in de privacyverklaring.
+- **Bewijspakketten staan uit** tot `EVIDENCE_PUBLIC_KEY` gezet is. Moderatie werkt dan verder gewoon. Maak
+  de sleutel op je eigen computer met `node scripts/evidence-key.mjs <map>`; alleen de publieke sleutel gaat
+  naar de server. Zet hem buiten `/home/goldfish/backend` of in de map `evidence/` (die slaat `deploy.sh`
+  over). Bewaar de privésleutel op twee plekken buiten de server: kwijt is bewijs onleesbaar.
+- Pakketten staan in `EVIDENCE_DIR` (standaard `evidence/`), en dus niet in de database-back-up.
+- `EVIDENCE_MEDIA` blijft uit tot bij politie of jurist is nagevraagd of foto's en geluid mee mogen.
+- Controleren of uitpakken: `node scripts/evidence-open.mjs <pakket> <privésleutel> [map]`, en noteer het
+  in de app (Moderatiezaken, Logboek). Mogelijk kindermisbruik nooit zelf uitpakken.
+- Wissen: automatisch 6 maanden na het besluit. Kindermisbruik en pakketten met een politiezaak nooit vanzelf.
+
+---
+
 ## Wat je op een nieuwe machine nodig hebt
 
 De volledige opzet — tooling, sleutels, lokale database, `src/.env` — staat stap voor stap in

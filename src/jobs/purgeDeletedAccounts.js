@@ -3,6 +3,7 @@ import { ACCOUNT_DELETION_GRACE_DAYS } from "../config/retention.js";
 import { orphanDecks, detachGroupShares, successorFor, transferOwnership } from "../utils/deckAccess.js";
 import { broadcast } from "../ws.js";
 import { securityEvent } from "../utils/securityLog.js";
+import { ACCOUNT_RESTORE_MONTHS } from "../utils/accountBlock.js";
 
 // Definitieve account-wis (ACCOUNT_DELETION_PLAN.md §6): accounts waarvan de
 // verwijderaanvraag (users.deletion_requested_at) langer dan de bedenktijd
@@ -13,7 +14,8 @@ import { securityEvent } from "../utils/securityLog.js";
 //      opvolger (een editor, anders de oudste volger; besluit Niels
 //      2026-12-17), alleen als er geen geschikte opvolger is → orphan
 //      (user_id NULL, deck blijft leven voor de subscribers), zonder →
-//      tombstone (deleted_at) MÉT user_id NULL, zodat het deck en zijn
+//      tombstone (deleted_at; ook voor een geblokkeerd deck, met of zonder
+//      volgers: de inhoud mag bij niemand anders komen) MÉT user_id NULL, zodat het deck en zijn
 //      (gerevokete) share-rijen — het offline-removal-signaal van ex-volgers —
 //      buiten de users-cascade blijven tot de tombstone-purge ze opruimt.
 //   2. alle share-rijen op zijn decks: owner_id NULL (gebeurt in orphanDecks
@@ -30,13 +32,20 @@ import { securityEvent } from "../utils/securityLog.js";
 // apparaten van de gebruiker zijn sinds de aanvraag uitgelogd.
 export async function purgeDeletedAccounts(graceDays = ACCOUNT_DELETION_GRACE_DAYS) {
   const due = await pool.query(
-    `SELECT id FROM users
-     WHERE deletion_requested_at IS NOT NULL
-       AND deletion_requested_at < now() - ($1 || ' days')::interval
-       -- Door een moderator verwijderd: alles blijft bestaan, alleen
-       -- ontoegankelijk (besluit Niels 2026-12-17). Nooit wissen.
-       AND banned_at IS NULL`,
-    [String(graceDays)]
+    `SELECT id FROM users u
+     WHERE ((deletion_requested_at IS NOT NULL
+             AND deletion_requested_at < now() - ($1 || ' days')::interval
+             AND banned_at IS NULL)
+            -- Door een moderator verwijderd: nog te herstellen tot het einde
+            -- van de hersteltermijn (besluit Niels 2026-12-19), daarna gewist.
+            OR banned_at < now() - ($2 || ' months')::interval)
+       -- Loopt er een onderzoek (verzegeld deck) of een politiezaak, dan
+       -- wacht het wissen.
+       AND NOT EXISTS (SELECT 1 FROM decks d
+                        WHERE d.user_id = u.id AND d.sealed_at IS NOT NULL AND d.deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM evidence_cases e
+                        WHERE e.owner_id = u.id AND e.hold AND e.erased_at IS NULL)`,
+    [String(graceDays), String(ACCOUNT_RESTORE_MONTHS)]
   );
 
   let purged = 0;
@@ -53,7 +62,7 @@ export async function purgeDeletedAccounts(graceDays = ACCOUNT_DELETION_GRACE_DA
            SELECT 1 FROM deck_shares s
            WHERE s.deck_id = decks.id
              AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
-         ) AS has_subscribers
+         ) AND blocked_at IS NULL AS has_subscribers
          FROM decks WHERE user_id = $1
          FOR UPDATE OF decks`,
         [userId]

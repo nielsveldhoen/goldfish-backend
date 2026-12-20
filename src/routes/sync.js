@@ -3,7 +3,7 @@ import { cardInChosenLanguageSql } from "../utils/translations.js";
 import { pool } from "../db.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
-import { effectiveCoreOnlySql, effectiveTagsSql } from "../utils/deckAccess.js";
+import { effectiveCoreOnlySql, effectiveTagsSql, lockedDeckSql, maskLockedDeck } from "../utils/deckAccess.js";
 import { cardActiveSql } from "../utils/cardInactive.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { fetchExamObjects } from "./exams.js";
@@ -181,7 +181,10 @@ router.get("/changes", authMiddleware, async (req, res) => {
       // onschadelijk: de client upsert idempotent.
       pool.query(
         `SELECT c.*, ${dependsOnSql("c")} FROM cards c
-         WHERE (c.updated_at > $2 AND c.deck_id IN (
+         JOIN decks d ON d.id = c.deck_id
+         -- Inhoud op slot (geblokkeerd of verzegeld): geen kaarten. Bij
+         -- vrijgeven worden de deelrijen aangeraakt en komt alles mee terug.
+         WHERE NOT ${lockedDeckSql("d", "$1")} AND ((c.updated_at > $2 AND c.deck_id IN (
                  SELECT id FROM decks WHERE user_id = $1
                  UNION
                  SELECT deck_id FROM deck_shares
@@ -190,7 +193,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
             OR c.deck_id IN (
                  SELECT deck_id FROM deck_shares
                  WHERE recipient_id = $1 AND revoked_at IS NULL
-                   AND accepted_at IS NOT NULL AND updated_at > $2)
+                   AND accepted_at IS NOT NULL AND updated_at > $2))
          ORDER BY c.updated_at ASC`,
         [req.user.id, sinceDate]
       ),
@@ -230,7 +233,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
     res.json({
       server_time: serverTimeResult.rows[0].now,
       decks: decksResult.rows.map(({ effective_inactive, effective_tags, effective_core_only, ...deck }) => ({
-        ...deck,
+        ...maskLockedDeck(deck),
         inactive: effective_inactive,
         tags: effective_tags,
         core_only: effective_core_only,

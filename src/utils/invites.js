@@ -2,7 +2,7 @@
 // registratie en de eerste login.
 import crypto from "crypto";
 import { broadcast } from "../ws.js";
-import { canReadDeckSql, isDeckOwnerSql } from "./deckAccess.js";
+import { hasDeckSql, isDeckOwnerSql, listableDeckSql } from "./deckAccess.js";
 import { notTopoCollectionSql } from "./geo.js";
 import { GOLDFISH_USER_ID, isAdmin } from "../routes/admin.js";
 
@@ -22,7 +22,7 @@ export const hashInviteCode = (code) => crypto.createHash("sha256").update(code)
 export const shareableDeckSql = (inviterSql) =>
   `(d.id IS NOT NULL AND d.deleted_at IS NULL AND d.blocked_at IS NULL
     AND ${notTopoCollectionSql("d")}
-    AND (d.is_public = true OR ${isDeckOwnerSql("d", inviterSql)}))`;
+    AND ((d.is_public = true AND ${listableDeckSql("d")}) OR ${isDeckOwnerSql("d", inviterSql)}))`;
 
 // De geldige uitnodiging bij een code, of undefined (onbekend, ingetrokken,
 // verlopen of vol: naar buiten toe allemaal hetzelfde).
@@ -89,7 +89,7 @@ export async function redeemInvite(client, inviteId, userId) {
   const { rows: decks } = await client.query(
     `SELECT i.title AS old_title, d.id, d.title, d.user_id, d.is_public,
             ${shareableDeckSql("$2::uuid")} AS shareable,
-            ${canReadDeckSql("d", "$3::uuid")} AS has_access,
+            ${hasDeckSql("d", "$3::uuid")} AS has_access,
             s.revoked_at
        FROM invite_decks i
        LEFT JOIN decks d ON d.id = i.deck_id

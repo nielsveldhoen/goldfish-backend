@@ -17,6 +17,10 @@ const CLOSE_TOO_MANY = 4002;
 // web-debugbuild) kan de deadline simpelweg missen — die moet gewoon
 // opnieuw verbinden.
 const CLOSE_AUTH_TIMEOUT = 4003;
+// Account geblokkeerd door een moderator (067): het token klopt, maar er komt
+// niets binnen. De client toont het blokkadescherm en vraagt daar zelf na of
+// het al voorbij is.
+const CLOSE_RESTRICTED = 4004;
 
 // Server-side heartbeat: elke HEARTBEAT_INTERVAL_MS een ping-frame; wie dan
 // nog niet op de vorige ping heeft gepongd (≈ 2 intervallen ≈ 60s) gaat dicht.
@@ -126,9 +130,10 @@ export function createWsServer(server) {
     // daarná ingetrokken, dan sluit closeUserSockets() de verbinding meteen
     // (intrekking in dit proces) en vangt de heartbeat de rest op (intrekking
     // door een ander proces op dezelfde database, zie recheckRevocations).
+    let restricted = false;
     try {
       const { rows } = await pool.query(
-        `SELECT tokens_valid_after FROM users WHERE id = $1`,
+        `SELECT tokens_valid_after, blocked_at FROM users WHERE id = $1`,
         [userId]
       );
       if (rows.length === 0 || isRevoked(decoded, rows[0].tokens_valid_after)) {
@@ -139,9 +144,14 @@ export function createWsServer(server) {
         socket.close(CLOSE_UNAUTHORIZED, "Unauthorized");
         return;
       }
+      restricted = rows[0].blocked_at != null;
     } catch (err) {
       console.error("[ws] revocation lookup failed:", err);
       socket.close(1011, "Server error");
+      return;
+    }
+    if (restricted) {
+      socket.close(CLOSE_RESTRICTED, "Account restricted");
       return;
     }
 
@@ -236,18 +246,21 @@ export function createWsServer(server) {
 // Aanroepen direct nadat tokens_valid_after is gezet (logout-all,
 // wachtwoordreset, verwijderaanvraag): anders blijft een gestolen token op een
 // open socket broadcasts ontvangen tot het verloopt.
-export function closeUserSockets(userId, reason = "Token revoked") {
+export function closeUserSockets(userId, reason = "Token revoked", code = CLOSE_UNAUTHORIZED) {
   const sockets = connections.get(userId);
   if (!sockets) return 0;
   let closed = 0;
   for (const socket of [...sockets]) {
     sockets.delete(socket);
-    socket.close(CLOSE_UNAUTHORIZED, reason);
+    socket.close(code, reason);
     closed++;
   }
   connections.delete(userId);
   return closed;
 }
+
+export const closeRestrictedSockets = (userId) =>
+  closeUserSockets(userId, "Account restricted", CLOSE_RESTRICTED);
 
 // Vangnet per heartbeat: één query voor alle verbonden gebruikers. Vangt een
 // intrekking die niet in dit proces gebeurde (een tweede backend op dezelfde
@@ -256,9 +269,10 @@ async function recheckRevocations() {
   const userIds = [...connections.keys()];
   if (userIds.length === 0) return;
   const { rows } = await pool.query(
-    `SELECT id, tokens_valid_after FROM users WHERE id = ANY($1::uuid[])`,
+    `SELECT id, tokens_valid_after, blocked_at FROM users WHERE id = ANY($1::uuid[])`,
     [userIds]
   );
+  for (const r of rows) if (r.blocked_at) closeRestrictedSockets(r.id);
   const watermark = new Map(rows.map((r) => [r.id, r.tokens_valid_after]));
   for (const userId of userIds) {
     const sockets = connections.get(userId);
@@ -300,17 +314,29 @@ export function broadcast(userId, type, payload, exclude = null) {
   broadcastMany([userId], type, payload, exclude);
 }
 
+// Wie wil weten dat de inhoud van een deck veranderde, ook zonder toegang
+// (routes/flags.js: een gevraagde aanpassing is gedaan).
+let contentListener = null;
+export function onDeckContent(fn) {
+  contentListener = fn;
+}
+
 // Fan-out naar owner + alle actieve recipients van een deck (deck_updated,
 // deck_deleted, card_*). `excludeUserId` voor bulk-paden die de owner al
 // apart (met de volledige batch) bedienen. Async — call sites die de
 // response niet willen ophouden mogen fire-and-forget met .catch().
 export async function broadcastDeck(deckId, type, payload, { excludeUserId = null } = {}) {
+  // Inhoud van een deck dat op slot zit (067) gaat alleen naar de eigenaar, en
+  // van een verzegeld deck naar niemand.
+  const content = type.startsWith("card_") || type === "deck_updated";
+  if (content || type === "deck_deleted") contentListener?.(deckId);
   const { rows } = await pool.query(
-    `SELECT user_id AS id FROM decks WHERE id = $1
+    `SELECT user_id AS id FROM decks WHERE id = $1 AND (NOT $2 OR sealed_at IS NULL)
      UNION
-     SELECT recipient_id AS id FROM deck_shares
-     WHERE deck_id = $1 AND revoked_at IS NULL AND accepted_at IS NOT NULL`,
-    [deckId]
+     SELECT s.recipient_id AS id FROM deck_shares s JOIN decks d ON d.id = s.deck_id
+     WHERE s.deck_id = $1 AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
+       AND (NOT $2 OR (d.blocked_at IS NULL AND d.sealed_at IS NULL))`,
+    [deckId, content]
   );
   const userIds = rows.map((r) => r.id).filter((id) => id !== excludeUserId);
   broadcastMany(userIds, type, payload);

@@ -8,7 +8,7 @@ import { INACTIVE_BATCH_MAX, cardActiveSql } from "../utils/cardInactive.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { LIMITS, invalidString, invalidBoolean, invalidScore, invalidDate, invalidHours, firstError } from "../utils/validate.js";
 import {
-  canReadDeckSql, canEditDeckSql, effectiveCoreOnlySql, effectiveInactiveSql, effectiveTagsSql, ownerJoinSql,
+  canReadDeckSql, canEditDeckSql, hasDeckSql, lockedDeckSql, maskLockedDeck, effectiveCoreOnlySql, effectiveInactiveSql, effectiveTagsSql, ownerJoinSql,
 } from "../utils/deckAccess.js";
 
 const router = express.Router();
@@ -156,7 +156,7 @@ router.get("/deck/:deck_id/scores", authMiddleware, async (req, res) => {
 
   try {
     const deckCheck = await pool.query(
-      `SELECT ${canReadDeckSql("d", "$2")} AS has_access
+      `SELECT ${hasDeckSql("d", "$2")} AS has_access
        FROM decks d WHERE d.id = $1 AND d.deleted_at IS NULL`,
       [deck_id, req.user.id]
     );
@@ -189,7 +189,7 @@ router.get("/deck/:deck_id/scores", authMiddleware, async (req, res) => {
          AND ucp.user_id = $1
          AND ucp.deleted_at IS NULL
        WHERE c.deck_id = $2
-         AND ${canReadDeckSql("d", "$1")}
+         AND ${hasDeckSql("d", "$1")}
          AND c.deleted_at IS NULL
          AND d.deleted_at IS NULL
        ORDER BY c.id ASC`,
@@ -462,7 +462,7 @@ router.delete("/progress/:card_id", authMiddleware, async (req, res) => {
 
   try {
     const cardCheck = await pool.query(
-      `SELECT ${canReadDeckSql("d", "$2")} AS has_access FROM cards c
+      `SELECT ${hasDeckSql("d", "$2")} AS has_access FROM cards c
        JOIN decks d ON c.deck_id = d.id
        WHERE c.id = $1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL`,
       [card_id, req.user.id]
@@ -583,6 +583,7 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         d.description,
         d.is_public,
         d.blocked_at,
+        d.sealed_at,
         d.created_at,
         CASE WHEN d.user_id = $1 THEN 'owner' ELSE 'recipient' END AS role,
         _ou.username AS owner_username,
@@ -635,7 +636,7 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
         AND ucp.user_id = $1
         AND ucp.deleted_at IS NULL
 
-      WHERE ${canReadDeckSql("d", "$1")}
+      WHERE ${hasDeckSql("d", "$1")}
         AND d.deleted_at IS NULL
         AND (c.id IS NULL OR c.deleted_at IS NULL)
 
@@ -644,7 +645,7 @@ router.get("/decks/summary", authMiddleware, async (req, res) => {
       [req.user.id]
     );
 
-    res.json(result.rows);
+    res.json(result.rows.map(maskLockedDeck));
 
   } catch (err) {
     console.error(err);
@@ -753,6 +754,8 @@ router.get("/core", authMiddleware, async (req, res) => {
          AND ucp.deleted_at IS NULL
          AND c.deleted_at IS NULL
          AND d.deleted_at IS NULL
+         -- Inhoud op slot (geblokkeerd of verzegeld): geen kaarten.
+         AND NOT ${lockedDeckSql("d", "$1")}
          AND ${effectiveInactiveSql("d", "$1")} = false
        ORDER BY ucp.updated_at ASC`,
       [req.user.id, sinceDate]

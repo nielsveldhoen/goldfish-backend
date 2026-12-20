@@ -7,7 +7,7 @@ import { isDeckLanguage } from "../ai/language.js";
 import { invalidSpeech, cleanSpeech } from "../utils/speech.js";
 import { LIMITS, invalidString, invalidBoolean, invalidTags, firstError } from "../utils/validate.js";
 import {
-  canReadDeckSql,
+  hasDeckSql,
   isDeckOwnerSql,
   deckShareColumnsSql,
   ownerJoinSql,
@@ -16,6 +16,7 @@ import {
   canEditDeckSql,
   successorFor,
   transferOwnership,
+  maskLockedDeck,
 } from "../utils/deckAccess.js";
 import {
   parseBlocks,
@@ -73,7 +74,7 @@ router.get("/", authMiddleware, async (req, res) => {
       `SELECT d.*, ${deckShareColumnsSql("d", "$1")}
        FROM decks d
        ${ownerJoinSql("d")}
-       WHERE ${canReadDeckSql("d", "$1")}
+       WHERE ${hasDeckSql("d", "$1")}
          AND d.deleted_at IS NULL
        ORDER BY d.created_at DESC`,
       [req.user.id]
@@ -103,7 +104,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
       `SELECT d.*, ${deckShareColumnsSql("d", "$2")}
        FROM decks d
        ${ownerJoinSql("d")}
-       WHERE d.id = $1 AND ${canReadDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
+       WHERE d.id = $1 AND ${hasDeckSql("d", "$2")} AND d.deleted_at IS NULL`,
       [id, req.user.id]
     );
 
@@ -214,7 +215,9 @@ router.put("/:id", authMiddleware, async (req, res) => {
     const { owner_username, chosen_language, ...deck } = current.rows[0];
     // Alleen de schrijver (owner) komt hier; shape zoals GET /decks/:id zodat
     // de client één deck-vorm kent (óók in de 409-current).
-    const shape = (row) => ({ ...row, role: "owner", owner_username, can_edit: true, chosen_language });
+    const shape = (row) => ({
+      ...maskLockedDeck({ ...row, role: "owner" }), owner_username, can_edit: true, chosen_language,
+    });
 
     // Publiek maken is onomkeerbaar zodra iemand het deck volgt of het met
     // iemand gedeeld is: gebruikers verliezen nooit hun toegang (besluit
@@ -514,7 +517,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     // Rij-lock: de subscriber-telling en de orphan/delete-keuze mogen niet
     // interleaven met een gelijktijdige follow/accept.
     const deckRes = await client.query(
-      `SELECT id FROM decks
+      `SELECT id, blocked_at, sealed_at FROM decks
        WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
        FOR UPDATE`,
       [id, req.user.id]
@@ -524,6 +527,10 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Deck not found" });
     }
+    if (deckRes.rows[0].sealed_at) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Deck is under review", code: "deck_under_review" });
+    }
 
     const subs = await client.query(
       `SELECT COUNT(*)::int AS n FROM deck_shares
@@ -532,7 +539,9 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     );
     const subscribers = subs.rows[0].n;
 
-    if (subscribers > 0) {
+    // Geblokkeerd door een moderator: niemand anders mag de inhoud zien, dus
+    // geen opvolger — het deck verdwijnt voor iedereen (moderatieplan 1).
+    if (subscribers > 0 && !deckRes.rows[0].blocked_at) {
       // Gevolgd: het deck gaat naar een editor, anders de oudste volger
       // (besluit Niels 2026-12-17). Alleen zonder geschikte opvolger (alle
       // volgers geblokkeerd of in verwijdering) wordt het een wees.
@@ -625,7 +634,7 @@ router.post("/:id/transfer", authMiddleware, async (req, res) => {
       `SELECT u.username FROM deck_shares s JOIN users u ON u.id = s.recipient_id
         WHERE s.deck_id = $1 AND s.recipient_id = $2 AND s.revoked_at IS NULL
           AND s.accepted_at IS NOT NULL AND s.can_edit
-          AND u.banned_at IS NULL AND u.deletion_requested_at IS NULL
+          AND u.banned_at IS NULL AND u.blocked_at IS NULL AND u.deletion_requested_at IS NULL
         LIMIT 1`,
       [id, userId]
     );
@@ -687,9 +696,12 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
          SELECT 1 FROM deck_shares s
          WHERE s.deck_id = decks.id
            AND s.revoked_at IS NULL AND s.accepted_at IS NOT NULL
-       ) AS has_subscribers
+       ) AND blocked_at IS NULL AS has_subscribers
        FROM decks
        WHERE id = ANY($1::uuid[]) AND user_id = $2 AND deleted_at IS NULL
+         -- Verzegeld (in onderzoek): blijft staan. Geblokkeerd: verdwijnt voor
+         -- iedereen, ook met volgers.
+         AND sealed_at IS NULL
        FOR UPDATE OF decks`,
       [ids, req.user.id]
     );

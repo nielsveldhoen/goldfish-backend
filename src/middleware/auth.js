@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import { pool } from "../db.js";
 import { securityEvent, clientIp } from "../utils/securityLog.js";
+import { restrictedRequestAllowed } from "../utils/accountBlock.js";
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
@@ -68,7 +69,7 @@ export async function authMiddleware(req, res, next) {
   // ingetrokken token mag bij een DB-storing niet alsnog werken.
   try {
     const { rows } = await pool.query(
-      `SELECT tokens_valid_after FROM users WHERE id = $1`,
+      `SELECT tokens_valid_after, blocked_at FROM users WHERE id = $1`,
       [decoded.userId]
     );
 
@@ -77,6 +78,10 @@ export async function authMiddleware(req, res, next) {
     }
     if (isRevoked(decoded, rows[0].tokens_valid_after)) {
       return reject(req, res, "revoked");
+    }
+    // Geblokkeerd door een moderator: alleen de vaste lijst routes.
+    if (rows[0].blocked_at && !(await restrictedRequestAllowed(req, decoded.userId))) {
+      return res.status(403).json({ error: "Account restricted", code: "account_restricted" });
     }
   } catch (err) {
     console.error("auth middleware: revocation lookup failed", err);

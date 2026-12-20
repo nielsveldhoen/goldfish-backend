@@ -19,7 +19,7 @@ import { requireEntitlement } from "../middleware/entitlements.js";
 import { ENTITLEMENTS } from "../config/products.js";
 import { broadcast, broadcastGroup } from "../ws.js";
 import { LIMITS, invalidString, invalidDate, firstError } from "../utils/validate.js";
-import { canReadDeckSql } from "../utils/deckAccess.js";
+import { hasDeckSql } from "../utils/deckAccess.js";
 
 const router = express.Router();
 
@@ -80,7 +80,7 @@ export async function fetchExamObjects(db, userId, { examId = null } = {}) {
        JOIN decks d ON d.id = x.deck_id AND d.deleted_at IS NULL
        WHERE x.exam_id = e.id
          AND CASE WHEN e.group_id IS NULL
-              THEN ${canReadDeckSql("d", "$1")}
+              THEN ${hasDeckSql("d", "$1")}
               ELSE EXISTS (SELECT 1 FROM group_decks _gd
                            WHERE _gd.group_id = e.group_id
                              AND _gd.deck_id = d.id)
@@ -212,7 +212,7 @@ async function invalidDeckScope(db, deckIds, { userId, groupId }) {
     : await db.query(
         `SELECT COUNT(*)::int AS n FROM decks d
          WHERE d.id = ANY($2::uuid[]) AND d.deleted_at IS NULL
-           AND ${canReadDeckSql("d", "$1")}`,
+           AND ${hasDeckSql("d", "$1")}`,
         [userId, deckIds]
       );
   if (check.rows[0].n !== deckIds.length) {

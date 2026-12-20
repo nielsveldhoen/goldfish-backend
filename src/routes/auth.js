@@ -14,6 +14,7 @@ import { getEntitlements } from "../utils/entitlements.js";
 import { closeUserSockets } from "../ws.js";
 import { allowMail } from "../utils/mailThrottle.js";
 import { findInvite, redeemPendingInvite } from "../utils/invites.js";
+import { caseNumber, SUPPORT_EMAIL } from "../utils/accountBlock.js";
 
 const router = express.Router();
 
@@ -250,19 +251,28 @@ router.post("/login", authLimiter, async (req, res) => {
       return res.status(403).json({ error: "Email not verified" });
     }
 
-    // Door een moderator geblokkeerd (routes/flags.js, delete_account): het
-    // account wordt na de bedenktijd gewist; inloggen kan niet meer.
+    // Door een moderator verwijderd (routes/flags.js, delete_account):
+    // inloggen kan niet meer. Het zaaknummer en het adres zijn voor een
+    // herstelverzoek per e-mail (wie hier komt heeft het wachtwoord).
     if (user.banned_at) {
       securityEvent("login_blocked", {
         ip: clientIp(req),
         user_id: user.id,
         reason: "banned",
       });
-      return res.status(403).json({ error: "Account blocked", code: "account_blocked" });
+      const { rows: [block] } = await pool.query(
+        `SELECT case_no FROM account_blocks WHERE user_id = $1 AND kind = 'deleted' AND lifted_at IS NULL`,
+        [user.id]);
+      return res.status(403).json({
+        error: "Account blocked", code: "account_blocked", support_email: SUPPORT_EMAIL,
+        case_number: block ? caseNumber(block.case_no) : null,
+      });
     }
 
     const token = generateToken(user.id);
-    const inviteResult = await redeemPendingInvite(pool, user.id);
+    // Geblokkeerd account (067): wel inloggen, de app toont het
+    // blokkadescherm. Uitnodigingen wachten tot na de blokkade.
+    const inviteResult = user.blocked_at ? null : await redeemPendingInvite(pool, user.id);
 
     // Staat er een verwijderaanvraag open, dan mag de eigenaar gewoon
     // inloggen (bedenktijd): de client toont de deadline en de
@@ -274,6 +284,7 @@ router.post("/login", authLimiter, async (req, res) => {
         username: user.username
       },
       token,
+      ...(user.blocked_at && { account_restricted: true }),
       ...(inviteResult && { invite_result: inviteResult }),
       ...(user.deletion_requested_at && {
         deletion_pending_until: deletionEffectiveAt(user.deletion_requested_at),
@@ -460,17 +471,18 @@ router.get("/me", authMiddleware, async (req, res) => {
   try {
     const [result, entitlements] = await Promise.all([
       pool.query(
-        "SELECT id, email, username, deletion_requested_at FROM users WHERE id = $1",
+        "SELECT id, email, username, deletion_requested_at, blocked_at FROM users WHERE id = $1",
         [req.user.id]
       ),
       getEntitlements(req.user.id),
     ]);
 
-    const { deletion_requested_at, ...user } = result.rows[0];
+    const { deletion_requested_at, blocked_at, ...user } = result.rows[0];
 
     res.json({
       ...user,
       entitlements: [...entitlements].sort(),
+      ...(blocked_at && { account_restricted: true }),
       ...(deletion_requested_at && {
         deletion_pending_until: deletionEffectiveAt(deletion_requested_at),
       }),

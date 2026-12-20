@@ -2241,13 +2241,17 @@ kaart, de volgorde, een blok of een voorwaarde); een deckmelding opent het deck 
 deckmeldingen bovenin, een kaartmelding opent het met `?filter=flags`.
 
 **Moderatie** (`illegal`, `inappropriate`): alléén bij de moderators (`users.is_moderator`, en altijd
-`ADMIN_USERS`), niet bij eigenaar of editors; tot er een oordeel is, verandert er niets aan het deck.
+`ADMIN_USERS`), niet bij eigenaar of editors. Een open `illegal`-melding maakt een openbaar deck meteen
+**onvindbaar voor nieuwe mensen** (bibliotheek, volgen, uitnodigingslinks); wie het heeft merkt niets, en
+de eigenaar ook niet. Een openbaar deck is te melden zonder het te volgen.
 Gemelde decks staan niet in de decklijst van de moderator; hij bekijkt ze in view mode
 (`GET /flags/moderation/decks/:id`) en besluit daar of vanuit de melding: afwijzen, waarschuwen, deck
-blokkeren, deck verwijderen of het account van de eigenaar verwijderen.
+blokkeren, deck verwijderen, het account van de eigenaar blokkeren of verwijderen, of "mogelijk
+kindermisbruik" (`seal_deck`).
 
 **Melder:** is een melding gesloten, dan staat hij in `updates` van de melder tot `POST /flags/:id/seen`.
-Bij een moderatiebesluit zonder naam van de moderator en zonder toelichting.
+Bij een moderatiebesluit zonder naam van de moderator en zonder toelichting. `seal_deck` ziet de melder
+als `block_deck`.
 
 Het meldingsobject:
 
@@ -2256,7 +2260,7 @@ Het meldingsobject:
   "card_question": "…", "card_answer": "…", "reason": "incorrect", "note": "… | null",
   "reporter_username": "piet | null", "mine": false,
   "status": "open | resolved | rejected", "handled_note": "… | null",
-  "handled_by_username": "… | null", "moderation_action": "dismiss | warn | block_deck | delete_deck | delete_account | null",
+  "handled_by_username": "… | null", "moderation_action": "dismiss | warn | block_deck | delete_deck | block_account | delete_account | null",
   "handled_at": "… | null", "can_open": true, "can_handle": true, "edited_since": false,
   "created_at": "…", "updated_at": "…" }
 ```
@@ -2270,12 +2274,15 @@ Body `{ "deck_id", "card_ids"?: [uuid, …] (max 200; leeg/weg = het hele deck),
 → `201 { "flags": [ … ] }`. `404` als je het deck niet mag lezen of een kaart niet bij het deck hoort.
 
 ### GET `/flags/todo`
-→ `{ "flags", "updates", "warnings", "is_moderator", "moderation_count" }`. `flags`: open gewone meldingen
+→ `{ "flags", "updates", "warnings", "fixes", "approvals", "is_moderator", "moderation_count" }`. `flags`: open gewone meldingen
 op decks die ik mag bewerken. `updates`: mijn gesloten meldingen die ik nog niet zag. `warnings`:
-`[{ id, reason, message, deck_title, card_question, created_at }]`, waarschuwingen aan mij.
+`[{ id, reason, message, deck_title, card_question, deck_id, card_id, created_at }]`, waarschuwingen aan mij
+(`deck_id`/`card_id` zijn `null` als het deck of de kaart niet meer te openen is; migratie 068). De app
+toont ze meteen als dialoog.
 
 ### GET `/flags/moderation` (moderators; anders `404`)
-Alle open moderatiemeldingen, oudste eerst → `{ "flags": [ … ] }`.
+Alle open moderatiemeldingen, oudste eerst → `{ "flags": [ … ], "requests": [ … ], "account_requests": [ … ] }`
+(open verzoeken om een deck vrij te geven, en om een account te deblokkeren).
 
 ### GET `/flags/deck/:id`
 Open meldingen op één deck → `{ "can_edit": bool, "flags": [ … ] }`. Een editor krijgt alle gewone
@@ -2286,8 +2293,10 @@ Body `{ "status": "resolved" | "rejected", "note"?: "voor de melder" (max 1000) 
 Al gesloten door een ander: `200` met de bestaande status. Moderatiemelding: `404`.
 
 ### POST `/flags/:id/moderate` (moderators)
-Body `{ "action": "dismiss" | "warn" | "block_deck" | "delete_deck" | "delete_account", "message"?: "…" }`
-(bij `warn` en `block_deck` verplicht, max 2000) → `{ "id", "status", "action" }`. `dismiss` → alleen deze
+Body `{ "action": "dismiss" | "warn" | "block_deck" | "delete_deck" | "block_account" | "delete_account" |
+"seal_deck", "message"?: "…", "confirm"?: true }` (`message` verplicht bij `warn`, `block_deck`,
+`block_account` en `delete_account`, max 2000; `confirm: true` verplicht bij `seal_deck`, anders `400`
+`confirm_required`) → `{ "id", "status", "action" }`. `dismiss` → alleen deze
 melding `rejected`. Elk ander besluit gaat over het **hele deck** en sluit **alle** open
 moderatiemeldingen erop (`resolved`, met dezelfde `moderation_action`):
 - `warn`: waarschuwing op de Te doen-lijst van de eigenaar (de app zet er "bij herhaling kan je account
@@ -2295,17 +2304,51 @@ moderatiemeldingen erop (`resolved`, met dezelfde `moderation_action`):
 - `block_deck`: het deck blokkeren (zie hieronder);
 - `delete_deck`: het deck verdwijnt voor **iedereen**, met ieders voortgang (soft-delete van deck en
   `user_card_progress`; `deck_deleted` naar eigenaar en ontvangers, tombstone via de sync);
-- `delete_account`: de eigenaar is meteen en voorgoed ontoegankelijk (`users.banned_at`, alle tokens
-  ongeldig, sockets dicht; inloggen → `403` `account_blocked`, `POST /auth/me/restore` werkt niet). Er
-  wordt **niets gewist** (geen `deletion_requested_at`; de purge slaat geblokkeerde accounts over); al
-  zijn decks worden geblokkeerd, wie ze heeft houdt ze.
+- `block_account`: dit deck geblokkeerd en het account beperkt (zie "Geblokkeerd account");
+- `delete_account`: de eigenaar kan meteen niet meer inloggen (`users.banned_at`, alle tokens ongeldig,
+  sockets dicht; inloggen → `403` `account_blocked` met `case_number` en `support_email`,
+  `POST /auth/me/restore` werkt niet). Hij krijgt een mail met reden en zaaknummer. Alleen dit deck wordt
+  geblokkeerd; zijn andere decks blijven werken voor wie ze heeft, maar zijn onvindbaar. Er wordt pas na
+  **12 maanden** gewist; tot dan kan de beheerder herstellen (zie Beheer);
+- `seal_deck` (mogelijk kindermisbruik): het deck is meteen dicht voor iedereen, ook de eigenaar en de
+  moderators, en het account van de eigenaar staat in onderzoek (`kind: "investigation"`). Alleen de
+  beheerder handelt het verder af.
 
-`409` `no_owner` (deck zonder eigenaar bij `warn`/`delete_account`), `403` `protected_account`
+`409` `no_owner` (deck zonder eigenaar bij `warn`/`block_account`/`delete_account`), `403` `protected_account`
 (beheerder, jezelf, of een moderator terwijl je zelf geen beheerder bent).
 
 ### POST `/flags/moderation/decks/:id/moderate` (moderators)
 Zelfde besluiten vanuit de deckweergave, ook zonder melding. `dismiss` wijst alle open
 moderatiemeldingen op het deck af → `{ "id", "action", "closed": n }`; de rest → `{ "id", "action" }`.
+
+### Gevraagde aanpassingen (migratie 069)
+Een melding **illegale inhoud** is pas klaar als een moderator de aanpassing goedkeurt. `warn`, `block_deck`
+en `block_account` sluiten de melding voor de melder, maar zetten per gemelde kaart (of voor het hele deck)
+een open aanpassing: `todo` (nog niet aangepast, rood omlijnd) of `edited` (aangepast en voorgelegd, wacht op
+akkoord, oranje omlijnd). Gewijzigd = vraag, antwoord of media van de kaart (deck: ook titel, beschrijving
+en kaarten erbij of eraf); verplaatsen of vertalen telt niet. Het wordt pas
+`edited` als de eigenaar de kaart of het deck als aangepast markeert (`fix/submit`, of het vrijgaveverzoek bij een
+geblokkeerd deck). Is de kaart of het deck verwijderd, dan
+verdwijnt hij bij de eigenaar, maar blijft hij bij de moderators staan als `deleted` (ook een melding waar
+nog geen besluit over was) tot een van hen `accept` stuurt of de bewaartermijn van verwijderde rijen om is.
+Tot akkoord is het deck niet te vinden of te volgen voor nieuwe mensen.
+
+- `GET /flags/todo` en `GET /flags/deck/:id` geven de **eigenaar** `fixes: [{ id, deck_id, card_id, state }]`;
+  bij `/flags/deck/:id` ook `changed` (is de inhoud gewijzigd sinds het verzoek) en `message`: het laatste bericht van de moderator over die kaart of het deck (of `null`).
+- `GET /flags/moderation` en `GET /flags/moderation/decks/:id` geven `fixes`: meldingsobjecten met
+  `fix_state` (`todo` | `edited` | `deleted`), `fix_requested_at`, `deck_blocked` en `deck_deleted`.
+  `moderation_count` telt `deleted` en `edited` mee (`edited` niet van een geblokkeerd deck: dat loopt via
+  het vrijgaveverzoek).
+- `POST /flags/:id/fix/submit` (eigenaar): naar de moderator →
+  `{ "id", "state": "edited" }`. 409 `not_changed` (niets gewijzigd) of `deck_blocked`.
+- Na `accept` staat de kaart of het deck bij de eigenaar in `approvals` van `GET /flags/todo`
+  (`{ id, deck_id, deck_title, card_id, card_question, accepted_at }`) tot `POST /flags/:id/fix/seen` → 204.
+  `blocks` hebben `owner_seen`: of de eigenaar het laatste besluit (blokkade, afwijzing, vrijgave) zag.
+- `POST /flags/:id/fix` `{ "action": "accept" | "refuse", "message"? }` (moderators). `refuse` (`message`
+  verplicht) stuurt de eigenaar een nieuwe waarschuwing en zet hem terug op `todo`. `409` `deck_blocked`:
+  vrijgeven (`/flags/blocks/:id/lift`) keurt alles op het deck goed. `409` `deleted`: afwijzen kan niet als
+  de kaart of het deck weg is.
+- Wijzigt er iets in een deck met een open aanpassing, dan krijgen de eigenaar en de moderators `flags_changed`.
 
 ### POST `/flags/:id/seen` · POST `/flags/warnings/:id/seen`
 Gezien → `204`.
@@ -2325,15 +2368,27 @@ blijven), maar: in de app grijs met een badge, due en nieuw op 0 (ook `/review/d
 sturen `share_resolved` naar iedereen met het deck (de sync levert de deckrij opnieuw) en `flags_changed`
 naar de eigenaar; `is_public` blijft bewaard.
 
+**Inhoud op slot (migratie 067).** Alleen de eigenaar (en de moderator in view mode) krijgt de inhoud van
+een geblokkeerd deck. Voor ieder ander heeft de deckrij `content_locked: true`, zonder beschrijving, tags
+en blokken; kaarten, kennistekst en statistieken per kaart komen niet mee. De client **wist** de kaarten
+en media van zo'n deck lokaal en haalt ze na vrijgeven opnieuw op. Bij een verzegeld deck geldt dat ook
+voor de eigenaar. De gewone media-URL's geven dan `404`; wie de inhoud wel mag zien haalt een sleutel bij
+`GET /account/media-key` en zet die als `?k=` achter de URL. Verwijdert de eigenaar een geblokkeerd deck,
+of wordt zijn account gewist, dan verdwijnt het voor iedereen (geen overdracht).
+
+**Niet-gedeeld deck bekijken.** `GET /flags/moderation/decks/:id` werkt voor een privédeck alleen voor de
+beheerder, en alleen met `?reason=…` (anders `403` `reason_required`); elke inzage komt met reden in
+`deck_inspections`.
+
 `GET /flags/todo` geeft ook `blocks`: mijn geblokkeerde decks en vrijgaven die ik nog niet zag
 (`{ id, deck_id, deck_title, reason, message, created_at, requested_at, request_note, refused_at,
 refused_note, lifted_at, lift_note }`). `GET /flags/deck/:id` geeft de eigenaar `block` (of `null`).
 `GET /flags/moderation` geeft ook `requests` (open vrijgaveverzoeken, met `owner_username`,
 `owner_warnings`, `owner_blocks`); `moderation_count` telt ze mee.
 
-- `GET /flags/moderation/decks/:id` (moderators) → `{ deck: { id, title, description, is_public, blocked_at,
-  owner_id, owner_username, owner_is_moderator, owner_is_admin, followers }, cards: [{ id, question, answer,
-  media }], flags: [ open moderatiemeldingen ], owner_log: { user_id, username, banned_at, warnings: [{ id,
+- `GET /flags/moderation/decks/:id` (moderators) → `{ deck: { id, title, description, blocks, language, is_public, blocked_at,
+  owner_id, owner_username, owner_is_moderator, owner_is_admin, followers }, cards: [{ id, deck_id, question, answer,
+  media, block_id, sort_key, geo, answer_check, speech, created_at, updated_at }], flags: [ open moderatiemeldingen ], owner_log: { user_id, username, banned_at, warnings: [{ id,
   reason, message, deck_title, card_question, created_at }], blocks: [{ id, deck_id, deck_title, reason,
   message, created_at, requested_at, refused_at, refused_note, lifted_at }] } | null }`: het deck bekijken
   zonder toegang (view mode), met het moderatielog van de eigenaar.
@@ -2345,6 +2400,21 @@ refused_note, lifted_at, lift_note }`). `GET /flags/deck/:id` geeft de eigenaar 
 
 Na elke wijziging krijgen de editors (gewone reden) of de moderators (moderatiereden), plus de melder
 en een gewaarschuwde, het WS-event `flags_changed`.
+
+### Geblokkeerd account (migratie 067)
+Een geblokkeerd account kan inloggen (login en `GET /auth/me` geven `account_restricted: true`), maar elke route buiten een vaste
+lijst geeft `403` `account_restricted` en de WebSocket sluit met `4004`. Wel toegestaan: de routes
+hieronder, de eigen sessie (uitloggen, account verwijderen), `PUT`/`DELETE` `/cards/:id` en titel en
+beschrijving via `PUT /decks/:id`, voor eigen gemelde of geblokkeerde decks. Foto's weghalen mag, toevoegen niet. Voortgang blijft bewaard; de client
+houdt zijn wachtrij vast tot na de deblokkade.
+
+- `GET /account/block` → `{ "block": null }` of waarom, zaaknummer (`GF-<n>`), `support_email` en de decks
+  die aangepast mogen worden. In onderzoek: alleen `investigation: true`, zaaknummer en adres. Een open
+  `illegal`-melding wordt hier **nooit** genoemd.
+- `GET /account/block/decks/:id` → de kaarten en gewone meldingen van zo'n deck. Met `fix_state` (zie "Gevraagde aanpassingen") per kaart en op het deck.
+- `POST /account/block/request` `{ note }` → deblokkade aanvragen.
+- `GET /account/media-key` → kortlevende sleutel voor media van geblokkeerde decks (`?k=`).
+- `POST /flags/accounts/:id/lift` `{ note? }` · `POST /flags/accounts/:id/refuse` `{ note }` (moderators).
 
 ### PUT `/admin/users/:id/moderator` (alleen ADMIN_USERS)
 Body `{ "is_moderator": bool }` → `{ "id", "is_moderator" }`. `GET /admin/users` geeft per gebruiker
@@ -2429,6 +2499,7 @@ Dit pad blijft ondersteund zolang er clients zijn die het gebruiken, maar verdwi
 | `4001` | Ongeldig, ontbrekend of verlopen token. Verloopt het token terwijl de verbinding openstaat, dan sluit de server eveneens met `4001`. Advies aan de client: verifieer met `GET /v2/auth/me` vóór het weggooien van de sessie — alleen een echte `401` betekent opnieuw inloggen. | **Nee** — opnieuw inloggen (na REST-verificatie) |
 | `4002` | Te veel gelijktijdige verbindingen voor deze gebruiker (max. 10); de **oudste** socket wordt gesloten om plaats te maken | Ja (met backoff) |
 | `4003` | Auth-timeout: geen (parseerbaar) auth-bericht binnen 5 s na de upgrade. Zegt niets over het token. | Ja (met backoff) |
+| `4004` | Het account is geblokkeerd door een moderator (`account_restricted`). Haal `GET /account/block` op en toon het blokkadescherm. | **Nee** — pas na deblokkade |
 | `1009` | Bericht groter dan 64 KiB (`maxPayload`) | Ja |
 
 ### Berichtformaat
@@ -2572,6 +2643,19 @@ Zie `src/routes/speechLab.js`.
 ## Beheer (`/admin/*`, alleen ADMIN_USERS)
 
 Alleen voor gebruikersnamen in `ADMIN_USERS` (komma's, standaard `niels`); iedereen anders krijgt 404.
+
+### Moderatiezaken (`/admin/moderation`, migratie 067)
+Elk besluit vraagt `note` (`400` `note_required`); wissen ook `confirm: true` (`400` `confirm_required`).
+
+- `GET /admin/moderation` → `{ accounts, sealed, evidence }`: verwijderde accounts die nog te herstellen
+  zijn, verzegelde decks (zonder inhoud) en bewijspakketten.
+- `POST …/accounts/:id/confirm` → mail met bevestigingslink naar het accountadres (`502` `mail_failed`).
+- `POST …/accounts/:id/restore` `{ mode: "full" | "blocked", note }` → volledig, of als geblokkeerd account.
+- `POST …/sealed/:deckId/undo` `{ note }` → onterecht: alles terug. `POST …/sealed/:deckId/finalize`
+  `{ note, confirm }` → na overleg met de politie: deck en media definitief wissen.
+- `GET …/evidence/:id/log` · `POST …/evidence/:id/log` `{ event: "opened" | "transferred", note }` ·
+  `PUT …/evidence/:id/hold` `{ hold, note }` · `DELETE …/evidence/:id` `{ note, confirm }` (`409`
+  `evidence_elsewhere`: het pakket staat op een andere machine).
 
 ### GET `/admin/users`
 Alle gebruikers met hun gebruikscijfers, nieuwste activiteit eerst → `200`

@@ -1,18 +1,22 @@
-// Testdecks voor de meldingen en de moderatie (migraties 065/066): decks van
-// niels gedeeld met testuser en andersom, met meldingen op kaarten, op een
-// heel deck en over illegale/ongepaste inhoud, plus een afgehandelde melding
-// en een waarschuwing, zodat alle schermen iets laten zien.
+// Testdecks voor de meldingen en de moderatie (migraties 065-069): vier decks
+// van niels, gedeeld met testuser die ze meldt. Onjuiste en illegale inhoud,
+// elk op een heel deck en op losse kaarten. Bij de illegale heeft een moderator
+// al gewaarschuwd, zodat de eigenaar ze moet aanpassen (rood omlijnd).
 //
 //   node scripts/create_flag_test_decks.js            # aanmaken (oude eerst weg)
 //   node scripts/create_flag_test_decks.js --remove   # alleen opruimen
 //   node scripts/create_flag_test_decks.js --owner niels --other testuser
 //
 // Gaat rechtstreeks naar DATABASE_URL (geen wachtwoord nodig). Alle decks
-// beginnen met PREFIX; opruimen haalt alleen die weg (en de testwaarschuwing).
+// beginnen met PREFIX; opruimen haalt alleen die weg, met hun meldingen en
+// waarschuwingen. De decks zelf gaan als een gewone verwijdering (deleted_at),
+// anders blijven ze in de apps van niels en testuser staan.
 // De decks zijn privé (niet openbaar): ze komen nooit in Ontdekken.
 // De app ziet ze bij de volgende sync (opnieuw openen of verversen).
 import pg from "pg";
 import "../src/config/env.js";
+import { deleteDeckForEveryone } from "../src/utils/deckModeration.js";
+import { requestFixes } from "../src/utils/flagFixes.js";
 
 const PREFIX = "🧪 Meldingen";
 const args = process.argv.slice(2);
@@ -37,15 +41,13 @@ async function remove(ids) {
   const { rows } = await client.query(
     `SELECT id FROM decks WHERE user_id = ANY($1::uuid[]) AND title LIKE $2`, [ids, `${PREFIX}%`]);
   const deckIds = rows.map((r) => r.id);
-  if (deckIds.length) {
-    // deck_shares en group_decks hebben geen cascade.
-    await client.query(`DELETE FROM deck_shares WHERE deck_id = ANY($1::uuid[])`, [deckIds]);
-    await client.query(`DELETE FROM group_decks WHERE deck_id = ANY($1::uuid[])`, [deckIds]);
-    await client.query(`DELETE FROM decks WHERE id = ANY($1::uuid[])`, [deckIds]);
-  }
   const w = await client.query(
-    `DELETE FROM user_warnings WHERE user_id = ANY($1::uuid[]) AND message LIKE $2`, [ids, `${PREFIX}%`]);
-  console.log(`opgeruimd: ${deckIds.length} decks, ${w.rowCount} waarschuwingen`);
+    `DELETE FROM user_warnings WHERE user_id = ANY($1::uuid[])
+        AND (deck_id = ANY($2::uuid[]) OR deck_title LIKE $3)`, [ids, deckIds, `${PREFIX}%`]);
+  const f = await client.query(`DELETE FROM content_flags WHERE deck_id = ANY($1::uuid[])`, [deckIds]);
+  let n = 0;
+  for (const id of deckIds) if (await deleteDeckForEveryone(client, id)) n++;
+  console.log(`opgeruimd: ${n} decks, ${f.rowCount} meldingen, ${w.rowCount} waarschuwingen`);
 }
 
 // Deck met kaarten; gedeeld met `recipient` (geaccepteerd).
@@ -67,14 +69,28 @@ async function deck(ownerId, recipientId, title, cards, { canEdit = false } = {}
   return { id: d.id, cards: ids };
 }
 
-// Melding; `ago` = hoe lang geleden (dan kan een latere kaartwijziging
-// "aangepast sinds de melding" laten zien).
-async function flag(deckId, cardId, reporterId, reason, note = null, ago = "0 minutes") {
+async function flag(deckId, cardId, reporterId, reason, note) {
   const { rows: [f] } = await client.query(
-    `INSERT INTO content_flags (deck_id, card_id, reporter_id, reason, note, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, now() - $6::interval, now() - $6::interval) RETURNING id`,
-    [deckId, cardId, reporterId, reason, note, ago]);
-  return f.id;
+    `INSERT INTO content_flags (deck_id, card_id, reporter_id, reason, note)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id, card_id, reason`,
+    [deckId, cardId, reporterId, reason, note]);
+  return f;
+}
+
+// Wat "waarschuwing sturen" doet: melding dicht voor de melder, aanpassing
+// gevraagd aan de eigenaar, en de waarschuwing zelf.
+async function warn(deckId, ownerId, moderatorId, f, message) {
+  await client.query(
+    `UPDATE content_flags SET status = 'resolved', moderation_action = 'warn',
+            handled_by = $2, handled_at = now(), updated_at = now() WHERE id = $1`,
+    [f.id, moderatorId]);
+  await requestFixes(client, { deckId, moderatorId, action: "warn", closed: [f] });
+  await client.query(
+    `INSERT INTO user_warnings
+       (user_id, moderator_id, flag_id, reason, message, deck_title, card_question, deck_id, card_id)
+     VALUES ($1, $2, $3, $4, $5, (SELECT title FROM decks WHERE id = $6),
+             (SELECT question FROM cards WHERE id = $7), $6, $7)`,
+    [ownerId, moderatorId, f.id, f.reason, message, deckId, f.card_id]);
 }
 
 async function main() {
@@ -88,82 +104,49 @@ async function main() {
     return;
   }
 
-  // ── Decks van niels, gedeeld met testuser ────────────────────────────────
-  const hoofdsteden = await deck(niels, test, "Hoofdsteden (3 kaarten gemeld)", [
+  const rivieren = await deck(niels, test, "Rivieren (deck onjuist)", [
+    ["Langste rivier van Europa?", "Donau"],
+    ["Door welke stad stroomt de Seine?", "Lyon"],
+    ["Waar ontspringt de Rijn?", "Duitsland"],
+    ["In welke zee mondt de Donau uit?", "Middellandse Zee"],
+  ]);
+  await flag(rivieren.id, null, test, "incorrect",
+    "Bijna alle antwoorden kloppen niet: de Wolga is langer dan de Donau en de Seine stroomt door Parijs.");
+
+  const lesboek = await deck(niels, test, "Lesboek (deck illegaal)", [
+    ["Wat is fotosynthese?", "Doet alsof hier een alinea uit een betaald lesboek staat."],
+    ["Wat is osmose?", "Doet alsof hier nog een alinea uit dat lesboek staat."],
+    ["Wat is diffusie?", "Doet alsof hier de derde alinea staat."],
+  ]);
+  await warn(lesboek.id, niels, niels,
+    await flag(lesboek.id, null, test, "illegal", "Het hele deck is overgenomen uit een betaald lesboek (test)."),
+    "Dit deck is letterlijk overgenomen uit een betaald lesboek. Schrijf de antwoorden in je eigen woorden. (test)");
+
+  const hoofdsteden = await deck(niels, test, "Hoofdsteden (2 kaarten onjuist)", [
     ["Hoofdstad van Australië?", "Sydney"],
     ["Hoofdstad van Canada?", "Ottawa"],
     ["Hoofdstad van Zwitserland?", "Bern"],
-    ["Hoofdstad van Turkije?", "Ankra"],
-    ["Hoofdstad van Brazilië?", "Brasília"],
+    ["Hoofdstad van Turkije?", "Istanbul"],
     ["Hoofdstad van Nieuw-Zeeland?", "Wellington"],
   ]);
   await flag(hoofdsteden.id, hoofdsteden.cards[0], test, "incorrect", "Het is Canberra, niet Sydney.");
-  await flag(hoofdsteden.id, hoofdsteden.cards[3], test, "typo", "Ankara met twee a's.");
-  // Deze is al aangepast na de melding: de knop wordt "Markeer als afgehandeld".
-  await flag(hoofdsteden.id, hoofdsteden.cards[4], test, "wrong_media", "De vlag hoort bij Portugal.", "2 hours");
-  await client.query(`UPDATE cards SET answer = 'Brasília (sinds 1960)' WHERE id = $1`, [hoofdsteden.cards[4]]);
+  await flag(hoofdsteden.id, hoofdsteden.cards[3], test, "incorrect", "Het is Ankara, niet Istanbul.");
 
-  const rivieren = await deck(niels, test, "Rivieren (heel deck gemeld)", [
-    ["Langste rivier van Europa?", "Wolga"],
-    ["Door welke stad stroomt de Seine?", "Parijs"],
-    ["Waar ontspringt de Rijn?", "Zwitserland"],
-    ["Langste rivier van Nederland?", "Rijn"],
+  const gedichten = await deck(niels, test, "Gedichten (2 kaarten illegaal)", [
+    ["Wat is een sonnet?", "Een gedicht van veertien regels"],
+    ["Gedicht 1", "Doet alsof hier een heel beschermd gedicht staat."],
+    ["Wat is een strofe?", "Een groep versregels"],
+    ["Gedicht 2", "Doet alsof hier nog een beschermd gedicht staat."],
+    ["Wat is rijm?", "Klankovereenkomst tussen woorden"],
   ]);
-  await flag(rivieren.id, null, test, "incomplete", "De Donau, Elbe en Maas ontbreken.");
-
-  const illegaalNiels = await deck(niels, test, "Illegale inhoud (deck van niels)", [
-    ["Testkaart 1", "Gewone inhoud"],
-    ["Testkaart 2 (gemeld als illegaal)", "Doet alsof hier auteursrechtelijk beschermde tekst staat."],
-    ["Testkaart 3", "Gewone inhoud"],
-  ]);
-  await flag(illegaalNiels.id, illegaalNiels.cards[1], test, "illegal",
-    "Overgenomen uit een betaald lesboek (test).");
-
-  // ── Decks van testuser, gedeeld met niels (mét editrecht) ────────────────
-  const dieren = await deck(test, niels, "Dieren van testuser (3 kaarten gemeld)", [
-    ["Snelste landdier?", "Cheeta"],
-    ["Grootste zoogdier?", "Olifant"],
-    ["Hoeveel poten heeft een spin?", "Acht"],
-    ["Wat eet een panda vooral?", "Bamboe"],
-    ["Hoeveel poten heeft een spin? (dubbel)", "8"],
-    ["Waar leeft een ijsbeer?", "Noordpool"],
-  ], { canEdit: true });
-  await flag(dieren.id, dieren.cards[1], niels, "incorrect", "Dat is de blauwe vinvis.");
-  await flag(dieren.id, dieren.cards[4], niels, "duplicate", "Zelfde vraag als kaart 3.");
-  await flag(dieren.id, dieren.cards[5], niels, "unclear");
-  // Een eerdere melding van niels, al afgehandeld door testuser: niels ziet
-  // de afhandeling op Te doen tot "Gezien".
-  const done = await flag(dieren.id, dieren.cards[0], niels, "no_attribution",
-    "Waar komt de foto vandaan?", "1 day");
-  await client.query(
-    `UPDATE content_flags
-        SET status = 'resolved', handled_by = $2, handled_at = now() - interval '1 hour',
-            handled_note = 'Bron toegevoegd: Wikimedia Commons.'
-      WHERE id = $1`, [done, test]);
-
-  const bergen = await deck(test, niels, "Bergen van testuser (heel deck gemeld)", [
-    ["Hoogste berg ter wereld?", "Mount Everest"],
-    ["Hoogste berg van Europa?", "Mont Blanc"],
-    ["Hoogste berg van Afrika?", "Kilimanjaro"],
-  ], { canEdit: true });
-  await flag(bergen.id, null, niels, "incorrect", "De Elbroes is hoger dan de Mont Blanc.");
-
-  const illegaalTest = await deck(test, niels, "Ongepaste inhoud (deck van testuser)", [
-    ["Testkaart A", "Gewone inhoud"],
-    ["Testkaart B (gemeld als ongepast)", "Doet alsof hier scheldwoorden staan."],
-  ]);
-  await flag(illegaalTest.id, illegaalTest.cards[1], niels, "inappropriate", "Scheldwoorden (test).");
-  await flag(illegaalTest.id, null, niels, "illegal", "Hele deck lijkt gekopieerd (test).");
-
-  // Een waarschuwing aan testuser, zoals een moderator die stuurt.
-  await client.query(
-    `INSERT INTO user_warnings (user_id, moderator_id, reason, message, deck_title, card_question)
-     VALUES ($1, $2, 'inappropriate', $3, $4, 'Testkaart B (gemeld als ongepast)')`,
-    [test, niels, `${PREFIX}: testwaarschuwing. Haal de scheldwoorden uit je deck.`,
-     `${PREFIX}: Ongepaste inhoud (deck van testuser)`]);
+  for (const i of [1, 3]) {
+    await warn(gedichten.id, niels, niels,
+      await flag(gedichten.id, gedichten.cards[i], test, "illegal", "Heel gedicht overgenomen zonder toestemming (test)."),
+      "Op deze kaart staat een heel gedicht waar auteursrecht op rust. Haal het weg of verwijs ernaar. (test)");
+  }
 
   await client.query("COMMIT");
-  console.log("klaar: 6 decks, 11 open meldingen, 1 afgehandelde, 1 waarschuwing");
+  console.log("klaar: 4 decks, 6 meldingen, 3 waarschuwingen");
 }
 
 main()

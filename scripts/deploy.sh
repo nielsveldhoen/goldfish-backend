@@ -147,7 +147,7 @@ if (( DRY_RUN )); then
   rsync -azn --delete --itemize-changes \
     --exclude node_modules --exclude .git --exclude test --exclude .claude \
     --exclude 'src/.env' --exclude '.env*' \
-    --exclude /media --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
+    --exclude /media --exclude /evidence --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
     -e "ssh -i $SSH_KEY" "$REPO_DIR/" "$SSH_TARGET:$REMOTE_DIR/"
   ok "Dry run klaar — niets gewijzigd."
   exit 0
@@ -172,7 +172,7 @@ step "4/7  Code overzetten (rsync)"
 rsync -az --delete --info=stats1 \
   --exclude node_modules --exclude .git --exclude test --exclude .claude \
   --exclude 'src/.env' --exclude '.env*' \
-  --exclude /media --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
+  --exclude /media --exclude /evidence --exclude /scripts/decks/.cache --exclude /scripts/decks/out \
   -e "ssh -i $SSH_KEY" "$REPO_DIR/" "$SSH_TARGET:$REMOTE_DIR/"
 remote "chown -R $APP_USER:$APP_USER $REMOTE_DIR"
 ok "Code staat op de server"
