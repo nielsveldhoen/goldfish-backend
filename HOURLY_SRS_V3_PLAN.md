@@ -101,8 +101,8 @@ Aggregatieregels per lokale kalenderdag (replay van de bestaande transitions uit
 
 ## Fase 1 — Frontend: `RepetitionServiceV3` (grootste stuk)
 
-Bestanden: `lib/services/repetition_service_base.dart`, nieuw
-`lib/services/repetition_service_v3.dart`, registratie in `main.dart`.
+Bestanden: `lib/services/srs/repetition_service_base.dart`, nieuw
+`lib/services/srs/repetition_service_v3.dart`, registratie in `main.dart`.
 
 1. **Base-klasse** (`repetition_service_base.dart`):
    - `LogEntry.date` krijgt uurprecisie als **UTC-instant**; documentatie bijwerken.

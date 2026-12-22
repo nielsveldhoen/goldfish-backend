@@ -798,7 +798,7 @@ kaarten (R_E 90–94%) direct, de rest blijft staan.
 
 ## Stap 3: fitcode in Dart (2026-12-05)
 
-Bestanden in `frontend/lib/services/srs_v5/` (pure Dart behalve `_log`):
+Bestanden in `frontend/lib/services/srs/v5/` (pure Dart behalve `_log`):
 - `srs_v5_model.dart`: de rekenkern (§Model), formule voor formule gelijk aan `fit_v5.py`;
 - `srs_v5_fit.dart`: dataset en verlies, de fit, de fit per gebruiker
   (80/20), het parameterblok, de trapmethode (groepen, startwaarden,

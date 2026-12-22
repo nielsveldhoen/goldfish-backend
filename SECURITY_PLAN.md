@@ -118,7 +118,7 @@ e-mail-orakel), `POST /v2/decks/:id/share` en `POST /v2/groups/:id/invites`.
 
 **✅ Stap 2.7 — Token uit de WS-URL.** Backend én frontend klaar (frontend 12 juli): de server
 accepteert het token als eerste bericht (`{"type":"auth","token":"..."}`, auth-timeout 5s) en
-`lib/services/realtime_sync_service.dart` stuurt het zo — het JWT staat bij nieuwe builds dus
+`lib/services/sync/realtime_sync_service.dart` stuurt het zo — het JWT staat bij nieuwe builds dus
 niet meer in de URL. Tegen productie geverifieerd (door nginx heen): message-auth → 4001 bij
 fout token, timeout-pad → 4001 na ~5s, oude query-pad werkt nog, en >64 KiB → 1009.
 Als extra vangnet logt nginx sowieso geen query strings meer (zie 3.2).

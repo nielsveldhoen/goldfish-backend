@@ -11,7 +11,7 @@ ervoor, dus g had ruwweg 8–16 u moeten zijn.
 
 ## Wat de code nu doet
 
-`RepetitionServiceV4.computeDueDateImpl` (frontend/lib/services/repetition_service_v4.dart):
+`RepetitionServiceV4.computeDueDateImpl` (frontend/lib/services/srs/repetition_service_v4.dart):
 
 - `breakIdx` = laatste entry in het log die fout, X of goed met score ≥ 3 is.
 - `g = _longestGapSince(rawHours, breakIdx, nowHour, overdue)`: de langste
