@@ -78,7 +78,10 @@ Twee problemen uit de praktijk:
    > 4 × uren tot examen (dan gewone planning, die per constructie ná het
    examen valt).
 10. **Geen voorrang** voor examenkaarten in `TrainingMode` (komt later als
-    aparte examenTraining-variant).
+    aparte examenTraining-variant). **Herzien 2026-12-20:** wel voorrang in de
+    gewone training: binnen elke groep verlopen kaarten examenkaarten eerst
+    (vroegste examen voorop); nieuwe kaarten eerst uit de examendecks, geloot
+    met kans omgekeerd evenredig met de tijd tot het examen.
 11. **Perceived difficulty houdt het huidige venster** (laatste 5 goede
     dagen), geen 2-wekengemiddelde.
 
