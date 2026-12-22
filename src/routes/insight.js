@@ -872,7 +872,9 @@ router.post("/questions/:id/answer", ...guards, aiLimiter, async (req, res) => {
 // ========================
 // Na de beoordeling kan de leerling met de AI doorpraten over de vraag. Het
 // gesprek wordt niet bewaard: de client stuurt het tot nu toe mee (oud →
-// nieuw, het laatste bericht is van de leerling). De score verandert niet.
+// nieuw, het laatste bericht is van de leerling). Blijkt in het gesprek dat de
+// beoordeling niet klopte, dan past de AI de score aan; die telt dan ook in de
+// inzichtscore van de decks. De feedback blijft staan: het gesprek legt uit.
 const CHAT_ROLES = new Set(["learner", "tutor"]);
 
 function invalidChat(messages) {
@@ -892,6 +894,14 @@ function invalidChat(messages) {
     return "the last message must be a non-empty learner message";
   }
   return null;
+}
+
+// De aangepaste score uit het antwoord van de AI, of null als hij blijft.
+export function revisedScore(json, current) {
+  if (json?.revise_score !== true || typeof json.new_score !== "number"
+    || !Number.isFinite(json.new_score)) return null;
+  const score = Math.max(0, Math.min(100, Math.round(json.new_score)));
+  return score === current ? null : score;
 }
 
 router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
@@ -921,11 +931,13 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
     await assertWithinCap(req.user.id, PURPOSES.INSIGHT_CHAT);
 
     const lang = questionLanguage(question, language);
+    const prior = await priorKnowledgeOf(req.user.id);
     const { json } = await complete({
       purpose: PURPOSES.INSIGHT_CHAT,
       system: TASKS.insight_chat.system,
       input: buildInput("insight_chat", {
         question: question.question,
+        ...(prior.length > 0 ? { prior_knowledge: prior } : {}),
         model_answer: question.rubric?.model_answer ?? "",
         criteria: question.rubric?.criteria ?? [],
         answer: question.answer ?? "",
@@ -940,7 +952,18 @@ router.post("/questions/:id/chat", ...guards, aiLimiter, async (req, res) => {
 
     const reply = typeof json?.reply === "string" ? json.reply.trim().slice(0, 8000) : "";
     if (!reply) return res.status(502).json({ error: "AI returned no reply", code: "ai_bad_output" });
-    res.json({ reply });
+
+    const score = revisedScore(json, question.score);
+    if (score === null) return res.json({ reply, score: question.score });
+    // Op de score van zojuist: past een tweede gesprek hem intussen aan, dan
+    // wint dat en verandert dit antwoord niets.
+    const saved = await pool.query(
+      `UPDATE insight_questions SET score = $2
+       WHERE id = $1 AND user_id = $3 AND score = $4 RETURNING score`,
+      [id, score, req.user.id, question.score]
+    );
+    if (saved.rowCount === 0) return res.json({ reply });
+    res.json({ reply, score, previous_score: question.score });
   } catch (err) {
     sendAiError(res, err);
   }

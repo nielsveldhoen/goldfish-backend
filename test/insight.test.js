@@ -7,7 +7,7 @@ import app from "../src/app.js";
 import { pool } from "../src/db.js";
 import {
   insightPlan, insightScore, deckShares, deckInsight, coverageTarget, parseConnections, connectionPlan, decksInConnection,
-  pickQuizDecks, shapeQuizQuestion,
+  pickQuizDecks, shapeQuizQuestion, revisedScore,
 } from "../src/routes/insight.js";
 import { resetFake, setFakeHandler, fakeCalls } from "../src/ai/drivers/fake.js";
 import {
@@ -636,6 +636,45 @@ describe("POST /insight/questions/:id/chat", () => {
 
     const again = await request(app).get(`/v2/insight/sessions/${session.body.session.id}`).set(auth(token));
     assert.equal(again.body.questions[0].score, 80);
+  });
+
+  test("bleek de beoordeling onjuist, dan past de AI de score aan", async () => {
+    const session = await start(token, { deck_ids: [deckB.id], count: 1 });
+    const q = session.body.questions[0];
+    await answer(token, q.id, "kort");
+    const stored = async () => (await request(app)
+      .get(`/v2/insight/sessions/${session.body.session.id}`).set(auth(token))).body.questions[0];
+    assert.equal((await stored()).score, 30);
+
+    let res = await chat(token, q.id, [{ role: "learner", text: "Dat stond er wel, herzie 85" }]);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.score, 85);
+    assert.equal(res.body.previous_score, 30);
+    assert.equal((await stored()).score, 85);
+    assert.equal((await stored()).feedback, "Nep-beoordeling.");
+
+    // Het volgende bericht gaat uit van de aangepaste score, en zonder reden
+    // blijft die staan.
+    res = await chat(token, q.id, [{ role: "learner", text: "Dank je" }]);
+    assert.equal(fakeCalls.at(-1).data.score, 85);
+    assert.equal(res.body.score, 85);
+    assert.equal(res.body.previous_score, undefined);
+
+    // Buiten 0–100 wordt afgekapt; een ander kan er niet bij.
+    res = await chat(token, q.id, [{ role: "learner", text: "herzie 140" }]);
+    assert.equal(res.body.score, 100);
+    const other = await createUser();
+    await grantProduct(other.id);
+    assert.equal((await chat(tokenFor(other.id), q.id, [{ role: "learner", text: "herzie 1" }])).status, 404);
+    assert.equal((await stored()).score, 100);
+  });
+
+  test("revisedScore: alleen een geldig, ander getal", () => {
+    assert.equal(revisedScore({ revise_score: true, new_score: 70 }, 40), 70);
+    assert.equal(revisedScore({ revise_score: false, new_score: 70 }, 40), null);
+    assert.equal(revisedScore({ revise_score: true, new_score: 40 }, 40), null);
+    assert.equal(revisedScore({ revise_score: true }, 40), null);
+    assert.equal(revisedScore({ revise_score: true, new_score: null }, 40), null);
   });
 
   test("ongeldige berichten: 400", async () => {

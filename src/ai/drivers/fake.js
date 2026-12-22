@@ -142,8 +142,17 @@ function defaultAnswer(task, data, instruction) {
         score: (data.answer || "").trim().length > 20 ? 80 : 30,
         feedback: "Nep-beoordeling.",
       };
-    case "insight_chat":
-      return { reply: `Nep-antwoord op: ${(data.messages || []).at(-1)?.text ?? ""}` };
+    case "insight_chat": {
+      // "herzie 85" in het laatste bericht: de nep-AI past de score aan.
+      const last = (data.messages || []).at(-1)?.text ?? "";
+      const revised = /herzie (-?\d+)/.exec(last);
+      return {
+        grading_check: "Nep-controle.",
+        revise_score: revised !== null,
+        new_score: revised ? Number(revised[1]) : data.score,
+        reply: `Nep-antwoord op: ${last}`,
+      };
+    }
     case "answer_check": {
       const norm = (s) => String(s ?? "").trim().toLowerCase();
       const same = norm(data.answer) === norm(data.expected);
