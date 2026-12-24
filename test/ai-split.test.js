@@ -1,6 +1,6 @@
-// Splitsen met scorekopie (AI_PLAN.md §4): de bewerker kiest, de server past
-// het toe op de voortgang van álle gebruikers van het deck. Plus foto's en
-// geluid per deel (splitMedia.js). Samenvoegen bestaat niet meer.
+// AI-splitsing: de oude kaart wordt deel 1, elk nieuw deel krijgt ieders
+// voortgang (besluit Niels 2026-12-24). Plus foto's en geluid per deel
+// (splitMedia.js). Met de hand splitsen: card-split.test.js.
 import { test, describe, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -64,7 +64,7 @@ after(async () => {
 });
 
 describe("splitsen 1 → N", () => {
-  test("met behoud: ieders rij naar elk deel, bron krijgt een tombstone", async () => {
+  test("oude kaart wordt deel 1, ieders rij naar elk nieuw deel", async () => {
     const card = await createCardWith(deck.id, "wanneer en waar?", "1648, Münster", { blockId: block });
     await createProgressWith(owner.id, card.id, { stable: 7, remote: 5, core: true, repetitions: "log-owner" });
     await createProgressWith(reader.id, card.id, { stable: 3, repetitions: "log-reader" });
@@ -78,8 +78,9 @@ describe("splitsen 1 → N", () => {
     const res = await accept(proposals[0].id, { keep_scores: true });
     assert.equal(res.status, 200);
     assert.equal(res.body.cards.length, 2);
-    assert.deepEqual(res.body.deleted_card_ids, [card.id]);
-    assert.deepEqual([...res.body.created_card_ids].sort(), res.body.cards.map((c) => c.id).sort());
+    assert.deepEqual(res.body.deleted_card_ids, []);
+    assert.equal(res.body.created_card_ids.length, 1);
+    assert.equal(res.body.cards.find((c) => c.id === card.id).question, "deel 1");
     assert.equal(res.body.deck_id, deck.id);
 
     for (const part of res.body.cards) {
@@ -96,21 +97,30 @@ describe("splitsen 1 → N", () => {
     }
 
     const source = (await pool.query(`SELECT deleted_at FROM cards WHERE id = $1`, [card.id])).rows[0];
-    assert.ok(source.deleted_at);
-    assert.equal((await liveProgress(card.id)).length, 0);
+    assert.equal(source.deleted_at, null);
   });
 
-  test("zonder behoud: delen beginnen nieuw", async () => {
+  test("keep_scores: false wist niets: splitsen behoudt altijd", async () => {
     const card = await createCardWith(deck.id, "wie en wat?", "x, y", { blockId: block });
     await createProgressWith(owner.id, card.id);
     setFakeHandler(splitInTwo);
     const { proposals } = await runJob({ deck_id: deck.id, kind: "split", card_ids: [card.id] });
     const res = await accept(proposals[0].id, { keep_scores: false });
     assert.equal(res.status, 200);
-    for (const part of res.body.cards) {
-      assert.equal((await liveProgress(part.id)).length, 0);
-      assert.equal(part.repetitions, null);
-    }
+    for (const part of res.body.cards) assert.equal((await liveProgress(part.id)).length, 1);
+  });
+
+  test("alles accepteren: een splitsing maakt de volgende niet verouderd", async () => {
+    const d = await createDeck(owner.id, "import");
+    const a = await createCardWith(d.id, "een", "1");
+    const b = await createCardWith(d.id, "twee", "2");
+    // Zelfde milliseconde: de eerste splitsing deelt nieuwe sleutels uit.
+    await pool.query(`UPDATE cards SET created_at = '2026-01-01' WHERE deck_id = $1`, [d.id]);
+    setFakeHandler(splitInTwo);
+    const { job } = await runJob({ deck_id: d.id, kind: "split", card_ids: [a.id, b.id] });
+    const res = await request(app).post(`/v2/ai/jobs/${job.id}/accept-all`).set(auth(ownerToken)).send({});
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.body.accepted, res.body.stale, res.body.failed], [2, 0, 0]);
   });
 
   test("delen erven de inkomende en uitgaande randen", async () => {

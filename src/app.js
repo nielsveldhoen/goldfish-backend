@@ -11,6 +11,7 @@ import passwordResetRoutes from "./routes/passwordReset.js";
 import verifyEmailRoutes from "./routes/verifyEmail.js";
 import deckRoutes from "./routes/decks.js";
 import cardRoutes from "./routes/cards.js";
+import cardSplitRoutes from "./routes/cardSplit.js";
 import reviewRoutes from "./routes/review.js";
 import syncRoutes from "./routes/sync.js";
 import statsRoutes from "./routes/stats.js";
@@ -133,6 +134,7 @@ api.use(shareRoutes);
 // Idem voor /decks/:id/knowledge.
 api.use(knowledgeRoutes);
 api.use("/decks", deckRoutes);
+api.use("/cards", cardSplitRoutes);
 api.use("/cards", cardRoutes);
 api.use("/review", reviewRoutes);
 api.use("/sync", syncRoutes);

@@ -668,6 +668,36 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
 
 ---
 
+### POST `/cards/:id/split`
+Een kaart met de hand splitsen (gratis, geen AI). De oude kaart **blijft bestaan als deel 1** (zelfde id), de andere delen zijn nieuwe kaarten direct erachter. Ieders voortgang blijft altijd behouden: elk nieuw deel krijgt van iedere gebruiker een kopie (log, scores, kern, "doet niet mee"). Verder krijgen de nieuwe delen het blok, de spraakinstellingen en de afhankelijkheden (kaart en blok, beide kanten op). Een AI-splitsing accepteren doet precies hetzelfde.
+
+**Body:**
+```json
+{
+  "base": { "question": "…", "answer": "…", "media": [{ "side": "question", "id": "…" }] },
+  "parts": [
+    { "question": "…", "answer": "…", "media": [{ "side": "question", "id": "…" }] },
+    { "question": "…", "answer": "…" }
+  ]
+}
+```
+- `base` — de kaart zoals de bewerker hem zag; `media` weglaten = geen foto's of geluid.
+- `parts` — 2 t/m 20, onderling verschillend. `media` kiest uit wat er op de oude kaart staat; wat geen deel krijgt, verdwijnt.
+
+De controle (`answer_check`) van deel 1 vervalt als zijn tekst verandert. In elke taal waarin de oude kaart vertaald was, krijgt een nieuw deel voorlopig de brontekst met `"stale": true`, zodat het niet verdwijnt bij wie in die taal oefent.
+
+**Response `200`:** `{ "cards": [...], "deleted_card_ids": [], "created_card_ids": ["uuid"], "deck_id": "uuid", "deck_blocks"?: [...] }` — `cards` is deel 1, de nieuwe delen en elke andere kaart die meeveranderde (afhankelijkheden, plek), met de eigen voortgang. `deck_blocks` alleen als de blokken veranderden.
+
+**Fouten:**
+- `400` — ongeldige delen, of media die niet op de oude kaart staan
+- `403` `quota_exceeded`
+- `404` — kaart niet gevonden of geen schrijfrecht
+- `409` `card_changed` (`current`) — de kaart is niet meer wat in `base` staat
+
+**Realtime:** `card_created` (met de eigen voortgang van elke ontvanger), `card_updated`, en `deck_updated` als de blokken veranderden.
+
+---
+
 ### PUT `/cards/:id/dependencies`
 Vervangt de voorwaarden van een kaart (AI_PLAN.md §1, ORDER_PLAN.md §1.4): kaarten (`depends_on`) en blokken (`depends_on_blocks`, migratie 045). Elke voorwaarde is een **poort** (besluit 2026-11-30): een nieuwe kaart komt pas in een sessie als al haar voorwaarden gekend zijn (de client). Voorwaarden zijn altijd **broers en zussen**: kaarten op dezelfde plek (hetzelfde blok, of allebei los — de wortel is ook een plek) en blokken met die plek als ouder. Geen cyclus, ook niet via blokken. Schrijfrecht op het deck van de kaart is vereist.
 
@@ -1810,7 +1840,7 @@ Een job draait op de achtergrond, in stukken van 30 kaarten. De voortgang komt v
 | `update` | `question`, `answer`, `note`, `before` | de kaart aanpassen |
 | `create` | `question`, `answer`, `note` | een nieuwe kaart toevoegen |
 | `delete` | `note`, `before` | de kaart verwijderen (soft-delete) |
-| `split` | `cards: [{ question, answer }]` (2 t/m 20), `note`, `before` | de bronkaart vervangen door de nieuwe kaarten |
+| `split` | `cards: [{ question, answer }]` (2 t/m 20), `note`, `before` | de bronkaart wordt deel 1, de andere delen zijn nieuwe kaarten (zie `POST /cards/:id/split`) |
 | `merge` | `question`, `answer`, `note`, `before` | de bronkaarten vervangen door één kaart |
 | `dependency` | `depends_on: [uuid]`, `prerequisites: [{ id, question, answer }]`, `before` | de voorgestelde voorwaarden aan de kaart toevoegen (wat een cirkel zou maken valt weg); met een eigen `depends_on` wordt dat de hele set |
 | `knowledge` | `content` | de kennistekst van het deck vervangen |
@@ -1957,7 +1987,7 @@ Voert één voorstel uit.
 }
 ```
 
-- `keep_scores` (standaard `true`) — of de voortgang meegaat. De keuze geldt voor **alle gebruikers** van het deck. Bij `update` blijft de voortgang staan of wordt hij gewist; bij `split` krijgen de nieuwe kaarten de voortgang van de bronkaart; bij `merge` krijgt de nieuwe kaart per gebruiker de zwakste voortgang van de bronkaarten, voor wie op alle bronkaarten voortgang had. Zonder behoud beginnen de nieuwe kaarten blanco.
+- `keep_scores` (standaard `true`) — of de voortgang meegaat. De keuze geldt voor **alle gebruikers** van het deck. Bij `update` blijft de voortgang staan of wordt hij gewist; bij `split` telt de keuze niet: de voortgang blijft altijd; bij `merge` krijgt de nieuwe kaart per gebruiker de zwakste voortgang van de bronkaarten, voor wie op alle bronkaarten voortgang had. Zonder behoud beginnen de nieuwe kaarten blanco.
 - `payload` — een door de gebruiker aangepaste versie. Toegestaan: `question`/`answer` (update, create, merge), `cards` (split, 2 t/m 20), `depends_on` (dependency: de gebruiker kiest zelf, max 50 kaarten uit hetzelfde deck; dit **vervangt** de hele set van de kaart) en `content` (knowledge).
 
 **Response `200`:**
@@ -2453,7 +2483,7 @@ Bulk-endpoints sturen dus **één** event met alle items in de array (geen event
 | `deck_created`    | POST `/decks`                        | volledige deck-objecten (incl. `inactive` en `core_only`) |
 | `deck_updated`    | PUT `/decks/:id`                     | bijgewerkte deck-objecten (incl. `inactive` en `core_only`) |
 | `deck_deleted`    | DELETE `/decks/:id` of POST `/decks/bulk-delete` (één event voor de hele batch) | `{ "id": "uuid", "deleted_at": "…" }` |
-| `card_created`    | POST `/cards` of POST `/cards/bulk` (één event voor de hele batch) | volledige kaart-objecten |
+| `card_created`    | POST `/cards` of POST `/cards/bulk` (één event voor de hele batch), of een splitsing | volledige kaart-objecten; na een splitsing met de voortgangsvelden van de ontvanger erbij |
 | `card_updated`    | PUT `/cards/:id`                     | bijgewerkte kaart-objecten       |
 | `card_deleted`    | DELETE `/cards/:id` of POST `/cards/bulk-delete` (één event voor de hele batch) | `{ "id": "uuid", "deck_id": "uuid", "deleted_at": "…" }` |
 | `core_set`        | POST `/review/progress` (modus 2)    | voortgangsobjecten               |

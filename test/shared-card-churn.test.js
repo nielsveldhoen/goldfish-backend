@@ -77,7 +77,8 @@ test("AI-voorstel accepteren telt bij de volgers", async () => {
   const { body } = await api(owner)("get", `/ai/jobs/${start.body.job.id}/proposals`);
   assert.equal((await api(owner)("post", `/ai/proposals/${body.proposals[0].id}/accept`, {})).status, 200);
   assert.deepEqual(await churn(owner), [0, 0]);
-  assert.deepEqual(await churn(reader), [2, 1]);
+  // De oude kaart is deel 1: er komt er één bij en er gaat er geen weg.
+  assert.deepEqual(await churn(reader), [1, 0]);
 });
 
 test("zonder dader (script): de eigenaar telt niet, de volgers wel", async () => {

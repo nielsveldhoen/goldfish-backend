@@ -324,8 +324,9 @@ export function onDeckContent(fn) {
 // Fan-out naar owner + alle actieve recipients van een deck (deck_updated,
 // deck_deleted, card_*). `excludeUserId` voor bulk-paden die de owner al
 // apart (met de volledige batch) bedienen. Async — call sites die de
-// response niet willen ophouden mogen fire-and-forget met .catch().
-export async function broadcastDeck(deckId, type, payload, { excludeUserId = null } = {}) {
+// response niet willen ophouden mogen fire-and-forget met .catch(). Met
+// `forUser(userId, items)` krijgt ieder zijn eigen versie van de payload.
+export async function broadcastDeck(deckId, type, payload, { excludeUserId = null, forUser = null } = {}) {
   // Inhoud van een deck dat op slot zit (067) gaat alleen naar de eigenaar, en
   // van een verzegeld deck naar niemand.
   const content = type.startsWith("card_") || type === "deck_updated";
@@ -339,6 +340,12 @@ export async function broadcastDeck(deckId, type, payload, { excludeUserId = nul
     [deckId, content]
   );
   const userIds = rows.map((r) => r.id).filter((id) => id !== excludeUserId);
+  if (forUser) {
+    for (const id of userIds) {
+      if (connections.has(id)) broadcastMany([id], type, forUser(id, payload));
+    }
+    return;
+  }
   broadcastMany(userIds, type, payload);
 }
 

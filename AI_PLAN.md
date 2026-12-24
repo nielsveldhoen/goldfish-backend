@@ -337,7 +337,7 @@ voortgang op de bronkaart.
 | Voorstel | Met behoud | Zonder behoud |
 |---|---|---|
 | `update` (tekst wijzigt) | voortgang blijft staan (huidig gedrag van bewerken) | voortgang van iedereen gewist — het pad van `DELETE /review/progress/:card_id/all` |
-| `split` 1 → N | ieders rij gekopieerd naar elk van de N nieuwe kaarten; bronkaart krijgt een tombstone | N nieuwe kaarten zonder voortgang |
+| `split` 1 → N | bronkaart blijft als deel 1; ieders rij gekopieerd naar elk van de N−1 nieuwe kaarten | bestaat niet meer (besluit 2026-12-24) |
 | `merge` N → 1 | per gebruiker de **zwakste** bron (laagste `stable_score`, bij gelijk de vroegste `due_date`), alleen als die gebruiker op álle bronnen voortgang heeft; anders nieuw | nieuwe kaart zonder voortgang |
 
 - Zwakste bron bij samenvoegen: je kent het geheel pas als je elk deel
@@ -355,8 +355,7 @@ voortgang op de bronkaart.
   delta. Een apparaat met een nog niet verzonden beoordeling op de
   bronkaart krijgt bij de flush een 404 en gooit die entry weg (bestaand
   gedrag bij verwijderde kaarten) — die ene beoordeling gaat verloren.
-- **Per deel kiezen** (alleen deel 1 en 3 krijgen de score) kan later via
-  `payload.cards[i].copy_progress`; v1 is alles-of-niets per voorstel.
+  Bij split speelt dit niet meer: de bronkaart blijft bestaan als deel 1.
 
 ## 5 — Kennistekst (punt 6)
 
