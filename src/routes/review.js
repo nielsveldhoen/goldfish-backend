@@ -26,7 +26,7 @@ router.get("/due", authMiddleware, async (req, res) => {
   try {
     let query = `
       SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech, c.geo, c.media,
+             c.answer_check, c.speech, c.sort_key, c.geo, c.media,
              ${studiedTranslationSql("c", "$1")} AS translations,
              ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
              ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at
@@ -117,7 +117,7 @@ router.get("/deck/:deck_id", authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech, c.geo, c.media,
+             c.answer_check, c.speech, c.sort_key, c.geo, c.media,
              ${studiedTranslationSql("c", "$1")} AS translations,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
               ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,
@@ -221,7 +221,7 @@ router.get("/progress/:card_id", authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech, c.geo, c.media,
+             c.answer_check, c.speech, c.sort_key, c.geo, c.media,
              ${studiedTranslationSql("c", "$1")} AS translations,
               ${canReadDeckSql("d", "$1")} AS has_access,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
@@ -741,7 +741,7 @@ router.get("/core", authMiddleware, async (req, res) => {
 
     const cardsResult = await pool.query(
       `SELECT c.id, c.deck_id, c.question, c.answer, c.block_id, c.created_at, c.updated_at,
-             c.answer_check, c.speech, c.geo, c.media,
+             c.answer_check, c.speech, c.sort_key, c.geo, c.media,
              ${studiedTranslationSql("c", "$1")} AS translations,
               ucp.id AS progress_id, ucp.remote_score, ucp.stable_score, ucp.recent_score,
               ucp.due_date, ucp.repetitions, ucp.is_core, ucp.inactive, ucp.longest_in_streak_hours, ucp.updated_at AS progress_updated_at,

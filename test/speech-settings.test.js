@@ -5,6 +5,7 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
 import app from "../src/app.js";
+import { pool } from "../src/db.js";
 import { invalidSpeech, cleanSpeech, effectiveSpeech } from "../src/utils/speech.js";
 import {
   tokenFor, createUser, createDeck, createCard, createContact,
@@ -190,5 +191,13 @@ describe("review-kaartrijen dragen speech en answer_check", () => {
     const c = res.body.find((x) => x.id === card.id);
     assert.deepEqual(c.speech, { answer_languages: ["nl-NL"] });
     assert.equal(c.answer_check.notes, "let op het lidwoord");
+  });
+
+  // Zonder sort_key staat een vers geladen deck op aanmaakdatum, en springt
+  // een kaart naar zijn eigen plek zodra je hem bewerkt.
+  test("en sort_key (de eigen volgorde)", async () => {
+    await pool.query(`UPDATE cards SET sort_key = 'V' WHERE id = $1`, [card.id]);
+    const res = await request(app).get(`/v2/review/deck/${deck.id}`).set("Authorization", `Bearer ${ownerToken}`);
+    assert.equal(res.body.find((x) => x.id === card.id).sort_key, "V");
   });
 });
