@@ -1120,6 +1120,8 @@ Geeft alle decks, kaarten en voortgangsrecords terug die gewijzigd zijn na `sinc
 **Query params:**
 - `since` (optioneel) — ISO 8601 timestamp, bijv. `2026-05-01T00:00:00.000Z`
 - `snapshots` (optioneel) — kommagescheiden uit `contacts`, `groups`. Levert die lijst(en) **integraal** mee als extra veld (`contacts`, `groups`), in dezelfde objectvorm als `GET /contacts` en `GET /groups`. Bedoeld voor sessiestart en na lang offline: de client vervangt zijn cache en leunt daarna op de `contact_*`/`group_*`-events. Onbekende namen worden genegeerd; zonder deze param ontbreken de velden. Bij een `full_resync`-antwoord komen ze niet mee.
+- `tz` (optioneel) — tijdzone van de client als verschil met UTC in minuten, met per klokwissel `epoch-seconden:verschil`, oplopend: `60,1774746000:120,1792890000:60`. Met `tz` bevat het antwoord (ook bij `full_resync`) het veld **`due_days`**, zie hieronder.
+- `due_since` (optioneel) — eigen cursor voor `due_days`: de `server_time` van het laatste antwoord dat `due_days` bevatte. Weg, leeg of ouder dan de resync-horizon = alles.
 
 **Full-resync-signaal:** soft-deleted rijen (tombstones) worden server-side maar een beperkte tijd bewaard (`TOMBSTONE_RETENTION_DAYS`, default 90 d) en daarna hard verwijderd. Is `since` ouder dan de resync-horizon (`SYNC_RESYNC_HORIZON_DAYS`, default 75 d) — of ontbreekt/leeg, zoals bij een nieuwe installatie — dan kunnen er in dat venster al deletes gepurged zijn die de client nooit gezien heeft. De server geeft dan **geen delta** maar:
 
@@ -1197,10 +1199,12 @@ De client moet in dat geval zijn lokale state wegdoen en een **volledige** load 
 >
 > **Progress-resets:** een progress-record met `deleted_at != null` betekent dat de voortgang van die kaart gereset is (via DELETE `/review/progress/:card_id`, mogelijk op een ander apparaat). Verwijder dan het lokale voortgangsrecord; de kaart telt weer als nieuw.
 
+> **`due_days` (planning per dag, alleen met `tz`):** `{ "day": "2026-12-24", "full": false, "decks": { "<deck_id>": { "all": { "0": 14, "1": 9 }, "core": { "1": 2 } } } }`. Per deck het aantal kaarten dat op een lokale dag due is; de sleutel is het aantal dagen na `day`, achterstand telt op `0`, nieuwe en uitgezette kaarten tellen niet. `core` ontbreekt zonder kernkaarten. `full: true` = alle decks met een planning (vervang alles); anders alleen decks waarvan kaarten, eigen voortgang, taalkeuze of deelrij sinds `due_since` wijzigden, met een lege `all` als er niets meer gepland staat. De client bewaart dit voor decks waarvan de kaarten niet lokaal staan. Bij een andere tijdzone, of om alles te verversen, laat hij `due_since` weg.
+
 > **Overlap-venster:** `server_time` wordt vóór de data-queries genomen en staat bewust enkele seconden (default 5, `SYNC_WATERMARK_OVERLAP_SECONDS`) in het verleden. Writes die rond het query-moment committen vallen daardoor gegarandeerd binnen het volgende delta-venster — maar rijen uit die laatste seconden kunnen dus **dubbel** geleverd worden. De client moet deltas idempotent verwerken (upsert op id); dat deed hij al.
 
 **Foutcodes:**
-- `400` — `since` meegegeven maar geen geldig ISO 8601-formaat
+- `400` — `since` of `due_since` meegegeven maar geen geldig ISO 8601-formaat, of ongeldige `tz`
 
 ---
 

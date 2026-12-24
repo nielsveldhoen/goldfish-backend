@@ -5,6 +5,7 @@ import { authMiddleware } from "../middleware/auth.js";
 import { dependsOnSql } from "../utils/cardDeps.js";
 import { effectiveCoreOnlySql, effectiveTagsSql, lockedDeckSql, maskLockedDeck } from "../utils/deckAccess.js";
 import { cardActiveSql } from "../utils/cardInactive.js";
+import { fetchDueDays, parseTz } from "../utils/dueDays.js";
 import { SYNC_RESYNC_HORIZON_DAYS, SYNC_WATERMARK_OVERLAP_SECONDS } from "../config/retention.js";
 import { fetchExamObjects } from "./exams.js";
 import { fetchContactObjects } from "./contacts.js";
@@ -65,19 +66,40 @@ router.get("/changes", authMiddleware, async (req, res) => {
     }
   }
 
+  // Planning per dag (utils/dueDays.js), alleen voor een client die zijn
+  // tijdzone meestuurt. Eigen cursor `due_since`: de gewone schuift ook door
+  // WebSocket-events op, en dan zou een gewijzigd deck gemist worden.
+  const { tz: rawTz, due_since: rawDueSince } = req.query;
+  const tz = rawTz === undefined ? null : parseTz(rawTz);
+  if (rawTz !== undefined && !tz) return res.status(400).json({ error: "Invalid tz" });
+  let dueSince = null;
+  if (rawDueSince !== undefined && rawDueSince !== "") {
+    dueSince = new Date(rawDueSince);
+    if (isNaN(dueSince.getTime())) {
+      return res.status(400).json({ error: "Invalid due_since format — use ISO 8601" });
+    }
+  }
+
   // Full-resync-guard: is `since` ouder dan de horizon (of ontbreekt/leeg →
   // epoch, dus nieuwe installaties), dan kunnen tombstones in dat venster al
   // gepurged zijn. Geef dan geen delta maar een full-resync-signaal. server_time
   // komt uit dezelfde DB-klokbron als de normale response, zodat de
   // client-cursor consistent blijft.
   const horizon = new Date(Date.now() - SYNC_RESYNC_HORIZON_DAYS * 864e5);
+  // Ouder dan de horizon: tombstones kunnen weg zijn, dus alles opnieuw.
+  if (dueSince && dueSince < horizon) dueSince = null;
   if (!sinceDate || sinceDate < horizon) {
     try {
       const { rows } = await pool.query(
         `SELECT NOW() - make_interval(secs => $1) AS now`,
         [SYNC_WATERMARK_OVERLAP_SECONDS]
       );
-      return res.status(200).json({ full_resync: true, server_time: rows[0].now });
+      const dueDays = tz ? await fetchDueDays(pool, req.user.id, tz, null) : null;
+      return res.status(200).json({
+        full_resync: true,
+        server_time: rows[0].now,
+        ...(dueDays ? { due_days: dueDays } : {}),
+      });
     } catch (err) {
       console.error(err);
       return res.status(500).json({ error: "Server error" });
@@ -96,7 +118,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
       [SYNC_WATERMARK_OVERLAP_SECONDS]
     );
 
-    const [decksResult, cardsResult, progressResult, removedResult, exams, contacts, groups] = await Promise.all([
+    const [decksResult, cardsResult, progressResult, removedResult, exams, contacts, groups, dueDays] = await Promise.all([
       // Eigen decks + decks met een actieve share-rij. Voor gedeelde decks
       // geldt een extra venster: is de shárerij nieuw/gewijzigd sinds `since`
       // (nieuw gedeeld, her-gedeeld, archiefvlag), dan komt het deck mee ook
@@ -228,6 +250,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
       fetchExamObjects(pool, req.user.id),
       snapshots.has("contacts") ? fetchContactObjects(pool, req.user.id) : null,
       snapshots.has("groups") ? fetchGroupsForUser(pool, req.user.id) : null,
+      tz ? fetchDueDays(pool, req.user.id, tz, dueSince) : null,
     ]);
 
     res.json({
@@ -244,6 +267,7 @@ router.get("/changes", authMiddleware, async (req, res) => {
       exams,
       ...(contacts ? { contacts } : {}),
       ...(groups ? { groups } : {}),
+      ...(dueDays ? { due_days: dueDays } : {}),
     });
 
   } catch (err) {
