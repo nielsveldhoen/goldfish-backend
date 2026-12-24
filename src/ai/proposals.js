@@ -28,6 +28,7 @@ import {
 } from "../utils/cardDeps.js";
 import { parseBlocks, pruneDeck, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
 import { invalidCardText } from "../utils/cardText.js";
+import { setStatsActor } from "../queries/statsActor.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { mediaIds, releaseMedia } from "../utils/mediaCleanup.js";
 import { mediaFromChoice } from "./splitMedia.js";
@@ -456,6 +457,7 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
   let payload;
   try {
     await client.query("BEGIN");
+    await setStatsActor(client, userId);
 
     const found = await client.query(
       `SELECT * FROM ai_proposals WHERE id = $1 FOR UPDATE`,
@@ -572,6 +574,10 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
     status: "accepted",
     cards: await cardsForUser([...createdIds, ...updatedIds, ...touched.map((t) => t.id)], userId),
     deleted_card_ids: deleted.map((d) => d.id),
+    // Voor de mutatietellers in de statistiek: de app kan nieuw en weg niet zelf
+    // afleiden, want het websocket-event is er vaak eerder dan dit antwoord.
+    created_card_ids: createdIds,
+    deck_id: p.deck_id,
     knowledge_updated: result.knowledge === true,
     // Bij een blokindeling: de nieuwe blokken van het deck.
     ...(deckBlocks ? { deck_blocks: deckBlocks } : {}),

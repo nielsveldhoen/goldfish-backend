@@ -600,6 +600,7 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
 
     const cards = new Map();
     const deletedIds = new Set();
+    const createdIds = new Set();
     let accepted = 0;
     let stale = 0;
     let failed = 0;
@@ -612,6 +613,7 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
         accepted++;
         for (const c of r.cards) cards.set(c.id, c);
         for (const id of r.deleted_card_ids) deletedIds.add(id);
+        for (const id of r.created_card_ids) createdIds.add(id);
         knowledgeUpdated ||= r.knowledge_updated;
         if (r.deck_blocks) deckBlocks = r.deck_blocks;
       } catch (err) {
@@ -632,6 +634,8 @@ router.post("/jobs/:id/accept-all", authMiddleware, async (req, res) => {
       accepted, stale, failed,
       cards: [...cards.values()],
       deleted_card_ids: [...deletedIds],
+      created_card_ids: [...createdIds],
+      deck_id: job.deck_id,
       knowledge_updated: knowledgeUpdated,
       ...(deckBlocks ? { deck_blocks: deckBlocks } : {}),
       job: await fetchJob(job.id),

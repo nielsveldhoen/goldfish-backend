@@ -79,6 +79,8 @@ describe("splitsen 1 → N", () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.cards.length, 2);
     assert.deepEqual(res.body.deleted_card_ids, [card.id]);
+    assert.deepEqual([...res.body.created_card_ids].sort(), res.body.cards.map((c) => c.id).sort());
+    assert.equal(res.body.deck_id, deck.id);
 
     for (const part of res.body.cards) {
       // De response draagt de eigen (gekopieerde) voortgang.

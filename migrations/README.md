@@ -94,6 +94,7 @@ sudo -u postgres psql -d goldfish -f 022_subscriptions.sql
 | `046_topo_geo.sql` | `cards.geo` (GeoJSON-vorm + `mode` benoemen/aanwijzen) en `decks.map` (bbox, contour, achtergrondlagen) voor topografie-decks; zie TOPOGRAFIE_PLAN.md. Reverse: `046_topo_geo_down.sql` | ja, idempotent |
 | `047_srs_params.sql` | tabel `user_srs_params`: parameterblok van SRS v5 per gebruiker (jsonb, plus `version` en `checked_at` voor de winregel in `src/routes/srs.js`). Reverse: `047_srs_params_down.sql` | ja, idempotent |
 | `070_drop_user_daily_snapshot.sql` | verwijdert de tabel `user_daily_snapshot` met alle rijen: de app rekent het dagtotaal uit `deck_stats` (TODO 108). **Pas draaien als de backend zonder deze tabel live is** (de oude leest hem bij elke `GET /stats/changes`); de nieuwe werkt met en zonder. Reverse: `070_drop_user_daily_snapshot_down.sql` (zet de tabel leeg terug) | ja, idempotent (`DROP TABLE IF EXISTS`) |
+| `071_shared_card_churn.sql` | kaartmutaties van een ander tellen mee in `deck_stats.cards_added`/`cards_removed`: triggers op `cards` (bij ieder die het deck heeft, behalve de dader: `goldfish.actor`, `src/queries/statsActor.js`) en op `deck_shares` (gaan volgen = alle kaarten toegevoegd). Kaarten die uit staan tellen niet. Mag vóór of na de backend; alleen een bewerker telt met een oude backend tijdelijk dubbel. Reverse: `071_shared_card_churn_down.sql` | ja, idempotent |
 
 **Minimale clientversie bijstellen** (geen migratie — gewoon DML):
 ```sql

@@ -31,7 +31,7 @@ De backend kent één naamset:
 - `recent_score` bij `POST /review/progress`: **weggelaten = waarde blijft onveranderd**.
 - `avg_recent_score` en `avg_core_remote_score`/`avg_core_stable_score`/`avg_core_recent_score` in `deck_delta` bij `POST /stats/update`: weggelaten = bestaande waarde blijft staan. (`avg_remote_score`/`avg_stable_score` overschrijven daarentegen altijd, ook met `null`.)
 - `total_cards`/`total_core_cards` in `deck_delta` bij `POST /stats/update`: absolute deckgroottes die de bestaande waarde overschrijven; weggelaten = onveranderd. Bestaande rijen zijn `null` (geen backfill). Oudere clients sturen ze niet mee.
-- `cards_added`/`cards_removed` in `deck_delta` bij `POST /stats/update`: **optelbare tellers** (zoals `cards_practiced`), géén absolute waarden zoals `total_cards`. Weggelaten = delta 0, dus de stand blijft staan. Ze zijn nooit `null`: bestaande rijen staan op `0`. Een gereset kaart stuurt de client als beide tegelijk — zijn voortgang verdwijnt, dus hij verlaat de geoefende verzameling en komt als nieuwe kaart terug.
+- `cards_added`/`cards_removed` in `deck_delta` bij `POST /stats/update`: **optelbare tellers** (zoals `cards_practiced`), géén absolute waarden zoals `total_cards`. Weggelaten = delta 0, dus de stand blijft staan. Ze zijn nooit `null`: bestaande rijen staan op `0`. Een gereset kaart stuurt de client als beide tegelijk — zijn voortgang verdwijnt, dus hij verlaat de geoefende verzameling en komt als nieuwe kaart terug. De app stuurt alleen wat de gebruiker zelf deed (kaarten die uit staan tellen niet; uitzetten = verwijderd, aanzetten = toegevoegd). Wat een ánder aan het deck toevoegt of verwijdert, en alle kaarten van een deck dat je gaat volgen, telt de database zelf bij (migratie 071); dat komt binnen via `GET /stats/changes`.
 
 **Paden:** alle endpoints zitten onder het prefix `/v2` (bijv. `/v2/review/due`). De paden in dit document staan voor de leesbaarheid zonder dat prefix; zet er in de praktijk `/v2` voor. Ongeprefixte paden bestaan niet meer.
 
@@ -1968,6 +1968,8 @@ Voert één voorstel uit.
   "status": "accepted",
   "cards": [ { /* kaart-object, met de eigen voortgang van de aanroeper */ } ],
   "deleted_card_ids": ["uuid"],
+  "created_card_ids": ["uuid"],
+  "deck_id": "uuid",
   "knowledge_updated": false
 }
 ```
@@ -1997,6 +1999,8 @@ Accepteert alle wachtende voorstellen van een job, elk in zijn eigen transactie.
   "failed": 0,
   "cards": [ … ],
   "deleted_card_ids": [ … ],
+  "created_card_ids": [ … ],
+  "deck_id": "uuid",
   "knowledge_updated": false,
   "job": { … }
 }

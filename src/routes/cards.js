@@ -20,6 +20,7 @@ import { blockIdsOf, parentMap, blocksOf, pruneDeck } from "../utils/deckBlocks.
 import { touchCards } from "../utils/cardDeps.js";
 
 import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
+import { setStatsActor, statsActorSql } from "../queries/statsActor.js";
 
 const router = express.Router();
 
@@ -170,10 +171,11 @@ router.post("/", authMiddleware, async (req, res) => {
 
     const result = await pool.query(
       `INSERT INTO cards (deck_id, question, answer, created_at, block_id)
-       VALUES ($1, $2, $3, COALESCE($4, NOW()), $5)
+       SELECT $1::uuid, $2, $3, COALESCE($4::timestamptz, NOW()), $5::uuid
+       WHERE ${statsActorSql("$6")}
        RETURNING *`,
       [deck_id, question, answer, parseCreatedAt(created_at),
-        blockFor(block_id, blockIdsOf(deckCheck.rows[0]))]
+        blockFor(block_id, blockIdsOf(deckCheck.rows[0])), req.user.id]
     );
 
     // Een verse kaart heeft nog geen afhankelijkheden.
@@ -243,6 +245,7 @@ router.post("/bulk", authMiddleware, async (req, res) => {
     // temp-ids naar de server-ids. Eén multi-row insert i.p.v. een insert per
     // rij; unnest WITH ORDINALITY + ORDER BY houdt de invoegvolgorde (en dus
     // de RETURNING-volgorde) gelijk aan de request-volgorde.
+    await setStatsActor(client, req.user.id);
     const result = await client.query(
       `INSERT INTO cards (deck_id, question, answer, created_at, block_id)
        SELECT $1, t.question, t.answer, COALESCE(t.created_at, NOW()), t.block_id
@@ -307,6 +310,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     let dependents = [];
+    await setStatsActor(client, req.user.id);
     const result = await client.query(
       `UPDATE cards c SET deleted_at = NOW()
        FROM decks d
@@ -493,6 +497,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    await setStatsActor(client, req.user.id);
     const result = await client.query(
       `UPDATE cards c SET deleted_at = NOW()
        FROM decks d
