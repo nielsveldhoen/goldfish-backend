@@ -684,7 +684,7 @@ Een kaart met de hand splitsen (gratis, geen AI). De oude kaart **blijft bestaan
 - `base` — de kaart zoals de bewerker hem zag; `media` weglaten = geen foto's of geluid.
 - `parts` — 2 t/m 20, onderling verschillend. `media` kiest uit wat er op de oude kaart staat; wat geen deel krijgt, verdwijnt.
 
-De controle (`answer_check`) van deel 1 vervalt als zijn tekst verandert. In elke taal waarin de oude kaart vertaald was, krijgt een nieuw deel voorlopig de brontekst met `"stale": true`, zodat het niet verdwijnt bij wie in die taal oefent.
+De controle (`answer_check`) van deel 1 vervalt als zijn tekst verandert. Een nieuw deel heeft nog geen vertalingen en doet, net als elke nieuwe kaart, in een vertaling pas mee als het vertaald is; tot dan houdt deel 1 daar zijn oude vertaling (`"stale": true`).
 
 **Response `200`:** `{ "cards": [...], "deleted_card_ids": [], "created_card_ids": ["uuid"], "deck_id": "uuid", "deck_blocks"?: [...] }` — `cards` is deel 1, de nieuwe delen en elke andere kaart die meeveranderde (afhankelijkheden, plek), met de eigen voortgang. `deck_blocks` alleen als de blokken veranderden.
 

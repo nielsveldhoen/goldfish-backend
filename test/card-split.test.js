@@ -145,12 +145,11 @@ test("afhankelijkheden: kaart en blok, beide kanten op", async () => {
   assert.deepEqual(res.body.deck_blocks.find((b) => b.id === waiting).depends_on_cards, [c.id, fresh]);
 });
 
-test("vertaling: een nieuw deel staat er in de brontekst, als verouderd", async () => {
+test("vertaling: een nieuw deel wacht op zijn vertaling, deel 1 houdt de oude", async () => {
   const c = await make();
   await set(c.id, "translations", JSON.stringify({ en: { question: "when and where?", answer: "1648, Münster", source: "human" } }));
   const res = await split(owner, c, TWO);
-  const fresh = (await card(res.body.created_card_ids[0])).translations.en;
-  assert.deepEqual([fresh.question, fresh.answer, fresh.stale], ["waar?", "Münster", true]);
+  assert.equal((await card(res.body.created_card_ids[0])).translations, null);
   const first = (await card(c.id)).translations.en;
   assert.deepEqual([first.question, first.stale], ["when and where?", true]);
 });

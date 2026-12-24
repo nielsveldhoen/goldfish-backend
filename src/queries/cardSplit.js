@@ -6,7 +6,9 @@
 //
 // De nieuwe delen krijgen: het blok, de plek direct achter deel 1, de
 // spraakinstellingen, de afhankelijkheden (alle soorten, beide kanten op) en
-// een kopie van ieders voortgang met kern en "doet niet mee".
+// een kopie van ieders voortgang met kern en "doet niet mee". Geen vertalingen:
+// net als elke nieuwe kaart doen ze in een vertaling pas mee als ze vertaald
+// zijn. Tot dan houdt deel 1 daar zijn oude vertaling (de hele vraag).
 import { pool } from "../db.js";
 import { canEditDeckSql } from "../utils/deckAccess.js";
 import { dependsOnSql, lockDependencyGraph, touchCards } from "../utils/cardDeps.js";
@@ -19,18 +21,6 @@ const PROGRESS_COLUMNS = `due_date, repetitions, is_core, remote_score, stable_s
   recent_score, longest_in_streak_hours, inactive`;
 
 const json = (v) => (v ? JSON.stringify(v) : null);
-
-// Een nieuw deel is nog in geen taal vertaald. Zonder vertaling verdwijnt het
-// bij wie in die taal oefent (cardInChosenLanguageSql), dus staat er voorlopig
-// de brontekst, gemarkeerd als verouderd: de app waarschuwt dan, en
-// "Vertalingen bijwerken" pakt hem op. Alleen talen die de oude kaart had.
-function placeholderTranslations(translations, { question, answer }) {
-  const langs = Object.keys(translations ?? {});
-  if (langs.length === 0) return null;
-  const at = new Date().toISOString();
-  return Object.fromEntries(langs.map((l) =>
-    [l, { question, answer, source: "ai", at, stale: true }]));
-}
 
 // De plek van de [n] nieuwe delen: direct achter [source]. Geeft hun sleutels
 // (null = zonder sleutel, op aanmaakdatum), en zo nodig nieuwe sleutels voor
@@ -103,12 +93,11 @@ export async function splitCard(client, source, parts) {
   for (const [i, part] of rest.entries()) {
     const { rows } = await client.query(
       `INSERT INTO cards (deck_id, question, answer, block_id, speech, geo, media,
-                          translations, sort_key, created_at, deleted_at)
-       SELECT deck_id, $2, $3, block_id, speech, geo, $4::jsonb, $5::jsonb, $6,
-              date_trunc('milliseconds', created_at) + $7 * interval '1 millisecond', NOW()
+                          sort_key, created_at, deleted_at)
+       SELECT deck_id, $2, $3, block_id, speech, geo, $4::jsonb, $5,
+              date_trunc('milliseconds', created_at) + $6 * interval '1 millisecond', NOW()
        FROM cards WHERE id = $1 RETURNING id`,
-      [source.id, part.question, part.answer, json(part.media),
-        json(placeholderTranslations(source.translations, part)), keys[i], i + 1]
+      [source.id, part.question, part.answer, json(part.media), keys[i], i + 1]
     );
     createdIds.push(rows[0].id);
   }
