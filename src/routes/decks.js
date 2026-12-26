@@ -27,6 +27,7 @@ import {
   newEdgeErrors,
   pruneDeck,
 } from "../utils/deckBlocks.js";
+import { parseBlockChanges, applyBlockChanges } from "../utils/blockChanges.js";
 import { touchCards, lockDependencyGraph } from "../utils/cardDeps.js";
 import { broadcastCardRows } from "./cards.js";
 
@@ -203,7 +204,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
        FROM decks d
        ${ownerJoinSql("d")}
        WHERE d.id = $1 AND ${isDeckOwnerSql("d", "$2")} AND d.deleted_at IS NULL
-       FOR UPDATE OF d`,
+       FOR NO KEY UPDATE OF d`,
       [id, req.user.id]
     );
 
@@ -299,15 +300,23 @@ router.put("/:id", authMiddleware, async (req, res) => {
 
 
 // ========================
-// SET BLOCKS (vervangt de blokkenlijst)
+// SET BLOCKS (losse wijzigingen, of de hele lijst)
 // ========================
 // AI_PLAN.md §1b, ORDER_PLAN.md. Blokken zijn inhoud, geen deckmetadata: wie
 // de kaarten mag bewerken (eigenaar of editor) mag ook de blokken indelen.
 // Kaarten waarvan het blok uit de lijst verdwijnt komen in de wortel, en elke
 // afhankelijkheid die daarna niet meer tussen broers en zussen ligt
 // verdwijnt (pruneDeck).
+// Body: { block_changes } (utils/blockChanges.js), of { blocks }: de hele lijst,
+// voor oudere apps en wat daar nog in de wachtrij staat. Die laatste wist wat
+// een ander intussen aan de blokken deed.
 router.put("/:id/blocks", authMiddleware, async (req, res) => {
-  await arrangeRoute(req, res, { blocks: req.body?.blocks, cards: [] }, {
+  await arrangeRoute(req, res, {
+    // Zonder een van beide: een lege lijst is geen bedoeling, dus een 400.
+    blocks: req.body?.blocks ?? (req.body?.block_changes === undefined ? null : undefined),
+    changes: req.body?.block_changes,
+    cards: [],
+  }, {
     respond: (out) => res.json(out.deck),
   });
 });
@@ -316,19 +325,19 @@ router.put("/:id/blocks", authMiddleware, async (req, res) => {
 // ARRANGE (verhuizen en herschikken, ORDER_PLAN.md §5.2)
 // ========================
 // Body: { cards?: [{ id, block_id?: uuid|null, sort_key: string|null }],
-//         blocks?: [...volledige blokkenlijst, als bij PUT /blocks...] }
+//         block_changes? of blocks?: als bij PUT /blocks }
 // Eén transactie: de kaarten krijgen hun (nieuwe) plek en sleutel, de
-// blokkenlijst wordt vervangen, en wat niet meer tussen broers en zussen
+// blokken worden bijgewerkt, en wat niet meer tussen broers en zussen
 // ligt wordt opgeruimd. block_id weglaten = de kaart blijft waar hij is.
 // Geeft { deck, cards }: de deckrij en alle gewijzigde kaartrijen.
 router.post("/:id/arrange", authMiddleware, async (req, res) => {
-  const { cards = [], blocks } = req.body ?? {};
-  await arrangeRoute(req, res, { blocks, cards }, {
+  const { cards = [], blocks, block_changes: changes } = req.body ?? {};
+  await arrangeRoute(req, res, { blocks, changes, cards }, {
     respond: (out) => res.json(out),
   });
 });
 
-async function arrangeRoute(req, res, { blocks, cards }, { respond }) {
+async function arrangeRoute(req, res, { blocks, changes, cards }, { respond }) {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
     return res.status(404).json({ error: "Deck not found" });
@@ -341,6 +350,15 @@ async function arrangeRoute(req, res, { blocks, cards }, { respond }) {
       return res.status(400).json({ error: parsed.error, code: parsed.code });
     }
   }
+  let parsedChanges = null;
+  if (changes !== undefined) {
+    parsedChanges = blocks !== undefined
+      ? { error: "Send blocks or block_changes, not both", code: "blocks_invalid" }
+      : parseBlockChanges(changes);
+    if (parsedChanges.error) {
+      return res.status(400).json({ error: parsedChanges.error, code: parsedChanges.code });
+    }
+  }
   const placements = parsePlacements(cards);
   if (placements.error) {
     return res.status(400).json({ error: placements.error, code: placements.code });
@@ -351,11 +369,14 @@ async function arrangeRoute(req, res, { blocks, cards }, { respond }) {
     await client.query("BEGIN");
     const out = await arrange(client, id, req.user.id, {
       blocks: parsed?.blocks,
+      changes: parsedChanges?.changes,
       cards: placements.cards,
     });
     if (out.error) {
       await client.query("ROLLBACK");
-      return res.status(out.status).json({ error: out.error, code: out.code });
+      return res.status(out.status).json({
+        error: out.error, code: out.code, ...(out.blocks ? { blocks: out.blocks } : {}),
+      });
     }
     await client.query("COMMIT");
 
@@ -410,18 +431,25 @@ function parsePlacements(raw) {
 
 // De kern, binnen de transactie van de aanroeper. Geeft { error, status,
 // code } of { deck (met share-kolommen), bareDeck (voor de broadcast, of null
-// als de blokken niet veranderden), cards }.
-async function arrange(client, deckId, userId, { blocks, cards }) {
+// als de blokken niet veranderden), cards }. Een geweigerde `changes` geeft ook
+// `blocks`, de lijst zoals hij is: de app die achterliep zet die dan terug.
+async function arrange(client, deckId, userId, { blocks, changes, cards }) {
+  // NO KEY UPDATE: zie queries/deckLocks.js.
   const current = await client.query(
     `SELECT d.id, d.blocks FROM decks d
      WHERE d.id = $1 AND ${canEditDeckSql("d", "$2")} AND d.deleted_at IS NULL
-     FOR UPDATE OF d`,
+     FOR NO KEY UPDATE OF d`,
     [deckId, userId]
   );
   if (current.rowCount === 0) {
     return { error: "Deck not found", status: 404 };
   }
   const oldBlocks = blocksOf(current.rows[0]);
+  if (changes) {
+    const merged = applyBlockChanges(oldBlocks, changes);
+    if (merged.error) return { ...merged, status: 400, blocks: oldBlocks };
+    blocks = merged.blocks;
+  }
 
   let bareDeck = null;
   if (blocks !== undefined) {
@@ -442,8 +470,13 @@ async function arrange(client, deckId, userId, { blocks, cards }) {
     if (found.rowCount !== cards.length) {
       return { error: "Card not found", status: 404 };
     }
-    if (cards.some((c) => c.blockId !== null && !blockIds.has(c.blockId))) {
-      return { error: "Unknown block", status: 400, code: "block_unknown" };
+    for (const c of cards) {
+      if (c.blockId === null || blockIds.has(c.blockId)) continue;
+      if (!changes) return { error: "Unknown block", status: 400, code: "block_unknown" };
+      // Een ander haalde het blok intussen weg: de kaart komt in de wortel,
+      // net als wanneer hij er al in had gestaan.
+      c.blockId = null;
+      c.sortKey = null;
     }
     await client.query(
       `UPDATE cards c
@@ -463,7 +496,9 @@ async function arrange(client, deckId, userId, { blocks, cards }) {
 
   await lockDependencyGraph(client);
 
-  if (blocks !== undefined) {
+  // Bij losse wijzigingen niet: daar kan een ander het blok of de kaart net
+  // verhuisd hebben. Zo'n rand vervalt dan hieronder.
+  if (blocks !== undefined && !changes) {
     const graph = await loadDeckGraph(client, deckId);
     const bad = newEdgeErrors(oldBlocks, blocks, graph.cards);
     if (bad) return { ...bad, status: 400 };
@@ -473,7 +508,10 @@ async function arrange(client, deckId, userId, { blocks, cards }) {
   if (pruned.deck) bareDeck = pruned.deck;
 
   if (deckGraphHasCycle(await loadDeckGraph(client, deckId))) {
-    return { error: "Dependency cycle", status: 400, code: "dependency_cycle" };
+    return {
+      error: "Dependency cycle", status: 400, code: "dependency_cycle",
+      ...(changes ? { blocks: oldBlocks } : {}),
+    };
   }
 
   // De verhuisde kaarten hebben via de trigger al een nieuwe updated_at; ze

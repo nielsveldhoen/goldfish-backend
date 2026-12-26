@@ -19,6 +19,11 @@ pool.on("error", (err) => {
   console.error(`[db] verbinding in de pool weggevallen (${err.code ?? "?"}): ${err.message}`);
 });
 
+// Valt de verbinding weg terwijl een route hem in gebruik heeft, dan luistert de
+// pool niet mee en zou het 'error'-event alsnog het hele proces laten stoppen.
+// De lopende query krijgt de fout zelf en de route antwoordt met een 500.
+pool.on("connect", (client) => client.on("error", () => {}));
+
 // Is dit een fout omdat de database (even) niet bereikbaar is, in plaats van
 // een fout in de query? Lokaal gebeurt dat als de SSH-tunnel naar de
 // productie-DB hapert (dev.sh); op de server bij een herstart van Postgres.

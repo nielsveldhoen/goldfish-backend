@@ -437,9 +437,34 @@ Als `client_updated_at` meegestuurd wordt en de server heeft een nieuwere versie
 ---
 
 ### PUT `/decks/:id/blocks`
-Vervangt de **blokken** van een deck (AI_PLAN.md §1b, migratie 038). Een deck wordt opgedeeld in blokken die je als geheel leert (bijv. geologische tijd: eonen → era's → perioden). Een blok kan afhangen van andere blokken uit hetzelfde deck. De nieuwe kaarten van een blok komen pas in een sessie als elk blok waar het van afhangt **gekend** is (elke kaart geoefend en `recent_score ≥ 30`); die poort regelt de client. Blokken zijn inhoud, geen deckmetadata: **schrijfrecht op de kaarten** volstaat (eigenaar of editor).
+Wijzigt de **blokken** van een deck (AI_PLAN.md §1b, migratie 038). Een deck wordt opgedeeld in blokken die je als geheel leert (bijv. geologische tijd: eonen → era's → perioden). Een blok kan afhangen van andere blokken uit hetzelfde deck. De nieuwe kaarten van een blok komen pas in een sessie als elk blok waar het van afhangt **gekend** is (elke kaart geoefend en `recent_score ≥ 30`); die poort regelt de client. Blokken zijn inhoud, geen deckmetadata: **schrijfrecht op de kaarten** volstaat (eigenaar of editor).
 
-**Body:** `{ "blocks": [{ "id": "uuid", "name": "Eonen", "depends_on": [] }, { "id": "uuid", "name": "Era's", "depends_on": ["<id van Eonen>"] }] }` — set-replace. De client maakt de ids (uuid). Maximaal **200** blokken; naam 1–100 tekens (getrimd). Per blok optioneel (ORDER_PLAN.md, migratie 045):
+**Body**, een van beide (samen: `400` `blocks_invalid`):
+
+**1. `block_changes`** — alleen wat de client veranderde. De server past het toe op de lijst van dat moment, met het deck op slot, zodat wat een andere bewerker intussen deed blijft staan:
+
+```json
+{ "block_changes": {
+  "added":   [{ "id": "uuid", "name": "Eonen", "depends_on": [] }],
+  "removed": ["uuid"],
+  "changed": [{ "id": "uuid", "name": "Era's", "parent_id": null, "sort_key": "V",
+                "depends_on": { "add": ["uuid"], "remove": ["uuid"] },
+                "depends_on_cards": { "add": [], "remove": [] } }],
+  "order":   [["uuid", "uuid"]]
+} }
+```
+
+Alles is optioneel; in `changed` telt alleen wat erin staat (`null` = de wortel, resp. geen sleutel). `order` noemt per plek de broers en zussen in de nieuwe volgorde; een blok dat er niet in staat blijft waar het stond. De client kan achterlopen, dus dit is geen fout:
+- een wijziging aan een verwijderd blok vervalt (het blok komt niet terug; terugzetten kan met `added`);
+- een toegevoegd blok dat er al is blijft zoals het is (herhaald verzoek);
+- een blok of kaart (`arrange`) waarvan het blok weg is komt in de wortel;
+- een voorwaarde naar iets wat weg is of ergens anders staat vervalt (dus geen `dependency_not_sibling`, `dependency_unknown_card` of `block_unknown`).
+
+Kan het samen echt niet (een cirkel, te diep, te veel blokken), dan volgt een `400` met daarbij `blocks`: de lijst zoals hij op de server staat.
+
+**2. `blocks`** — de hele lijst, voor apps van vóór 25-12-2026: `{ "blocks": [{ "id": "uuid", "name": "Eonen", "depends_on": [] }, { "id": "uuid", "name": "Era's", "depends_on": ["<id van Eonen>"] }] }` — set-replace; wist wat een ander intussen aan de blokken deed.
+
+Voor beide: de client maakt de ids (uuid). Maximaal **200** blokken; naam 1–100 tekens (getrimd). Per blok optioneel (ORDER_PLAN.md, migratie 045):
 - `parent_id` — het blok waar dit blok in zit (`null`/weg = wortel); hooguit **3 lagen**, geen lus;
 - `sort_key` — plek tussen de broers en zussen, in dezelfde sleutelruimte als `cards.sort_key` (alfabet `0-9A-Za-z`, 1–64 tekens, eindigt niet op `0`);
 - `depends_on_cards` — kaarten waar dit blok op wacht.
@@ -469,9 +494,9 @@ Kaarten waarvan het blok uit de lijst verdwijnt komen in de **wortel** (`block_i
 ---
 
 ### POST `/decks/:id/arrange`
-Verhuizen en herschikken in **één transactie** (ORDER_PLAN.md §5.2, migratie 045): de plek en sleutel van kaarten, en eventueel de hele blokkenlijst.
+Verhuizen en herschikken in **één transactie** (ORDER_PLAN.md §5.2, migratie 045): de plek en sleutel van kaarten, en eventueel de blokken.
 
-**Body:** `{ "cards": [{ "id": "uuid", "block_id"?: "uuid" | null, "sort_key": "a0V" | null }, …], "blocks"?: [ …als bij PUT /decks/:id/blocks… ] }` — hooguit 500 kaarten, allemaal uit dit deck. `block_id` weglaten = de kaart blijft waar hij is. `sort_key: null` = staart.
+**Body:** `{ "cards": [{ "id": "uuid", "block_id"?: "uuid" | null, "sort_key": "a0V" | null }, …], "block_changes"?: { … } }` (of `blocks`; beide als bij `PUT /decks/:id/blocks`) — hooguit 500 kaarten, allemaal uit dit deck. `block_id` weglaten = de kaart blijft waar hij is. `sort_key: null` = staart.
 
 **Volgorde binnen een plek** (de client sorteert): eerst items mét `sort_key` op sleutel (bytevolgorde; kaarten en blokken door elkaar), dan blokken zonder sleutel in de volgorde van `blocks`, dan kaarten zonder sleutel op `created_at`, `id`.
 
@@ -779,6 +804,19 @@ Meerdere kaarten tegelijk soft-deleten (max **500** ids per request), in één t
 
 **Foutcodes:**
 - `400` — `card_ids` ontbreekt, is leeg, of bevat meer dan 500 ids
+
+---
+
+### POST `/cards/restore`
+Verwijderde kaarten terugzetten ("Ongedaan maken" in de deck-editor), max **500** ids per request. Dezelfde kaart-id, met ieders voortgang zoals die bij het verwijderen was. Kan tot **7 dagen** na het verwijderen en alleen met schrijfrecht op het deck. Afhankelijkheden komen niet terug: de client zet ze daarna zelf (`PUT /cards/:id/dependencies`, `POST /decks/:id/arrange`). Een eigen foto of geluid is bij het verwijderen al gewist en gaat dan van de kaart af.
+
+**Request body:** `{ "card_ids": ["uuid"] }`
+
+**Response `200`:** `{ "restored_ids": ["uuid"], "cards": [...] }`. `cards` zijn alle gevraagde kaarten die er nu zijn (ook die al leefden: herhalen mag), in de vorm van `GET /review/deck/:id`. Een id dat ontbreekt kon niet terug.
+
+**Realtime:** `card_created`, met bij ieder zijn eigen voortgang.
+
+**Foutcodes:** `400` ongeldige `card_ids`; quotafout als de eigenaar aan zijn maximum aantal kaarten zit.
 
 ---
 
@@ -2474,7 +2512,7 @@ Alle berichten zijn JSON. `payload` is **altijd een array van objecten**, ook al
 
 Bulk-endpoints sturen dus **één** event met alle items in de array (geen event per item). Een lege array wordt nooit verstuurd: als een bulk-delete niets verwijdert, komt er geen event.
 
-> **`server_time`** komt uit dezelfde klokbron als de REST-sync (de Postgres-`updated_at`/`deleted_at` van de payload-rijen, jongste van de batch, minus 1 ms), zodat de client hem veilig naar dezelfde `lastSync`-cursor kan schrijven als de `server_time` van `/sync/changes`. De 1 ms-marge zorgt dat rijen die in dezelfde DB-transactie zijn mee-gewijzigd (bijv. cascade-gesoftdeletete voortgang bij een deck-delete, exact dezelfde timestamp) bij de volgende delta-sync nog binnen het `> since`-venster vallen.
+> **`server_time`** komt uit dezelfde klokbron als de REST-sync (de Postgres-`updated_at`/`deleted_at` van de payload-rijen, jongste van de batch, minus het overlap-venster `SYNC_WATERMARK_OVERLAP_SECONDS`, default 5 s), zodat de client hem veilig naar dezelfde `lastSync`-cursor kan schrijven als de `server_time` van `/sync/changes`. De marge zorgt dat rijen die in dezelfde transactie iets eerder geschreven zijn, of net later klaar waren, bij de volgende delta alsnog meekomen.
 
 ### Eventtypen
 

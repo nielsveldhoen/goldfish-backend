@@ -57,7 +57,9 @@ achter `utils/aiProvider.js` (tests: `AI_PROVIDER=fake`).
 
 **Tests**: `npm test` draait `test/**/*.test.js` tegen de test-DB (zie
 DEV_SETUP.md en `test/helpers.js`). `test/architecture.test.js` is een
-bronscan en heeft geen database nodig.
+bronscan en heeft geen database nodig. `test/slow-db.js` zet een trage lijn
+tussen de app en de database: gebruik die voor alles wat tegelijk kan gebeuren
+(`slow-db-*.test.js`; meer rondes met `SLOW_DB_SEEDS=2,3,4`).
 
 ## Regels
 
@@ -77,3 +79,8 @@ bronscan en heeft geen database nodig.
    `routes/admin.js`; verplaats die naar `utils/`.
 5. Verhuis SQL bij het aanraken van een route mee (opruimen in dezelfde
    wijziging), en haal het bestand dan van de KNOWN-lijst.
+6. **Vergrendel in vaste volgorde: deck, kaarten, afhankelijkhedengraaf**, het
+   deck met `FOR NO KEY UPDATE` (behalve bij verwijderen). Een
+   transactie die kaarten verplaatst, verwijdert, splitst of afhankelijk maakt
+   begint met `lockDecksOfCards` (`queries/deckLocks.js`), anders ontstaan
+   deadlocks.

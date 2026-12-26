@@ -28,6 +28,7 @@ import {
 import { parseBlocks, pruneDeck, MAX_BLOCK_NAME } from "../utils/deckBlocks.js";
 import { invalidCardText } from "../utils/cardText.js";
 import { setStatsActor } from "../queries/statsActor.js";
+import { lockDeck } from "../queries/deckLocks.js";
 import { invalidAnswerCheck, cleanAnswerCheck } from "../utils/answerCheck.js";
 import { mediaIds, releaseMedia } from "../utils/mediaCleanup.js";
 import { mediaFromChoice } from "./splitMedia.js";
@@ -304,7 +305,7 @@ async function applyDependency(client, p, payload) {
 // ander deck wezen worden overgeslagen.
 async function applyBlocks(client, p, payload) {
   const deck = await client.query(
-    `SELECT blocks FROM decks WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+    `SELECT blocks FROM decks WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`,
     [p.deck_id]
   );
   if (deck.rowCount === 0) throw new ProposalError(404, "proposal_not_found", "Deck not found");
@@ -390,6 +391,7 @@ export async function acceptProposal(proposalId, userId, { keepScores = true, pa
     }
 
     payload = mergePayload(p.kind, p.payload, override);
+    await lockDeck(client, p.deck_id);
 
     // Verouderd? Elke bronkaart moet nog bestaan met exact de versie van toen
     // het voorstel gemaakt werd. Vergelijking in SQL: timestamptz heeft

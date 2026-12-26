@@ -2,6 +2,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import jwt from "jsonwebtoken";
 import { pool } from "./db.js";
 import { isRevoked } from "./middleware/auth.js";
+import { SYNC_WATERMARK_OVERLAP_SECONDS } from "./config/retention.js";
 import { securityEvent } from "./utils/securityLog.js";
 
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -288,13 +289,12 @@ async function recheckRevocations() {
   }
 }
 
-// server_time moet uit dezelfde klokbron komen als de REST-sync (Postgres
-// NOW()), want de frontend schrijft beide naar dezelfde lastSync-cursor.
+// server_time moet uit dezelfde klokbron komen als de REST-sync (Postgres), want de frontend schrijft beide naar dezelfde lastSync-cursor.
 // We nemen daarom de jongste updated_at/deleted_at uit de payload (dat zijn
-// DB-rijen) — minus 1 ms, omdat NOW() transactie-vast is: rijen die in
-// dezelfde transactie zijn mee-gewijzigd (bijv. cascade-soft-deletes) delen
-// exact deze timestamp en zouden bij een strikte `> since`-delta anders
-// buiten het venster vallen. Alleen als geen enkel item een timestamp
+// DB-rijen), minus hetzelfde overlap-venster als de REST-sync: rijen die in
+// dezelfde transactie iets eerder geschreven zijn (updated_at is sinds migratie
+// 072 het moment van schrijven) of een andere wijziging die net later commit,
+// vielen anders vóór de cursor. Dubbel leveren is onschadelijk. Alleen als geen enkel item een timestamp
 // draagt valt dit terug op de Node-klok.
 function serverTimeFor(items) {
   const times = items
@@ -304,7 +304,7 @@ function serverTimeFor(items) {
     .filter((ms) => !Number.isNaN(ms));
 
   if (times.length === 0) return new Date().toISOString();
-  return new Date(Math.max(...times) - 1).toISOString();
+  return new Date(Math.max(...times) - SYNC_WATERMARK_OVERLAP_SECONDS * 1000).toISOString();
 }
 
 // Protocolcontract: payload is op de draad áltijd een array van objecten,

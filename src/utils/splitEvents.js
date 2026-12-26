@@ -1,4 +1,4 @@
-// Websocket-events na een splitsing (na COMMIT). Ieder krijgt de nieuwe delen
+// Websocket-events na een splitsing of een teruggezette kaart (na COMMIT). Ieder krijgt de nieuwe delen
 // met zijn eigen gekopieerde voortgang erbij: zonder die velden stonden ze bij
 // volgers als nieuw, en een volgend event kon de sync-cursor voorbij de
 // voortgangsrijen schuiven, zodat ze nooit meer kwamen.
@@ -10,5 +10,6 @@ export async function broadcastSplit(deckId, { createdIds, updatedIds, touched }
   await broadcastDeck(deckId, "card_created", await plainCards(createdIds), {
     forUser: (userId, cards) => cards.map((c) => ({ ...c, ...progress.get(userId)?.get(c.id) })),
   });
-  await broadcastDeck(deckId, "card_updated", [...await plainCards(updatedIds), ...touched]);
+  const updated = [...await plainCards(updatedIds), ...touched];
+  if (updated.length) await broadcastDeck(deckId, "card_updated", updated);
 }

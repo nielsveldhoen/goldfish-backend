@@ -21,6 +21,7 @@ import { touchCards } from "../utils/cardDeps.js";
 
 import { QUOTA, quotaError, ownerCardCount } from "../utils/quota.js";
 import { setStatsActor, statsActorSql } from "../queries/statsActor.js";
+import { lockDecksOfCards } from "../queries/deckLocks.js";
 
 const router = express.Router();
 
@@ -310,6 +311,7 @@ router.post("/bulk-delete", authMiddleware, async (req, res) => {
     await client.query("BEGIN");
 
     let dependents = [];
+    await lockDecksOfCards(client, ids, req.user.id);
     await setStatsActor(client, req.user.id);
     const result = await client.query(
       `UPDATE cards c SET deleted_at = NOW()
@@ -497,6 +499,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    await lockDecksOfCards(client, [id], req.user.id);
     await setStatsActor(client, req.user.id);
     const result = await client.query(
       `UPDATE cards c SET deleted_at = NOW()
@@ -591,6 +594,7 @@ router.put("/:id/dependencies", authMiddleware, async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    await lockDecksOfCards(client, [id], req.user.id);
     const current = await client.query(
       `SELECT c.id, c.deck_id, c.block_id FROM cards c
        JOIN decks d ON c.deck_id = d.id
@@ -733,6 +737,7 @@ router.post("/set-block", authMiddleware, async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    await lockDecksOfCards(client, ids, req.user.id);
     const found = await client.query(
       `SELECT c.id, c.deck_id FROM cards c
        JOIN decks d ON c.deck_id = d.id

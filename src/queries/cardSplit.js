@@ -16,6 +16,7 @@ import { blocksOf, MAX_DEPENDENCIES_PER_BLOCK } from "../utils/deckBlocks.js";
 import { keysBetween, MAX_SORT_KEY } from "../utils/sortKeys.js";
 import { QUOTA, ownerCardCount } from "../utils/quota.js";
 import { setStatsActor } from "./statsActor.js";
+import { lockDecksOfCards } from "./deckLocks.js";
 
 const PROGRESS_COLUMNS = `due_date, repetitions, is_core, remote_score, stable_score,
   recent_score, longest_in_streak_hours, inactive`;
@@ -82,7 +83,7 @@ export async function splitCard(client, source, parts) {
   const [first, ...rest] = parts;
   await lockDependencyGraph(client);
   const deck = (await client.query(
-    `SELECT blocks FROM decks WHERE id = $1 FOR UPDATE`, [source.deck_id])).rows[0];
+    `SELECT blocks FROM decks WHERE id = $1 FOR NO KEY UPDATE`, [source.deck_id])).rows[0];
   let blocks = blocksOf(deck);
   const { keys, rekeyed } = await placeAfter(client, source, blocks, rest.length);
 
@@ -189,6 +190,7 @@ export async function splitCardByHand(cardId, userId, base, buildParts) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await lockDecksOfCards(client, [cardId], userId);
     await setStatsActor(client, userId);
     const { rows: [source] } = await client.query(
       `SELECT c.*, ${dependsOnSql("c")} FROM cards c

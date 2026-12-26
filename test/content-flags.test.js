@@ -350,6 +350,21 @@ describe("content flags", () => {
     assert.ok(list.every((x) => x.edited_since === true), "kaartmelding én deckmelding");
   });
 
+  test("edited_since: een blokkade is geen aanpassing van de eigenaar", async () => {
+    const { reader, deck } = await setup();
+    const { user: mod, token } = await freshUser();
+    await pool.query(`UPDATE users SET is_moderator = true WHERE id = $1`, [mod.id]);
+    const res = await flag(reader.token, { deck_id: deck.id, reason: "inappropriate" });
+    const id = res.body.flags[0].id;
+    const done = await request(app).post(`/v2/flags/${id}/moderate`)
+      .set("Authorization", `Bearer ${token}`).send({ action: "block_deck", message: "x" });
+    assert.equal(done.status, 200);
+    const { rows: [r] } = await pool.query(
+      `SELECT d.updated_at > f.updated_at AS edited FROM content_flags f JOIN decks d ON d.id = f.deck_id
+        WHERE f.id = $1`, [id]);
+    assert.equal(r.edited, false);
+  });
+
   // ── Decks blokkeren (migratie 066) ─────────────────────────────────────
   const auth = (r, token) => r.set("Authorization", `Bearer ${token}`);
   const getDeck = (token, id) => auth(request(app).get(`/v2/decks/${id}`), token);

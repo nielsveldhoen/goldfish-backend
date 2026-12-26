@@ -35,7 +35,19 @@ export async function blockDeck(client, { deckId, moderatorId, flagId = null, re
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [deckId, deck.user_id, moderatorId, flagId, reason, message]
   );
+  await markDecided(client, deckId);
   return { deckId, ownerId: deck.user_id };
+}
+
+// De blokkade tikt decks.updated_at. Meldingen die in dezelfde transactie
+// beslist zijn komen daar net na te staan: anders lijkt het deck sindsdien
+// aangepast (edited_since in routes/flags.js).
+async function markDecided(client, deckId) {
+  await client.query(
+    `UPDATE content_flags SET updated_at = clock_timestamp()
+      WHERE deck_id = $1 AND updated_at = now()`,
+    [deckId]
+  );
 }
 
 // Geef een blokkade vrij binnen een lopende transactie. Null als hij al weg
@@ -121,5 +133,6 @@ export async function sealDeck(client, { deckId, moderatorId, flagId = null, rea
   await client.query(
     `UPDATE deck_blocks SET requested_at = NULL WHERE deck_id = $1 AND lifted_at IS NULL`, [deckId]);
   invalidateMediaLock();
+  await markDecided(client, deckId);
   return { deckId, ownerId: deck.user_id };
 }

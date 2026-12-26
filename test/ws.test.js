@@ -132,6 +132,24 @@ describe("WebSocket auth en robuustheid", () => {
     socket.close();
   });
 
+  test("server_time ligt de sync-overlap vóór de jongste rij", async () => {
+    // Rijen uit dezelfde transactie die niet in het bericht staan (of een
+    // wijziging die net iets later klaar was) vallen zo in de volgende delta.
+    const token = jwt.sign({ userId: USER_ID }, process.env.JWT_SECRET, { expiresIn: "1h" });
+    const socket = connect(`?token=${token}`);
+    await waitForOpen(socket);
+    await sleep(150); // zie hierboven
+    const received = [];
+    socket.on("message", (data) => received.push(JSON.parse(data.toString())));
+    broadcast(USER_ID, "card_updated", [
+      { id: "a", updated_at: "2026-12-25T10:00:07.000Z" },
+      { id: "b", updated_at: "2026-12-25T10:00:09.500Z" },
+    ]);
+    await sleep(200);
+    assert.equal(received[0].server_time, "2026-12-25T10:00:04.500Z");
+    socket.close();
+  });
+
   test("ingetrokken token (revocatie-watermerk) → close 4001", async () => {
     const revoked = await createUser();
     try {
