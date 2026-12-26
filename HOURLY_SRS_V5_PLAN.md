@@ -726,7 +726,47 @@ Aandachtspunten (zie O8–O10):
 - **g4 als fout**, **een kleine straf voor g3 afdwingen**, **een g1-bonus
   die vanaf het begin afneemt**: zie B5 en §Model.
 
-## Examenlaag (besluiten Niels, 2026-12-06)
+## Te laat beantwoord, bewijs en examenlaag (besluiten Niels, 2026-12-26)
+
+Geldt sinds de gemeenschappelijke set `common-2026-12-26`. Vervangt §Examenlaag
+van 2026-12-06 hieronder, en het oude bewijs (langste gap sinds de laatste g3).
+
+**Meegetelde tijd** (`v5CreditedDays`, in `fit_v5.py`: `credited`, `LATE=3`).
+t = echte tijd, S = gepland interval (de gewone SRS, niet de datum die een
+examen naar voren haalde):
+- t ≤ S + 3 dagen: t telt volledig;
+- daarna: min(t, max(S + 3 dagen, √(S·t))).
+
+In de SRS alleen bij g1/g2: groei en bewezen interval rekenen met de meegetelde
+tijd. De voorspelde kans R (en dus het verlies van de fit), g3/g4 en fout
+houden de echte tijd. CV-verlies gelijk aan zonder de regel: 0,4255.
+
+**Bewijs** (`v5Replay().provenHours`): na elk antwoord
+max(vorig bewijs, meegetelde tijd) × factor; g1/g2 = 1, g3 = ½, g4 = ¼, fout = 0.
+Afkijken telt niet. Gaat ook als `longest_in_streak_hours` naar de server.
+
+**Klaar** ⇔ bewijs ≥ H, met H = uren van het laatste antwoord tot het examen.
+Planner, grafiek en tellers gebruiken alle drie dit getal.
+
+**Planning in een examen**
+1. Niet klaar: de gewone SRS-datum, maar uiterlijk op 85% van H; is H ≤ 168 u
+   dan 2/3 van H (naar boven afgerond, zodat goed op dat moment genoeg bewijst).
+2. Eindronde: 20% van (examen − eerste antwoord), minimaal 3 en maximaal 14
+   dagen, tot 24 uur vooraf. Klaar vóór de eindronde: nog één keer terug op een
+   plek in dat venster (wakkere uren, sterkte + hash zoals voorheen).
+3. Klaar in de eindronde: de gewone SRS-datum.
+4. Nooit later dan de gewone SRS-datum. Vervallen mag 's nachts.
+
+**Deck in of uit een examen** (`ExamScheduling`, alleen in de app; de server
+raakt due-datums niet meer aan): opnieuw rekenen uit het log alsof het examen er
+bij het laatste antwoord al was. Erbij: hooguit naar voren. Datum verschoven of
+eruit: de nieuwe datum, ook als die later is.
+
+**Parameterblok:** een blok met een andere `common` dan die van de app hoort bij
+andere formules. De planner neemt dan de gemeenschappelijke set, en de eerste
+fit begint daar opnieuw (overstap en trapmethode blijven staan).
+
+## Oude examenlaag (2026-12-06 tot 2026-12-26, vervangen)
 
 E = examenmoment (`exam_date` heeft een tijd; standaard 09:00 lokaal),
 H = uren tot E. Wakkere uren (7:00–23:00) gelden alleen voor de plek van de

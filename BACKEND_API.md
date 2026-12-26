@@ -1012,7 +1012,7 @@ Kaarten uit- of aanzetten ("doet niet mee", migratie 062, [CARD_INACTIVE_PLAN.md
 - Kaarten zonder leestoegang, en kaarten die weg zijn, worden overgeslagen.
 - Antwoord `200`: `{ "progress": [rij + deck_id, ...], "skipped": ["uuid", ...] }`. Je andere apparaten krijgen de rijen via WebSocket als `inactive_set`.
 
-Een kaart met `inactive = true` doet nergens meer mee: niet in `/review/due`, `/review/new`, `/review/core*`, de tellingen van `/review/decks/summary` en `/sync/changes`, en ook niet in het verlopen van kaarten bij een examen. De rijvormen (`/review/deck/:id`, `/review/progress/:id`, `/review/core`, sync-`progress`) dragen `inactive` mee.
+Een kaart met `inactive = true` doet nergens meer mee: niet in `/review/due`, `/review/new`, `/review/core*` en de tellingen van `/review/decks/summary` en `/sync/changes`. De rijvormen (`/review/deck/:id`, `/review/progress/:id`, `/review/core`, sync-`progress`) dragen `inactive` mee.
 
 Komt er een kaart bij in een blok, of verhuist hij erheen, en staan bij een gebruiker alle andere levende kaarten van dat blok uit, dan zet de database hem voor die gebruiker ook uit. Losse kaarten (`block_id` null) gelden als één blok. Dit gebeurt met een trigger uit 062.
 
@@ -1793,21 +1793,26 @@ Een **examen** (EXAM_PLAN.md) is een benoemde deadline met een set decks: de cli
   "name": "Anatomie deeltoets 2",
   "exam_date": "2026-09-14T07:00:00.000Z",   // timestamptz — mag een expliciete (UTC-)tijd dragen
   "deck_ids": ["uuid", "uuid"],
+  "expected_cards": 300,                     // schatting van het uiteindelijke aantal kaarten; null = geen
   "created_at": "…",
   "updated_at": "…"
 }
 ```
 
+`expected_cards` (geheel getal, 1 t/m 100000) gebruikt alleen de client, voor de portie nieuwe kaarten per dag. De server rekent er niet mee.
+
 `deck_ids` wordt per lezer gefilterd: bij een persoonlijk examen alleen decks die de lezer mag lezen, bij een groepsexamen alleen decks die nog in de groepscatalogus staan; soft-deleted decks vallen er altijd uit. Een examen "krimpt" dus vanzelf mee zonder aparte events.
+
+**Due-datums:** de server verandert ze niet als een examen wijzigt (tot 2026-12-26 zette hij alle kaarten van een nieuw gekoppeld deck op vervallen). De client rekent ze uit het repetitielog en uploadt ze via `POST /review/progress`.
 
 ### GET `/exams`
 Alle toegankelijke examens (eigen + van actieve groepslidmaatschappen), gesorteerd op `exam_date` oplopend. Verlopen examens blijven staan tot ze verwijderd worden (de client negeert ze voor de scheduling).
 
 ### POST `/exams` 💰
-`{ "name": "…", "exam_date": "2026-09-14T07:00:00.000Z", "group_id?": "uuid", "deck_ids?": ["uuid"] }` → `201` examen-object. Max **50** decks; dubbele ids worden gededupliceerd. Scope-regels voor `deck_ids`: persoonlijk → elk deck leesbaar voor de maker (anders `400` `deck_not_accessible`); groepsexamen → elk deck in de groepscatalogus (anders `400` `deck_not_in_group`). `group_id` van een groep waar je geen actief lid van bent → `404`; wel lid maar geen `can_add_decks`/owner → `403` `not_allowed_to_manage_exams`. **Realtime:** `exam_updated` (eigen devices resp. alle groepsleden).
+`{ "name": "…", "exam_date": "2026-09-14T07:00:00.000Z", "group_id?": "uuid", "deck_ids?": ["uuid"], "expected_cards?": 300 }` → `201` examen-object. Max **50** decks; dubbele ids worden gededupliceerd. Scope-regels voor `deck_ids`: persoonlijk → elk deck leesbaar voor de maker (anders `400` `deck_not_accessible`); groepsexamen → elk deck in de groepscatalogus (anders `400` `deck_not_in_group`). `group_id` van een groep waar je geen actief lid van bent → `404`; wel lid maar geen `can_add_decks`/owner → `403` `not_allowed_to_manage_exams`. **Realtime:** `exam_updated` (eigen devices resp. alle groepsleden).
 
 ### PUT `/exams/:id` 💰
-`{ "name?", "exam_date?", "deck_ids?", "client_updated_at?" }` → `200` examen-object. `deck_ids` is **set-replace** (de meegestuurde lijst vervangt de hele koppeling; zelfde scope-validatie als POST). De scope zelf (`group_id`) is onveranderbaar. `client_updated_at` werkt als bij `PUT /decks/:id`: is de server nieuwer, dan `409` `{ "error": "stale_write", "current": { …examen-object… } }`. **Realtime:** `exam_updated`.
+`{ "name?", "exam_date?", "deck_ids?", "expected_cards?", "client_updated_at?" }` → `200` examen-object. `expected_cards` weglaten laat de schatting staan, `null` wist hem. `deck_ids` is **set-replace** (de meegestuurde lijst vervangt de hele koppeling; zelfde scope-validatie als POST). De scope zelf (`group_id`) is onveranderbaar. `client_updated_at` werkt als bij `PUT /decks/:id`: is de server nieuwer, dan `409` `{ "error": "stale_write", "current": { …examen-object… } }`. **Realtime:** `exam_updated`.
 
 ### DELETE `/exams/:id`
 Hard delete → `200` `{ "success": true }`. Géén entitlement nodig (wel schrijfrecht: eigen examen, of groepsexamen als owner/`can_add_decks`-lid). **Realtime:** `exam_removed` (`{ "id": "uuid" }`).

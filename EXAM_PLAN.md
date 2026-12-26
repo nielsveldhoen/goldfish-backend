@@ -8,6 +8,11 @@
 > inmiddels 024, niet 023). De `readiness`-gedachte uit dat plan komt hier
 > terug via `longest_in_streak_hours` (§5).
 
+> **2026-12-26:** de server verandert bij een examenmutatie geen `due_date`
+> meer (de kaarten vervielen eerst allemaal). De app rekent elke datum opnieuw
+> uit het eigen log; zie HOURLY_SRS_V5_PLAN.md, "Te laat beantwoord, bewijs en
+> examenlaag". Het dagdoel staat in EXAM_DAILY_GOAL_PLAN.md.
+
 ## Doel
 
 Een **examen** is een benoemde deadline met een set decks eraan: naam,

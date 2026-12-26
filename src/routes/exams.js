@@ -28,6 +28,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // Maximaal aantal decks per examen.
 const MAX_EXAM_DECKS = 50;
 
+// Bovengrens van de schatting `expected_cards` (gelijk aan de CHECK in 073).
+const MAX_EXPECTED_CARDS = 100_000;
+
 // Leestoegang tot examen `alias`: persoonlijk van mij, of van een groep waar
 // ik actief lid ben (soft-deleted groepen verbergen hun examens).
 // LET OP: userParam komt meermaals terug; aanroeper gebruikt dezelfde index.
@@ -60,6 +63,8 @@ function canWriteExamSql(alias, userParam) {
 // zichtbaar, ook vóór dashboard-add). Soft-deleted decks vallen er altijd
 // uit — een examen "krimpt" dus vanzelf mee, zonder updated_at-bump (de
 // snapshot-sync levert toch elke keer de actuele stand).
+// `expected_cards` via to_jsonb: zonder migratie 073 is hij dan null in plaats
+// van een fout die de hele sync meeneemt.
 // Wordt óók door sync.js gebruikt (exports onderaan).
 export async function fetchExamObjects(db, userId, { examId = null } = {}) {
   const params = [userId];
@@ -71,6 +76,7 @@ export async function fetchExamObjects(db, userId, { examId = null } = {}) {
 
   const { rows } = await db.query(
     `SELECT e.id, e.owner_id, e.group_id, e.name, e.exam_date, e.grade,
+            (to_jsonb(e)->>'expected_cards')::int AS expected_cards,
             e.created_at, e.updated_at,
             COALESCE(ed.deck_ids, '{}') AS deck_ids
      FROM exams e
@@ -108,72 +114,11 @@ function pushExamEvent(exam, type, payload) {
     .catch((err) => console.error(`[exams] ${type} broadcast failed:`, err));
 }
 
-// Kaarten van [deckIds] direct laten vervallen voor iedereen die het examen
-// aangaat (EXAM_PLAN.md besluit 2, HOURLY_SRS_V4_PLAN.md fase 4). Zodra een
-// deck in een examen komt moet je er meteen mee kunnen beginnen; de
-// client-scheduler richt de planning daarna op de examendatum.
-//
-// Draait binnen de transactie van de examen-write, zodat de bump van
-// `updated_at` en het vervallen van de kaarten samen slagen of samen falen.
-// `updated_at = now()` zet de rijen in de `/sync/changes`-delta; een device
-// met een openstaande save_progress op zo'n kaart krijgt een 409 en merget.
-//
-// Alleen rijen die nog NIET due zijn worden aangeraakt, zodat een herhaalde
-// PUT geen ruis in de sync-delta veroorzaakt. Kaarten zonder voortgangsrij
-// (nooit beantwoord) zijn per definitie al "nieuw" en hoeven niets.
-//
-// Er gebeurt niets omgekeerds als een deck het examen VERLAAT: de due-datums
-// moeten dan uit het repetitielog worden herberekend en de server
-// interpreteert dat log niet. Dat doet de client (ExamScheduling) en uploadt
-// het via save_progress.
-async function expireDecksForExam(client, deckIds, { ownerId, groupId }) {
-  if (!deckIds || deckIds.length === 0) return [];
-
-  const userIds = groupId
-    ? (await client.query(
-        `SELECT user_id FROM group_members
-         WHERE group_id = $1 AND status = 'active'`,
-        [groupId]
-      )).rows.map((r) => r.user_id)
-    : [ownerId];
-  if (userIds.length === 0) return [];
-
-  const updated = await client.query(
-    `UPDATE user_card_progress ucp
-        SET due_date = now(), updated_at = now()
-       FROM cards c
-      WHERE ucp.card_id = c.id
-        AND c.deck_id = ANY($1::uuid[])
-        AND c.deleted_at IS NULL
-        AND ucp.deleted_at IS NULL
-        -- Een kaart die uit staat telt in geen enkel examen mee (062).
-        AND NOT ucp.inactive
-        AND ucp.user_id = ANY($2::uuid[])
-        AND (ucp.due_date IS NULL OR ucp.due_date > now())
-      RETURNING ucp.user_id`,
-    [deckIds, userIds]
-  );
-
-  // Per user één teller, zodat de WS-fan-out één event per user is.
-  const perUser = new Map();
-  for (const row of updated.rows) {
-    perUser.set(row.user_id, (perUser.get(row.user_id) ?? 0) + 1);
-  }
-  return [...perUser.entries()].map(([userId, count]) => ({ userId, count }));
-}
-
-// Na de COMMIT: elk betrokken device weten dat zijn voortgang is verschoven.
-// De payload draagt geen rijen — de client haalt de delta op via
-// /sync/changes, precies zoals bij elke andere progress-wijziging.
-function pushExpiryEvents(expired, deckIds) {
-  for (const { userId, count } of expired) {
-    try {
-      broadcast(userId, "progress_expired", [{ deck_ids: deckIds, count }]);
-    } catch (err) {
-      console.error("[exams] progress_expired broadcast failed:", err);
-    }
-  }
-}
+// Due-datums van kaarten raakt de server hier niet aan. Welke datum bij het
+// examen hoort volgt uit het repetitielog, en dat interpreteert de server niet:
+// de client rekent ze uit zodra hij het examen ziet (ExamScheduling) en
+// uploadt ze via save_progress. Dat geldt voor een deck dat erbij komt, een
+// datum die schuift en een deck dat eruit gaat.
 
 // Een examen dat geweest is krijgt geen decks meer (besluit Niels
 // 2026-09-16): de planning kan er niets meer mee, en de client negeert een
@@ -195,6 +140,22 @@ function invalidDeckIds(deck_ids) {
     }
   }
   return null;
+}
+
+// Schatting van het aantal kaarten waar het examen op uitkomt. null = geen.
+function invalidExpectedCards(value) {
+  if (value === undefined || value === null) return null;
+  if (!Number.isInteger(value) || value < 1 || value > MAX_EXPECTED_CARDS) {
+    return `expected_cards must be an integer between 1 and ${MAX_EXPECTED_CARDS}`;
+  }
+  return null;
+}
+
+// Los van de andere kolommen, en alleen als de client het veld meestuurt.
+async function saveExpectedCards(db, examId, value) {
+  if (value === undefined) return;
+  await db.query(`UPDATE exams SET expected_cards = $1 WHERE id = $2`,
+    [value, examId]);
 }
 
 // Valideert dat álle deck_ids binnen de scope van het examen vallen.
@@ -238,7 +199,7 @@ router.get("/", authMiddleware, async (req, res) => {
 // ========================
 router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
   async (req, res) => {
-    const { name, exam_date, group_id } = req.body;
+    const { name, exam_date, group_id, expected_cards } = req.body;
     // Dedupliceren: dubbele ids zouden anders op de UNIQUE stranden.
     const deckIds = [...new Set(req.body.deck_ids ?? [])];
 
@@ -250,6 +211,7 @@ router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
       invalidString(name, "name", LIMITS.TITLE_MAX, { required: true }),
       invalidDate(exam_date, "exam_date", { required: true }),
       invalidDeckIds(req.body.deck_ids),
+      invalidExpectedCards(expected_cards),
     );
     if (invalid) {
       return res.status(400).json({ error: invalid });
@@ -294,6 +256,7 @@ router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
          RETURNING id`,
         [req.user.id, group_id ?? null, name, exam_date]
       );
+      await saveExpectedCards(client, inserted.rows[0].id, expected_cards ?? undefined);
       if (deckIds.length > 0) {
         await client.query(
           `INSERT INTO exam_decks (exam_id, deck_id)
@@ -302,16 +265,8 @@ router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
         );
       }
 
-      // Alleen voor een examen dat nog moet komen: bij een datum in het
-      // verleden negeert de client de planning toch (besluit 7).
-      const expired = new Date(exam_date) > new Date()
-        ? await expireDecksForExam(client, deckIds,
-            { ownerId: req.user.id, groupId: group_id ?? null })
-        : [];
-
       await client.query("COMMIT");
 
-      pushExpiryEvents(expired, deckIds);
       const exam = await fetchExamObject(pool, req.user.id, inserted.rows[0].id);
       pushExamEvent(exam, "exam_updated", exam);
       res.status(201).json(exam);
@@ -325,7 +280,7 @@ router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
   });
 
 // ========================
-// PUT /exams/:id 💰 — naam/datum/deck_ids (set-replace) bijwerken
+// PUT /exams/:id 💰 — naam/datum/schatting/deck_ids (set-replace) bijwerken
 // ========================
 // Scope (group_id) is immutabel na aanmaak. Zelfde stale-write-patroon als
 // PUT /decks/:id: transactie + rij-lock, 409 met `current` bij een oudere
@@ -333,7 +288,7 @@ router.post("/", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
 router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING),
   async (req, res) => {
     const { id } = req.params;
-    const { name, exam_date, deck_ids, client_updated_at } = req.body;
+    const { name, exam_date, deck_ids, expected_cards, client_updated_at } = req.body;
 
     if (!UUID_RE.test(id)) {
       return res.status(404).json({ error: "Exam not found" });
@@ -342,6 +297,7 @@ router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING
       invalidString(name, "name", LIMITS.TITLE_MAX),
       invalidDate(exam_date, "exam_date"),
       invalidDeckIds(deck_ids),
+      invalidExpectedCards(expected_cards),
       invalidDate(client_updated_at, "client_updated_at"),
     );
     if (invalid) {
@@ -370,12 +326,6 @@ router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING
         return res.status(409).json({ error: "stale_write", current: currentObject });
       }
 
-      // Decks die NIEUW bij dit examen komen krijgen de vervalbehandeling;
-      // decks die al gekoppeld waren niet (anders zou elke naamswijziging de
-      // hele planning resetten). Een examendatum die naar voren of naar
-      // achteren schuift telt wél voor álle gekoppelde decks: de planning
-      // moet dan op de nieuwe datum worden gericht.
-      let newlyLinked = [];
       if (deck_ids !== undefined) {
         const deckIds = [...new Set(deck_ids ?? [])];
         const scopeError = await invalidDeckScope(client, deckIds, {
@@ -390,7 +340,7 @@ router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING
           `SELECT deck_id FROM exam_decks WHERE exam_id = $1`, [id]
         );
         const had = new Set(existing.rows.map((r) => r.deck_id));
-        newlyLinked = deckIds.filter((d) => !had.has(d));
+        const newlyLinked = deckIds.filter((d) => !had.has(d));
         if (newlyLinked.length > 0
             && examHasPassed(exam_date ?? exam.exam_date)) {
           await client.query("ROLLBACK");
@@ -405,12 +355,6 @@ router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING
           );
         }
       }
-      if (exam_date && new Date(exam_date).getTime() !== exam.exam_date.getTime()) {
-        const all = await client.query(
-          `SELECT deck_id FROM exam_decks WHERE exam_id = $1`, [id]
-        );
-        newlyLinked = all.rows.map((r) => r.deck_id);
-      }
 
       // Altijd uitvoeren, ook bij een pure deck_ids-wijziging: de
       // updated_at-trigger bumpt dan mee (nodig voor stale-write en WS).
@@ -420,16 +364,10 @@ router.put("/:id", authMiddleware, requireEntitlement(ENTITLEMENTS.EXAM_PLANNING
          WHERE id = $3`,
         [name ?? null, exam_date ?? null, id]
       );
-
-      const effectiveDate = exam_date ?? exam.exam_date;
-      const expired = new Date(effectiveDate) > new Date()
-        ? await expireDecksForExam(client, newlyLinked,
-            { ownerId: exam.owner_id, groupId: exam.group_id })
-        : [];
+      await saveExpectedCards(client, id, expected_cards);
 
       await client.query("COMMIT");
 
-      pushExpiryEvents(expired, newlyLinked);
       const examObject = await fetchExamObject(pool, req.user.id, id);
       pushExamEvent(examObject, "exam_updated", examObject);
       res.json(examObject);
